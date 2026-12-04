@@ -129,10 +129,10 @@ test('evidence matching reports the honest suggestion count', () => {
     {requirementId: 'r1', decision: 'accepted'},
     {requirementId: 'r2', decision: 'suggested'},
   ]};
-  assert.deepEqual(matchEvidenceOutcome(state, 'r1'), {suggested: 2, found: true});
-  assert.deepEqual(matchEvidenceOutcome(state, 'r2'), {suggested: 1, found: true});
-  assert.deepEqual(matchEvidenceOutcome(state, 'r3'), {suggested: 0, found: false});
-  assert.deepEqual(matchEvidenceOutcome({}, 'r1'), {suggested: 0, found: false});
+  assert.deepEqual(matchEvidenceOutcome(state, 'r1'), {suggested: 2, approvedSuggested: 2, sourceSuggested: 0, found: true});
+  assert.deepEqual(matchEvidenceOutcome(state, 'r2'), {suggested: 1, approvedSuggested: 1, sourceSuggested: 0, found: true});
+  assert.deepEqual(matchEvidenceOutcome(state, 'r3'), {suggested: 0, approvedSuggested: 0, sourceSuggested: 0, found: false});
+  assert.deepEqual(matchEvidenceOutcome({}, 'r1'), {suggested: 0, approvedSuggested: 0, sourceSuggested: 0, found: false});
 });
 
 // --- Finding #13: recorded source review ---------------------------------

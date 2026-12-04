@@ -1,0 +1,171 @@
+const {test,beforeEach,afterEach}=require('node:test'),assert=require('node:assert/strict');
+const C=require('../netlify/functions/lib/proposal-core');
+const {matchEvidenceOutcome,matchEvidenceMessage}=require('../assets/ui-helpers.mjs');
+const S=require('../netlify/functions/lib/proposal-service'),{createHandler}=require('../netlify/functions/proposals');
+
+const U='11111111-1111-4111-8111-111111111111',R='22222222-2222-4222-8222-222222222222';
+const CHUNK1='33333333-3333-4333-8333-333333333333',CHUNK2='44444444-4444-4333-8444-444444444444';
+const DOC1='55555555-5555-4555-8555-555555555555',DOC2='66666666-6666-4555-8666-666666666666';
+const answer=(over={})=>({answerId:U,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',revision:2,citations:[{id:CHUNK1,documentId:DOC1,fileName:'past-performance.pdf',page:2,section:'Past performance',quote:'Migrated 38 legacy applications to the cloud.',sha256:'a'.repeat(64)}],...over});
+const passage=(over={})=>({chunkId:CHUNK1,documentId:DOC1,fileName:'past-performance.pdf',page:2,section:'Past performance',content:'Migrated 38 legacy applications to the cloud for the Department of Energy.',sha256:'a'.repeat(64),...over});
+const passage2=(over={})=>({chunkId:CHUNK2,documentId:DOC2,fileName:'capability-statement.pdf',page:1,section:'Overview',content:'Employee count: 40. Founded 2016.',sha256:'b'.repeat(64),...over});
+
+test('sourceEvidence builds a labeled unapproved passage, never an approved answer',()=>{
+ const e=C.sourceEvidence(passage());
+ assert.equal(e.kind,'source');
+ assert.equal(e.answerId,null);
+ assert.equal(e.revision,null);
+ assert.equal(e.chunkId,CHUNK1);
+ assert.equal(e.question,'Unapproved source passage: past-performance.pdf');
+ assert.equal(e.text,'Migrated 38 legacy applications to the cloud for the Department of Energy.');
+ assert.equal(e.citations.length,1);
+ assert.equal(e.citations[0].id,CHUNK1);
+ assert.equal(e.citations[0].documentId,DOC1);
+ assert.equal(e.citations[0].fileName,'past-performance.pdf');
+ assert.equal(e.citations[0].quote,'Migrated 38 legacy applications to the cloud for the Department of Energy.');
+ assert.equal(C.evidenceLabel(e),'Unapproved source passage (past-performance.pdf)');
+ assert.equal(C.evidenceLabel(answer()),U+' rev 2');
+});
+
+test('candidateFlags detects expiry and contradictions across source passages without the null-identity collision',()=>{
+ const a=C.sourceEvidence(passage({content:'Employee count: 42. Certificate valid until 2025-09-30.'}));
+ const b=C.sourceEvidence(passage2({content:'Employee count: 40.'}));
+ const flagged=C.candidateFlags(a,[a,b],'2026-12-03');
+ assert.equal(flagged.expired,true);
+ assert.equal(flagged.conflicts.length,1);
+ assert.equal(flagged.conflicts[0].key,'employee count');
+ assert.equal(flagged.conflicts[0].chunkId,CHUNK2);
+ assert.equal(flagged.conflicts[0].answerId,null);
+ // An approved answer contradicting a passage is flagged in both directions.
+ const ans=answer({text:'Employee count: 42.'});
+ assert.equal(C.candidateFlags(ans,[ans,C.sourceEvidence(passage2({content:'Employee count: 40.'}))]).conflicts.length,1);
+ assert.equal(C.candidateFlags(C.sourceEvidence(passage2({content:'Employee count: 40.'})),[ans,C.sourceEvidence(passage2({content:'Employee count: 40.'}))]).conflicts.length,1);
+});
+
+test('mergeSuggestedEvidence keeps two distinct source passages and never re-suggests an accepted one',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ const a=C.candidateFlags(answer(),[answer()]);
+ const p1=C.candidateFlags(C.sourceEvidence(passage()),[C.sourceEvidence(passage())]);
+ const p2=C.candidateFlags(C.sourceEvidence(passage2()),[C.sourceEvidence(passage2())]);
+ assert.equal(C.mergeSuggestedEvidence(s,'r1',[a,p1,p2]),0);
+ assert.equal(s.evidence.length,3);
+ assert.equal(s.evidence.filter(e=>e.kind==='source').length,2);
+ // Accept the first passage, then rematch: it is kept once, not duplicated.
+ s.evidence.find(e=>e.kind==='source'&&e.chunkId===CHUNK1).decision='accepted';
+ assert.equal(C.mergeSuggestedEvidence(s,'r1',[a,p1,p2]),1);
+ assert.equal(s.evidence.length,3);
+ assert.equal(s.evidence.filter(e=>e.kind==='source'&&e.chunkId===CHUNK1).length,1);
+ assert.equal(s.evidence.find(e=>e.kind==='source'&&e.chunkId===CHUNK1).decision,'accepted');
+});
+
+test('accepted source evidence drafts from the passage and stays linked to it by chunk id',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ s.sections=[{id:'s1',title:'1. Migrate legacy applications.',requirementIds:['r1'],text:'',revision:0,status:'draft',claims:[],unverified:true}];
+ const p=C.candidateFlags(C.sourceEvidence(passage()),[C.sourceEvidence(passage())]);
+ s.evidence.push({...p,id:'e1',requirementId:'r1',decision:'accepted',stale:false});
+ const draft=C.draftSection(s,'s1');
+ assert.ok(draft.text.includes('Migrated 38 legacy applications'));
+ assert.equal(draft.claims[0].chunkId,CHUNK1);
+ assert.equal(draft.claims[0].answerId,null);
+ // Store the accepted draft on the section, as acceptDraft would.
+ s.sections[0].claims=draft.claims;s.sections[0].text=draft.text;
+ assert.ok(!C.readiness(s,0,null).blockers.some(b=>b.startsWith('Generated claim references evidence')));
+ // Rejecting the passage breaks the claim link: readiness flags it.
+ const n=C.apply(s,'reviewEvidence',{evidenceId:'e1',decision:'rejected',support:'missing evidence',reason:'Passage is about another program.'},U,{reviewer:true});
+ assert.ok(C.readiness(n,0,null).blockers.some(b=>b.startsWith('Generated claim references evidence')));
+});
+
+test('trace summary labels source passages instead of printing null rev null',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ const p=C.candidateFlags(C.sourceEvidence(passage()),[C.sourceEvidence(passage())]);
+ s.evidence.push({...p,id:'e1',requirementId:'r1',decision:'suggested',stale:false});
+ const row=C.traceSummary(s,0)[0].evidence[0];
+ assert.equal(row.kind,'source');
+ assert.equal(row.chunkId,CHUNK1);
+ assert.equal(row.label,'Unapproved source passage (past-performance.pdf)');
+});
+
+test('matchEvidenceOutcome counts approved and source suggestions separately',()=>{
+ const state={evidence:[
+  {requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK1},
+  {requirementId:'r1',decision:'suggested',answerId:U,revision:2},
+  {requirementId:'r1',decision:'accepted',answerId:U,revision:1},
+  {requirementId:'r2',decision:'suggested',kind:'source',chunkId:CHUNK2},
+ ]};
+ assert.deepEqual(matchEvidenceOutcome(state,'r1'),{suggested:2,approvedSuggested:1,sourceSuggested:1,found:true});
+ assert.deepEqual(matchEvidenceOutcome(state,'r2'),{suggested:1,approvedSuggested:0,sourceSuggested:1,found:true});
+ assert.deepEqual(matchEvidenceOutcome(state,'r3'),{suggested:0,approvedSuggested:0,sourceSuggested:0,found:false});
+});
+
+test('matchEvidenceMessage says what is actually missing instead of telling the user to add documents',()=>{
+ const both={suggested:3,approvedSuggested:1,sourceSuggested:2,found:true};
+ assert.equal(matchEvidenceMessage(both,'REQ-1',false),'Found 3 evidence suggestions for REQ-1: 1 approved answer and 2 unapproved source passages quoted from Knowledge Library documents. Review them on the Evidence tab.');
+ const approved={suggested:1,approvedSuggested:1,sourceSuggested:0,found:true};
+ assert.equal(matchEvidenceMessage(approved,'REQ-1',false),'Found 1 approved answer for REQ-1. Review them on the Evidence tab.');
+ const sources={suggested:2,approvedSuggested:0,sourceSuggested:2,found:true};
+ assert.equal(matchEvidenceMessage(sources,'REQ-1',false),'Found 2 unapproved source passages quoted from Knowledge Library documents for REQ-1. Accept only what the document actually supports. Review them on the Evidence tab.');
+ assert.equal(matchEvidenceMessage(sources,'REQ-1',true),'Found 2 unapproved source passages quoted from Knowledge Library documents for REQ-1. Accept only what the document actually supports. Review them below.');
+ const none={suggested:0,approvedSuggested:0,sourceSuggested:0,found:false};
+ assert.equal(matchEvidenceMessage(none,'REQ-1',false),'No approved answer matches REQ-1, and no passage in the Knowledge Library documents matches it either. Approve an answer from a matching document, or add a document that covers this requirement.');
+ assert.ok(!matchEvidenceMessage(none,'REQ-1',false).includes('Add source documents'));
+});
+
+// --- proposals handler: matchEvidence ---
+const id=U,other=R;
+let original,env,calls,p,candidates,passages,sourceThrows;
+const event=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+beforeEach(()=>{env={...process.env};for(const n of ['WORKSPACE','EVIDENCE','BUILDER','COLLABORATION','BID'])process.env['PROPOSAL_'+n+'_ENABLED']='true';original={};for(const key of ['rpc','project','members','db','workspace','commit','notify','dispatch'])original[key]=S[key];original.config=S.kb.configuration;original.auth=S.kb.authenticate;S.kb.configuration=()=>({});S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id},token:'test'};};calls=[];candidates=[answer()];passages=[passage(),passage2()];sourceThrows=false;p={id,org_id:other,created_by:id,revision:4,evidence_epoch:0,state:S.core.initial('Fictional','Fictional')};p.state.requirements=[{id:'req-1',text:'Migrate at least 30 legacy applications to a secure cloud environment.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];S.rpc=async(c,n,args)=>{calls.push(n);if(n==='candidates')return candidates;if(n==='sourceCandidates'){if(sourceThrows)throw Object.assign(new Error('function does not exist'),{status:42883});return passages;}return id;};S.project=async(c,u,x,roles)=>{if(x!==id)S.kb.fail(403,'Denied');return structuredClone(p);};S.members=async()=>[{user_id:id,role:'manager',orgRole:'owner'}];S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});S.commit=async(c,u,old,state,op)=>{calls.push(op);return {...old,state,revision:old.revision+1};};S.notify=async()=>{};S.dispatch=async()=>false;});
+afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else S[k]=v;}process.env=env;});
+const run=body=>createHandler()(event({projectId:id,...body}));
+
+test('matchEvidence suggests the approved answer and the unapproved passages together',async()=>{
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ assert.ok(calls.includes('candidates'));
+ assert.ok(calls.includes('sourceCandidates'));
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,2);
+ assert.equal(saved.evidence.filter(e=>e.decision==='suggested').length,2);
+ const src=saved.evidence.find(e=>e.kind==='source'&&e.chunkId===CHUNK2);
+ assert.ok(src);
+ assert.equal(src.question,'Unapproved source passage: capability-statement.pdf');
+ assert.equal(saved.requirements[0].support,'needs review');
+ assert.equal(saved.requirements[0].trace.coverage,'partially-supported');
+ assert.equal(saved.requirements[0].trace.coverageSource,'ai-suggested');
+});
+
+test('matchEvidence drops a passage already cited by the matched approved answer',async()=>{
+ passages=[passage()];
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,1);
+ assert.equal(saved.evidence[0].answerId,U);
+});
+
+test('matchEvidence degrades to approved answers when the source lookup fails',async()=>{
+ sourceThrows=true;
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,1);
+ assert.equal(saved.evidence[0].answerId,U);
+});
+
+test('matchEvidence with no answer and no passage records missing evidence honestly',async()=>{
+ candidates=[];passages=[];
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,0);
+ assert.equal(saved.requirements[0].support,'missing evidence');
+ assert.equal(saved.requirements[0].trace.coverage,'missing-evidence');
+});
+
+test('linkEvidence still only links approved answers, never a source passage',async()=>{
+ const r=await run({action:'linkEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1',answerId:CHUNK1});
+ assert.equal(r.statusCode,404);
+});

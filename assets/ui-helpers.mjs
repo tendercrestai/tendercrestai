@@ -129,8 +129,30 @@ export function dedupeDraftJobs(jobs) {
 export function matchEvidenceOutcome(state, requirementId) {
   const suggested = (state?.evidence || []).filter(
     (e) => e.requirementId === requirementId && e.decision === "suggested"
-  ).length;
-  return {suggested, found: suggested > 0};
+  );
+  const approvedSuggested = suggested.filter((e) => e.kind !== "source").length;
+  const sourceSuggested = suggested.filter((e) => e.kind === "source").length;
+  return {suggested: suggested.length, approvedSuggested, sourceSuggested, found: suggested.length > 0};
+}
+// The old "no approved evidence" message told the user to add documents
+// that were already in the Knowledge Library. Say what is actually
+// missing instead: no approved answer matched, and no library passage
+// matched either. Source passages are quoted document text, not
+// approved answers, and the message says so.
+export function matchEvidenceMessage(outcome, stableId, onEvidenceTab) {
+  const id = stableId || "this requirement";
+  const review = onEvidenceTab ? "Review them below." : "Review them on the Evidence tab.";
+  if (outcome.found) {
+    const parts = [];
+    if (outcome.approvedSuggested > 0) parts.push(countText(outcome.approvedSuggested, "approved answer", "approved answers"));
+    if (outcome.sourceSuggested > 0) parts.push(countText(outcome.sourceSuggested, "unapproved source passage", "unapproved source passages") + " quoted from Knowledge Library documents");
+    if (outcome.approvedSuggested > 0 && outcome.sourceSuggested > 0)
+      return "Found " + countText(outcome.suggested, "evidence suggestion", "evidence suggestions") + " for " + id + ": " + parts.join(" and ") + ". " + review;
+    if (outcome.sourceSuggested > 0)
+      return "Found " + parts[0] + " for " + id + ". Accept only what the document actually supports. " + review;
+    return "Found " + parts[0] + " for " + id + ". " + review;
+  }
+  return "No approved answer matches " + id + ", and no passage in the Knowledge Library documents matches it either. Approve an answer from a matching document, or add a document that covers this requirement.";
 }
 // Nov 25 full-site review, logged-in #1: render() used to clear the
 // match outcome whenever the tab changed, including the switch TO the
