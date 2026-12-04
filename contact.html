@@ -47,6 +47,18 @@ const button=document.getElementById("contact-submit");
 let turnstileEnabled=false;
 let turnstileReady=false;
 let turnstileWidget=null;
+// A failed security-check load used to leave the form permanently dead
+// (submit disabled, no retry except a full reload). Offer a retry that
+// re-runs the setup instead.
+function showTurnstileRetry(message){
+ statusEl.textContent=message;
+ button.disabled=true;
+ document.getElementById("turnstile-retry")?.remove();
+ const retry=document.createElement("button");
+ retry.id="turnstile-retry";retry.type="button";retry.textContent="Retry security check";
+ retry.onclick=()=>{retry.remove();statusEl.textContent="";button.disabled=false;document.getElementById("turnstile-container").replaceChildren();initTurnstile();};
+ statusEl.after(retry);
+}
 async function initTurnstile(){
  try{
   const response=await fetch("/.netlify/functions/turnstile-config",{cache:"no-store"});
@@ -62,11 +74,11 @@ async function initTurnstile(){
   script.onload=()=>{
    try{
     turnstileWidget=window.turnstile.render("#turnstile-container",{sitekey:config.siteKey,callback:()=>{turnstileReady=true;button.disabled=false;statusEl.textContent=""}, "expired-callback":()=>{turnstileReady=false;button.disabled=true}, "error-callback":()=>{turnstileReady=false;button.disabled=true;statusEl.textContent="Security verification failed. Please refresh the page."}});
-   }catch(e){statusEl.textContent="Unable to initialize security verification. Please refresh the page."}
+   }catch(e){showTurnstileRetry("Unable to initialize security verification.");}
   };
-  script.onerror=()=>{statusEl.textContent="Unable to load security verification. Please refresh the page."};
+  script.onerror=()=>{showTurnstileRetry("Unable to load security verification.");};
   document.head.appendChild(script);
- }catch(e){button.disabled=true;statusEl.textContent=e.message}
+ }catch(e){showTurnstileRetry(e.message)}
 }
 initTurnstile();
 form.addEventListener("submit",async event=>{

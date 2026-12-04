@@ -37,11 +37,16 @@ async function clientUsage(config,user,token){
  const organizations=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name)',{token});
  const projects=await kb.database(config,'pw_projects?select=id,org_id,title&order=updated_at.desc&limit='+PROJECT_LIMIT,{token});
  const ids=[...new Set((Array.isArray(projects)?projects:[]).map(p=>p.id).filter(id=>typeof id==='string'))];
- let jobs=[];
+ let jobs=[],jobsTruncated=false;
  for(let i=0;i<ids.length;i+=JOB_BATCH){
   const chunk=ids.slice(i,i+JOB_BATCH);
-  jobs.push(...await kb.database(config,'pw_jobs?project_id=in.('+chunk.join(',')+')&select=project_id,kind,status,created_at&order=created_at.desc&limit='+JOB_LIMIT,{token}));
+  const batch=await kb.database(config,'pw_jobs?project_id=in.('+chunk.join(',')+')&select=project_id,kind,status,created_at&order=created_at.desc&limit='+JOB_LIMIT,{token});
+  if(Array.isArray(batch)&&batch.length>=JOB_LIMIT)jobsTruncated=true;
+  jobs.push(...(Array.isArray(batch)?batch:[]));
  }
- return aggregateClientUsage({organizations,projects,jobs});
+ // The per-query caps are silent by default: a consultant with more than
+ // 1,000 projects (or 1,000 jobs in a batch) would see totals that quietly
+ // stop growing. Report it so the UI can say the totals may be incomplete.
+ return {...aggregateClientUsage({organizations,projects,jobs}),truncated:(Array.isArray(projects)&&projects.length>=PROJECT_LIMIT)||jobsTruncated};
 }
 module.exports={aggregateClientUsage,clientUsage,PROJECT_LIMIT,JOB_LIMIT,JOB_BATCH};

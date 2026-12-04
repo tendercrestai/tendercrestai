@@ -126,22 +126,28 @@ function createHandler(adapters={}){return async event=>{
    // suggested alongside approved answers, clearly labeled, and only
    // ever as suggestions a human must accept. Passages already cited
    // by a matched approved answer are dropped so the same text is not
-   // suggested twice. If the source-passage lookup fails (for example
-   // the pw_source_candidates migration has not been applied yet),
-   // matching degrades to approved answers only instead of failing.
-   let passages=[];try{passages=await S.rpc(config,'sourceCandidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});}catch{passages=[];}
+   // suggested twice. The lookup must use the exact function name
+   // pw_source_candidates: 'sourceCandidates' builds rpc/pw_sourceCandidates,
+   // which PostgREST cannot resolve, and the old silent catch hid that 404
+   // as "no passage matches" for every requirement. A failed lookup is now
+   // logged and reported to the client instead of degrading silently.
+   let passages=[],sourceLookupFailed=false;
+   try{passages=await S.rpc(config,'source_candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});}catch(e){sourceLookupFailed=true;console.error(JSON.stringify({event:'match_evidence_source_lookup_failed',project:p.id,requirement:r.id,error:e&&e.message||String(e)}));passages=[];}
    const citedChunkIds=new Set(values.flatMap(v=>(v.citations||[]).map(c=>c.id)));
    const rawSources=(Array.isArray(passages)?passages:[]).filter(v=>v&&!citedChunkIds.has(v.chunkId)).map(v=>core.sourceEvidence(v));
    const all=[...values,...rawSources];
    const ranked=[...values.map(v=>core.candidateFlags(v,all)),...rawSources.map(v=>core.candidateFlags(v,all))];
-   const state=structuredClone(p.state);const kept=core.mergeSuggestedEvidence(state,r.id,ranked);if(!kept){core.invalidateRequirement(state.requirements.find(x=>x.id===r.id),'Evidence suggestions replaced; review support and compliance.');state.requirements.find(x=>x.id===r.id).support=ranked.length?'needs review':'missing evidence';}core.evidenceSuggested(state,r.id,user.id);state.reviewedEpoch=p.evidence_epoch;state.finalApproval=null;if(state.assessment)state.assessment.stale=true;for(const section of state.sections.filter(x=>x.requirementIds.includes(r.id)))section.status='changes requested';const saved=await S.commit(config,user,p,state,'evidence.suggested',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,await S.workspace(config,user,saved));
+   const state=structuredClone(p.state);const kept=core.mergeSuggestedEvidence(state,r.id,ranked);if(!kept){core.invalidateRequirement(state.requirements.find(x=>x.id===r.id),'Evidence suggestions replaced; review support and compliance.');state.requirements.find(x=>x.id===r.id).support=ranked.length?'needs review':'missing evidence';}core.evidenceSuggested(state,r.id,user.id);state.reviewedEpoch=p.evidence_epoch;state.finalApproval=null;if(state.assessment)state.assessment.stale=true;for(const section of state.sections.filter(x=>x.requirementIds.includes(r.id)))section.status='changes requested';const saved=await S.commit(config,user,p,state,'evidence.suggested',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,{...(await S.workspace(config,user,saved)),sourceLookupFailed});
   }
   if(action==='linkEvidence'){
    kb.exact(data,['action','projectId','revision','evidenceEpoch','requirementId','answerId']);S.enabled('evidence');const r=p.state.requirements.find(r=>r.id===data.requirementId);if(!r)kb.fail(404,'Requirement unavailable.');
    // Permission-enforced lookup: pw_candidates requires explicit project
    // membership (pw_require) and only returns this org's approved answers.
    // An answer that is not returned here cannot be linked, whatever the caller sends.
-   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});
+   // Explicit linking is not second-guessed by the relevance filter:
+   // p_min_fraction 0 returns every approved answer the query matches, so
+   // a reviewer can link an answer the matcher would not have suggested.
+   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000),p_min_fraction:0});
    const found=values.find(v=>v.answerId===data.answerId);if(!found)kb.fail(404,'Evidence is not available to this project.');
    const flagged=core.candidateFlags(found,values);const state=core.apply(p.state,'linkEvidence',{requirementId:r.id,evidence:{answerId:flagged.answerId,revision:flagged.revision,question:flagged.question,text:flagged.text,citations:flagged.citations||[]}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
    const saved=await S.commit(config,user,p,state,'evidence.reviewed',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,await S.workspace(config,user,saved));
