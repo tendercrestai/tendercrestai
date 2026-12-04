@@ -48,11 +48,14 @@ test('stable IDs are deterministic, content-anchored, and survive amendments',()
   assert.match(stableRequirementId({requirement:'The vendor must hold ISO 27001 certification.'}),/^REQ-[0-9A-F]{12}$/);
 });
 
-test('linking existing evidence suggests partial coverage; duplicates and unknown shapes fail',()=>{
+test('linking existing evidence suggests it without claiming coverage; duplicates and unknown shapes fail',()=>{
   let s=importedState();const r=s.requirements[0];
   s=core.apply(s,'linkEvidence',{requirementId:r.id,evidence:evidenceObject()},'author-1',{});
   assert.equal(s.evidence.length,1);assert.equal(s.evidence[0].decision,'suggested');
-  assert.equal(s.requirements[0].trace.coverage,'partially-supported');
+  // A linked-but-unaccepted answer is a suggestion, not support: coverage
+  // stays missing-evidence until a reviewer accepts it (Dec 4 live check,
+  // Gap 3). The old code reported partially-supported on the mere link.
+  assert.equal(s.requirements[0].trace.coverage,'missing-evidence');
   assert.equal(s.requirements[0].trace.coverageSource,'ai-suggested');
   assert.equal(s.evidence[0].citations[0].quote,'ISO 27001 certified.');
   assert.throws(()=>core.apply(s,'linkEvidence',{requirementId:r.id,evidence:evidenceObject()},'author-1',{}),/already linked/);

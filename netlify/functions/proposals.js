@@ -121,7 +121,21 @@ function createHandler(adapters={}){return async event=>{
    state.finalApproval=null;return kb.reply(200,await S.workspace(config,user,await S.commit(config,user,p,state,'section.saved')));
   }
   if(action==='matchEvidence'){
-   kb.exact(data,['action','projectId','revision','evidenceEpoch','requirementId']);S.enabled('evidence');const r=p.state.requirements.find(r=>r.id===data.requirementId);if(!r)kb.fail(404,'Requirement unavailable.');const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','requirementId']);S.enabled('evidence');const r=p.state.requirements.find(r=>r.id===data.requirementId);if(!r)kb.fail(404,'Requirement unavailable.');
+   // Procedural requirements (submission mechanics, attachments, evaluation
+   // process) are satisfied by the response itself, not by Knowledge
+   // Library evidence: the draft, readiness and review flows already treat
+   // them that way. Matching them anyway only returned generic-vocabulary
+   // passages — Dec 4 live check, Gap 2: the deadline matched the guide
+   // and the compliance memo on "date"/"proposal"/"time", the page limit
+   // matched the capability statement on "page"/"past performance", and
+   // neither passage states the deadline or the limit. So no lookup runs
+   // and no state is committed: no new suggestions, no revision bump, and
+   // a human compliance decision on the requirement is left untouched.
+   // The client reports this with the procedural message, not the
+   // "no answer matched" text.
+   if(core.procedural(r))return kb.reply(200,{...(await S.workspace(config,user,p)),sourceLookupFailed:false,procedural:true});
+   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});
    // Unapproved source passages from the Knowledge Library are
    // suggested alongside approved answers, clearly labeled, and only
    // ever as suggestions a human must accept. Passages already cited

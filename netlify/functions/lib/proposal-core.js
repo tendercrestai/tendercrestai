@@ -32,42 +32,51 @@ function responseRevision(s,requirementId){const sections=responseSections(s,req
 // candidate is never claimed as full support. No model call is made here; the
 // suggestion is cached in state (computed only when evidence is linked or
 // rematched, never on read) and a human must confirm or change it.
-function suggestCoverage(mappings){return mappings.length?'partially-supported':'missing-evidence';}
+// A suggestion is not support: merely-suggested (undecided) mappings keep
+// the requirement at missing-evidence. Only an accepted mapping counts
+// toward coverage — Dec 4 live check, Gap 3: accepting a passage and then
+// rejecting it left the coverage at partially-supported because the two
+// remaining undecided suggestions were counted as partial support, even
+// though the undecided set was identical to the missing-evidence baseline.
+function suggestCoverage(mappings){return mappings.some(m=>m.decision==='accepted'&&!m.stale)?'partially-supported':'missing-evidence';}
 // Requirement support and coverage are an aggregate over the requirement's
-// current mappings, not the last review action: accepting one mapping and
+// current ACCEPTED mappings, not the last review action: accepting one mapping and
 // then rejecting another must not zero out the accepted mapping's support.
 // Per-mapping support is stored on the mapping by reviewEvidence; mappings
 // accepted before that existed carry no per-mapping support and count as
 // partial only, so a requirement showing "supported" from a legacy
 // acceptance drops to partially-supported on its next review action until
-// the reviewer re-confirms it with "supported". Suggested (not yet reviewed)
-// mappings keep the requirement at "needs review" / partially-supported,
-// matching evidenceSuggested.
+// the reviewer re-confirms it with "supported". Undecided suggestions
+// contribute nothing: a requirement with only suggested mappings is
+// missing-evidence, not partially-supported.
 function aggregateEvidenceSupport(s,requirementId){
  const mappings=(s.evidence||[]).filter(e=>e.requirementId===requirementId&&e.decision!=='rejected'&&!e.stale);
  const accepted=mappings.filter(e=>e.decision==='accepted');
  const supportOf=e=>e.support||'partially supported';
  if(accepted.some(e=>supportOf(e)==='supported'))return {support:'supported',coverage:'supported'};
  if(accepted.length)return {support:'partially supported',coverage:'partially-supported'};
- if(mappings.length)return {support:'needs review',coverage:'partially-supported'};
  return {support:'missing evidence',coverage:'missing-evidence'};
 }
 function invalidateResponseApproval(s,requirementId,actor,reason,force=false){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.responseApproval.status!=='approved')return;if(!force&&t.responseApproval.responseHash&&t.responseApproval.responseHash===responseHash(s,requirementId))return;const prior={...t.responseApproval};t.responseApproval={...t.responseApproval,status:'needs-reconfirmation'};traceHistoryPush(t,{action:'response-invalidated',actor,reason,requirementRevision:r.revision,responseRevision:responseRevision(s,requirementId),priorStatus:prior.status});}
 function markCoverageReconfirmation(s,requirementId,actor,reason){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.coverageSource!=='human-confirmed'||t.needsReconfirmation)return;t.needsReconfirmation=true;traceHistoryPush(t,{action:'coverage-needs-reconfirmation',actor,reason,requirementRevision:r.revision});}
 function evidenceSuggested(s,requirementId,actor){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);const mappings=s.evidence.filter(e=>e.requirementId===requirementId&&e.decision!=='rejected');if(t.coverageSource!=='human-confirmed'){t.coverage=suggestCoverage(mappings);t.coverageSource='ai-suggested';t.explanation='';t.reviewedBy=null;t.reviewedAt=null;}else markCoverageReconfirmation(s,requirementId,actor,'Linked evidence changed after human coverage confirmation.');invalidateResponseApproval(s,requirementId,actor,'Linked evidence changed after response approval.',true);traceHistoryPush(t,{action:'evidence-suggested',actor,coverage:t.coverage,coverageSource:t.coverageSource,requirementRevision:r.revision});}
 // Re-matching evidence ("Find evidence") must not destroy a
-// reviewer's accepted decisions: keep accepted, non-stale mappings for the
-// requirement, drop the rest, and append only fresh suggestions that are
-// not already kept. Approved answers dedupe on answerId|revision;
-// unapproved source passages dedupe on chunk id (their answerId is
-// null, so the old answer-only key would collapse every passage into
-// one). Returns the kept count; the caller only invalidates
-// the requirement and resets support when nothing was kept.
+// reviewer's decisions: keep accepted, non-stale mappings AND rejected
+// mappings for the requirement, drop only the undecided suggestions, and
+// append only fresh suggestions that are not already kept. A rejected
+// passage or answer is therefore never re-suggested on the next match:
+// the rejection is a decision, not a stale suggestion. Approved answers
+// dedupe on answerId|revision; unapproved source passages dedupe on chunk
+// id (their answerId is null, so the old answer-only key would collapse
+// every passage into one). Returns the kept accepted count; the caller
+// only invalidates the requirement and resets support when nothing
+// accepted was kept.
 function mergeSuggestedEvidence(s,requirementId,ranked){
  const key=e=>e.kind==='source'?('source:'+(e.chunkId||e.id)):((e.answerId??'')+'|'+(e.revision??''));
  const kept=(s.evidence||[]).filter(e=>e.requirementId===requirementId&&e.decision==='accepted'&&!e.stale);
- const keptKeys=new Set(kept.map(key));
- s.evidence=(s.evidence||[]).filter(e=>e.requirementId!==requirementId||kept.includes(e));
+ const rejected=(s.evidence||[]).filter(e=>e.requirementId===requirementId&&e.decision==='rejected');
+ const keptKeys=new Set([...kept,...rejected].map(key));
+ s.evidence=(s.evidence||[]).filter(e=>e.requirementId!==requirementId||kept.includes(e)||rejected.includes(e));
  for(const e of ranked||[]){if(!keptKeys.has(key(e)))s.evidence.push({...e,id:randomUUID(),requirementId,decision:'suggested',reason:'',stale:false});}
  return kept.length;
 }
@@ -478,7 +487,7 @@ function applyAmendmentChange(s,amendment,change,actor){
 function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
 function procedural(r){return ['Submission','Attachment','Evaluation'].includes(r.category)&&!/\b(?:certif|licen[cs]|experience|insurance|revenue|employee|eligib|accredit|clearance)/i.test(r.text);}
 function invalidateRequirement(r,reason){if(!r||excluded(r))return;if(r.status!=='Needs Review')r.previousCompliance={status:r.status,reason:r.reviewReason,reviewedBy:r.reviewedBy};r.status='Needs Review';r.support='needs review';r.reviewReason=reason;}
-function expired(e){return e.expired||e.metadataUnavailable||(e.citations||[]).some(c=>c.metadata&&Object.keys(c.metadata).length&&(c.metadata.status!=='approved'||c.metadata.expiresAt&&c.metadata.expiresAt<new Date().toISOString().slice(0,10)))||(e.facts||[]).some(f=>f.key==='explicit.expiry'&&f.value<new Date().toISOString().slice(0,10));}
+function expired(e){return e.expired||e.metadataUnavailable||(e.citations||[]).some(c=>c.metadata&&Object.keys(c.metadata).length&&(['archived','expired'].includes(c.metadata.status)||c.metadata.expiresAt&&c.metadata.expiresAt<new Date().toISOString().slice(0,10)))||(e.facts||[]).some(f=>f.key==='explicit.expiry'&&f.value<new Date().toISOString().slice(0,10));}
 function activeEvidence(s,requirementId){return s.evidence.filter(e=>e.requirementId===requirementId&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution));}
 function refresh(s,epoch){
  s=clone(s);for(const e of s.evidence){if(expired(e)&&!e.expired){e.expired=true;invalidateRequirement(s.requirements.find(r=>r.id===e.requirementId),'Evidence has an explicitly expired date. Review current support.');invalidateResponseApproval(s,e.requirementId,null,'Linked evidence expired after response approval.',true);markCoverageReconfirmation(s,e.requirementId,null,'Linked evidence expired after human coverage confirmation.');s.finalApproval=null;for(const section of s.sections.filter(x=>x.requirementIds.includes(e.requirementId)))section.status='changes requested';if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}}if(s.reviewedEpoch!==epoch){s.finalApproval=null;for(const e of s.evidence)e.stale=true;for(const r of s.requirements){invalidateRequirement(r,'Relevant company evidence changed; review the prior compliance decision.');markCoverageReconfirmation(s,r.id,null,'Company evidence changed after human coverage confirmation.');invalidateResponseApproval(s,r.id,null,'Company evidence changed after response approval.',true);}for(const section of s.sections){section.status='changes requested';section.reviewReason='Evidence changed; rematch sources and review this revision.';}if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}

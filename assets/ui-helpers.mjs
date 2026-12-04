@@ -139,9 +139,15 @@ export function matchEvidenceOutcome(state, requirementId) {
 // missing instead: no approved answer matched, and no library passage
 // matched either. Source passages are quoted document text, not
 // approved answers, and the message says so.
-export function matchEvidenceMessage(outcome, stableId, onEvidenceTab, sourceLookupFailed=false) {
+export function matchEvidenceMessage(outcome, stableId, onEvidenceTab, sourceLookupFailed=false, isProcedural=false) {
   const id = stableId || "this requirement";
   const review = onEvidenceTab ? "Review them below." : "Review them on the Evidence tab.";
+  // A procedural requirement (submission mechanics, attachment, evaluation
+  // process) is satisfied by describing how the instruction is met in the
+  // response, not by Knowledge Library evidence, so matching returns no
+  // suggestions by design. Say that plainly instead of implying an answer
+  // is missing from the library.
+  if (isProcedural) return "No evidence suggestions apply to " + id + ": it is a submission instruction, not a claim to support. Describe how the instruction is met in the response instead.";
   // A failed passage lookup must never read as "no passage matches": the
   // lookup did not run, so nothing about coverage can be concluded from it.
   const lookupNote = "The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.";

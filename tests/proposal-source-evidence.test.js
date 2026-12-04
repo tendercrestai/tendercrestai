@@ -137,7 +137,10 @@ test('matchEvidence suggests the approved answer and the unapproved passages tog
  assert.ok(src);
  assert.equal(src.question,'Unapproved source passage: capability-statement.pdf');
  assert.equal(saved.requirements[0].support,'needs review');
- assert.equal(saved.requirements[0].trace.coverage,'partially-supported');
+ // Suggestions are not support: with nothing accepted the coverage stays
+ // missing-evidence (ai-suggested), even though suggestions exist. Dec 4
+ // live check, Gap 3: the old code reported partially-supported here.
+ assert.equal(saved.requirements[0].trace.coverage,'missing-evidence');
  assert.equal(saved.requirements[0].trace.coverageSource,'ai-suggested');
 });
 
@@ -256,4 +259,108 @@ test('matchEvidence with no answer and no passage records missing evidence hones
 test('linkEvidence still only links approved answers, never a source passage',async()=>{
  const r=await run({action:'linkEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1',answerId:CHUNK1});
  assert.equal(r.statusCode,404);
+});
+
+// --- Dec 4 live check, Gap 3: coverage after accept-then-reject ---
+test('rejecting the last accepted mapping returns to missing-evidence even with undecided suggestions remaining',()=>{
+ // Live REQ-6105A787F46B: baseline missing-evidence (human-confirmed) with
+ // 3 undecided suggested passages. Accepting the first passage made it
+ // supported; rejecting that same passage left it partially-supported
+ // instead of the missing-evidence baseline, even though the undecided
+ // set was identical. The old aggregate counted undecided suggestions
+ // as partial support.
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ s.evidence=[
+  {id:'e1',requirementId:'r1',decision:'suggested',answerId:U,revision:2,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[],stale:false},
+  {id:'e2',requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK2,answerId:null,revision:null,question:'Unapproved source passage: capability-statement.pdf',text:'Employee count: 40. Founded 2016.',citations:[],stale:false},
+  {id:'e3',requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK1,answerId:null,revision:null,question:'Unapproved source passage: past-performance.pdf',text:'Migrated 38 legacy applications.',citations:[],stale:false},
+ ];
+ const accepted=C.apply(s,'reviewEvidence',{evidenceId:'e1',decision:'accepted',support:'supported',reason:'Cloud answer covers it.'},U,{reviewer:true});
+ assert.equal(accepted.requirements[0].support,'supported');
+ assert.equal(accepted.requirements[0].trace.coverage,'supported');
+ const after=C.apply(accepted,'reviewEvidence',{evidenceId:'e1',decision:'rejected',support:'missing evidence',reason:'Wrong program after all.'},U,{reviewer:true});
+ assert.equal(after.requirements[0].support,'missing evidence');
+ assert.equal(after.requirements[0].trace.coverage,'missing-evidence');
+ assert.equal(after.requirements[0].trace.coverageSource,'human-confirmed');
+});
+
+test('suggestCoverage counts only accepted mappings: undecided suggestions are missing evidence',()=>{
+ assert.equal(C.suggestCoverage([]),'missing-evidence');
+ assert.equal(C.suggestCoverage([{decision:'suggested'}]),'missing-evidence');
+ assert.equal(C.suggestCoverage([{decision:'suggested'},{decision:'suggested',kind:'source'}]),'missing-evidence');
+ assert.equal(C.suggestCoverage([{decision:'rejected'}]),'missing-evidence');
+ assert.equal(C.suggestCoverage([{decision:'accepted'}]),'partially-supported');
+ assert.equal(C.suggestCoverage([{decision:'accepted',stale:true}]),'missing-evidence');
+ assert.equal(C.suggestCoverage([{decision:'suggested'},{decision:'accepted'}]),'partially-supported');
+});
+
+test('rematching never re-suggests a rejected passage and keeps the rejection',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ const a=C.candidateFlags(answer(),[answer()]);
+ const p1=C.candidateFlags(C.sourceEvidence(passage()),[C.sourceEvidence(passage())]);
+ const p2=C.candidateFlags(C.sourceEvidence(passage2()),[C.sourceEvidence(passage2())]);
+ assert.equal(C.mergeSuggestedEvidence(s,'r1',[a,p1,p2]),0);
+ assert.equal(s.evidence.length,3);
+ // Reject the first passage, then rematch with the same ranked list: the
+ // old merge dropped every non-accepted mapping, so the rejection was
+ // forgotten and the same passage came back as a fresh suggestion.
+ s.evidence.find(e=>e.kind==='source'&&e.chunkId===CHUNK1).decision='rejected';
+ assert.equal(C.mergeSuggestedEvidence(s,'r1',[a,p1,p2]),0);
+ assert.equal(s.evidence.filter(e=>e.kind==='source'&&e.chunkId===CHUNK1).length,1);
+ assert.equal(s.evidence.find(e=>e.kind==='source'&&e.chunkId===CHUNK1).decision,'rejected');
+ // The undecided suggestions were replaced with fresh ids; the answer and
+ // the other passage are still suggested once each.
+ assert.equal(s.evidence.filter(e=>e.decision==='suggested').length,2);
+ assert.equal(s.evidence.filter(e=>e.answerId===U).length,1);
+ assert.equal(s.evidence.filter(e=>e.kind==='source'&&e.chunkId===CHUNK2).length,1);
+});
+
+test('expired treats draft metadata as usable and archived/expired metadata as expired',()=>{
+ // Gap 1, SQL side: the metadata gate in pw_candidates changed the same
+ // way, so a suggested answer is never refused as expired at acceptance
+ // for merely having draft metadata.
+ const meta=status=>({citations:[{id:CHUNK1,metadata:{type:'biography',status,reviewedAt:null,expiresAt:null,tags:[],owner:null}}]});
+ assert.equal(C.expired(meta('draft')),false);
+ assert.equal(C.expired(meta('approved')),false);
+ assert.equal(C.expired(meta('archived')),true);
+ assert.equal(C.expired(meta('expired')),true);
+ assert.equal(C.expired({citations:[{id:CHUNK1,metadata:{}}]}),false);
+ assert.equal(C.expired({citations:[{id:CHUNK1,metadata:{type:'biography',status:'approved',reviewedAt:'2026-01-01',expiresAt:'2027-01-01',tags:[],owner:null}}]}),false);
+});
+
+// --- Dec 4 live check, Gap 2: procedural requirements get no suggestions ---
+test('matchEvidence skips procedural requirements without calling the matchers or committing',async()=>{
+ p.state.requirements=[{id:'req-1',text:'Submit the proposal by 5:00 PM Eastern on the deadline date.',mandatory:'Yes',category:'Submission',status:'Needs Review',support:'needs review',sources:[]}];
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ assert.ok(!calls.includes('candidates'));
+ assert.ok(!calls.includes('source_candidates'));
+ assert.ok(!calls.includes('evidence.suggested'));
+ assert.equal(JSON.parse(r.body).procedural,true);
+ assert.equal(JSON.parse(r.body).sourceLookupFailed,false);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,0);
+ // No state change at all: the human compliance decision is untouched and
+ // no revision is consumed by a match that cannot return evidence.
+ assert.equal(saved.requirements[0].support,'needs review');
+ assert.equal(saved.requirements[0].status,'Needs Review');
+});
+
+test('matchEvidence still matches a Submission requirement that names a certification',async()=>{
+ // procedural() exempts requirements whose text mentions certifications,
+ // licences, experience, insurance, revenue, employees, eligibility,
+ // accreditation or clearance: those are substantive, not mechanics.
+ p.state.requirements=[{id:'req-1',text:'Submit proof of current ISO 27001 certification with the proposal.',mandatory:'Yes',category:'Submission',status:'Needs Review',support:'needs review',sources:[]}];
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ assert.ok(calls.includes('candidates'));
+ assert.equal(JSON.parse(r.body).procedural,undefined);
+});
+
+test('matchEvidenceMessage explains a procedural requirement instead of implying missing evidence',()=>{
+ const none={suggested:0,approvedSuggested:0,sourceSuggested:0,found:false};
+ assert.equal(matchEvidenceMessage(none,'REQ-1',false,false,true),'No evidence suggestions apply to REQ-1: it is a submission instruction, not a claim to support. Describe how the instruction is met in the response instead.');
+ assert.ok(!matchEvidenceMessage(none,'REQ-1',false,false,true).includes('No approved answer matches'));
 });
