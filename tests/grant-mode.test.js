@@ -29,6 +29,15 @@ test('settings action toggles the grant marker and rejects a non-boolean value',
   assert.throws(() => core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grant: 'yes' }, 'user-1', {}), e => e.status === 400);
 });
 
+test('settings action stores a Grants.gov opportunity number and rejects bad values', () => {
+  const state = core.initial('Grant X', 'Org', true);
+  assert.equal(state.grantNotice, null);
+  assert.equal(core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: '123456' }, 'user-1', {}).grantNotice, '123456');
+  assert.equal(core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: null }, 'user-1', {}).grantNotice, null);
+  assert.throws(() => core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: 'abc' }, 'user-1', {}), e => e.status === 400);
+  assert.throws(() => core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: '1234567890123' }, 'user-1', {}), e => e.status === 400);
+});
+
 test('readiness report for a grant project discloses AI use, eligibility and submission guidance', () => {
   const state = core.initial('Grant X', 'Org', true);
   state.sections = [{ id: 's1', title: 'Need', text: 'Drafted text', status: 'draft', unverified: true }];

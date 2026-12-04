@@ -83,7 +83,7 @@ function editAnswer(a){$('answer-id').value=a.id;$('answer-revision').value=Stri
 function renderAnswers(items,container){
  container.replaceChildren();if(!items.length){empty(container,'No answers match. Search for source quotations to create a cited draft.');return;}
  for(const a of items){const approved=a.approved_revision===a.revision;const li=node('li');li.append(node('strong',a.question+' — '));const badge=node('span',(approved?'Approved':'Draft')+' revision '+a.revision);badge.className='badge'+(approved?'':' draft');li.append(badge,node('p',a.answer));
-  if(a.sources_ready===false)li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated.'));
+  if(a.sources_ready===false)li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated. Use Edit draft to replace it with a quotation from a ready source.'));
   if(role!=='viewer')li.append(button('Edit draft',()=>editAnswer(a),true));
   if(canAudit()&&!approved&&a.sources_ready!==false)li.append(button('Approve saved revision',async()=>{await api({action:'approve',orgId:org,id:a.id,revision:a.revision});clearSearch();await refresh();}));
   container.append(li);

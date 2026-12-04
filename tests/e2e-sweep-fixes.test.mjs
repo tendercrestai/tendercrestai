@@ -7,6 +7,7 @@ import {
   knowledgeDocumentStatusText, formatFileSize,
   formatWarningReview, checklistCountsLine, formatActivityDate,
   shortId, countText, bidFactorLabel, shouldShowTrialCheckout, sourceLineText,
+  nextPageDisabled,
 } from '../assets/ui-helpers.mjs';
 
 // Regression tests for the Nov 18, 2026 end-to-end sweep fixes (single PR,
@@ -268,6 +269,8 @@ test('a failed knowledge source explains itself even with no recorded error code
   assert.match(knowledgeDocumentStatusText({status: 'Failed'}), /Process \/ retry/);
   assert.match(knowledgeDocumentStatusText({status: 'Failed', error_code: 'extraction_failed'}), /could not extract text/);
   assert.match(knowledgeDocumentStatusText({status: 'Failed', error_code: 'embedding_failed'}), /could not embed/);
+  assert.match(knowledgeDocumentStatusText({status: 'Failed', error_code: 'save_failed'}), /could not save the processed text/);
+  assert.match(knowledgeDocumentStatusText({status: 'Failed', error_code: 'source_invalid'}), /could not be read/);
   assert.match(knowledgeDocumentStatusText({status: 'Failed', error_code: 'kb_timeout'}), /kb_timeout/);
 });
 
@@ -277,4 +280,17 @@ test('file sizes render as KB below 1 MB and MB above', () => {
   assert.equal(formatFileSize(2560000), '2.4 MB');
   assert.equal(formatFileSize(null), null);
   assert.equal(formatFileSize(-1), null);
+});
+
+// Dec 4, 2026: a null server total disabled Next on page 0 even when a
+// full page of opportunities was shown. Unknown total falls back to a
+// short page as the only "no more pages" signal.
+test('next page stays enabled on a full page when the server total is unknown', () => {
+  assert.equal(nextPageDisabled(0, null, 25), false);
+  assert.equal(nextPageDisabled(0, null, 10), true);
+  assert.equal(nextPageDisabled(0, null, 0), true);
+  assert.equal(nextPageDisabled(0, 100, 25), false);
+  assert.equal(nextPageDisabled(3, 100, 25), true);
+  assert.equal(nextPageDisabled(9, 100, 25), true);
+  assert.equal(nextPageDisabled(0, 0, 0), true);
 });

@@ -121,6 +121,17 @@ test('a live grant price maps to its grant tier and amount', async () => {
   assert.equal(fields['Subscription Tier'], 'Grant Plus ($49/mo)');
   assert.equal(fields['Amount Paid'], 4900);
 });
+test('a live annual grant price maps to its grant tier and annual amount', async () => {
+  sub.items.data[0].price = { id: 'price_1Ufb7KFinOspVJZ4ZIpRRDKf' };
+  sub.items.data[0].current_period_start = 1790812800;
+  sub.items.data[0].current_period_end = 1822348800;
+  assert.equal((await handler(event())).statusCode, 200);
+  const fields = writes[0].records[0].fields;
+  assert.equal(fields['Subscription Tier'], 'Grant Starter ($19/mo)');
+  assert.equal(fields['Amount Paid'], 19200);
+  assert.equal(fields['Billing Period Start'], '2026-10-01T00:00:00.000Z');
+  assert.equal(fields['Billing Period End'], '2027-10-01T00:00:00.000Z');
+});
 test('a test-mode grant subscription maps through the test plan and its test price', async () => {
   Object.assign(process.env, { CUSTOMER_CARE_TEST_MODE: 'true', SUPABASE_URL: 'https://wcrrywzleylmdsqqlise.supabase.co', STRIPE_TEST_WEBHOOK_SECRET: 'whsec_test_fixture', STRIPE_TEST_KEY: 'sk_test_fixture', AIRTABLE_TEST_PAT: 'test-pat' });
   sub.livemode = false;
@@ -133,4 +144,17 @@ test('a test-mode grant subscription maps through the test plan and its test pri
   const fields = writes[0].records[0].fields;
   assert.equal(fields['Subscription Tier'], 'Grant Plus ($49/mo)');
   assert.equal(fields['Amount Paid'], 4900);
+});
+test('a test-mode annual grant subscription maps through the test plan and its yearly test price', async () => {
+  Object.assign(process.env, { CUSTOMER_CARE_TEST_MODE: 'true', SUPABASE_URL: 'https://wcrrywzleylmdsqqlise.supabase.co', STRIPE_TEST_WEBHOOK_SECRET: 'whsec_test_fixture', STRIPE_TEST_KEY: 'sk_test_fixture', AIRTABLE_TEST_PAT: 'test-pat' });
+  sub.livemode = false;
+  sub.metadata = { tendercrest_test: 'true', tendercrest_plan: 'grant-starter-annual' };
+  sub.items.data[0].price = { id: 'price_1UfZWUFinOspVJZ4s2NTyjrK', unit_amount: 19200, currency: 'usd', recurring: { interval: 'year', interval_count: 1 } };
+  const body = JSON.stringify({ type: 'invoice.paid', livemode: false, data: { object: { parent: { subscription_details: { subscription: 'sub_current' } } } } });
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', process.env.STRIPE_TEST_WEBHOOK_SECRET).update(timestamp + '.' + body).digest('hex');
+  assert.equal((await handler({ httpMethod: 'POST', body, headers: { 'stripe-signature': 't=' + timestamp + ',v1=' + signature } })).statusCode, 200);
+  const fields = writes[0].records[0].fields;
+  assert.equal(fields['Subscription Tier'], 'Grant Starter ($19/mo)');
+  assert.equal(fields['Amount Paid'], 19200);
 });

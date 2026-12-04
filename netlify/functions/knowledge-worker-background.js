@@ -6,7 +6,9 @@ const {extractDocument}=require('./lib/compliance-document');
 // a ~580,000-character 188-page winning proposal with headroom. Embedding
 // cost at that size is a fraction of a cent. The matching database bound
 // (kb_finish_job, 80 chunks) is raised to 500 by migration
-// 20261117010000_kb_large_documents.sql, which must be applied in the
+// 20261117010000_kb_large_documents.sql, and the kb_chunks table CHECK
+// (ordinal 0-79) is raised to 0-499 by migration
+// 20261204050000_kb_chunks_ordinal_500.sql; both must be applied in the
 // Supabase dashboard before a large document can finish processing.
 const KB_MAX_TEXT=700000,KB_MAX_CHUNKS=500;
 function createHandler(adapters={}) {
@@ -21,11 +23,15 @@ function createHandler(adapters={}) {
    const source=await kb.originalBytes(config,doc);errorCode='extraction_failed';const document=await extract(source,{maxText:KB_MAX_TEXT});const chunks=kb.citationChunks(document,{maxChunks:KB_MAX_CHUNKS});errorCode='embedding_failed';
    for(let i=0;i<chunks.length;i+=16){const vectors=await embed(chunks.slice(i,i+16).map(c=>c.content));if(vectors.length!==Math.min(16,chunks.length-i))kb.fail(502,'Invalid embedding batch.');vectors.forEach((v,j)=>{chunks[i+j].embedding=kb.vector(v);});}
    const warnings=document.warnings.slice(0,30).map(w=>w.slice(0,300));if(document.warnings.length>30)warnings[29]='Additional extraction warnings omitted; review the original source.';
+   // The finish step saves the chunks; a failure here is a save failure,
+   // not an embedding failure (the old code left errorCode at
+   // 'embedding_failed', which blamed the provider for a database save).
+   errorCode='save_failed';
    const saved=await kb.rpc(config,'kb_finish_job',{p_job:jobId,p_lease:lease,p_chunks:chunks,p_warnings:warnings});return kb.reply(saved?200:409,{processed:saved});
   }catch(e){
    if(claimed){try{await kb.rpc(config,'kb_fail_job',{p_job:jobId,p_lease:lease,p_error:errorCode});}catch{console.error(JSON.stringify({event:'knowledge_job_fail_failed',jobId:jobId||null,error:errorCode}));}}
    // Structured failure log: job id + sanitized error class only, never
-   // source text or secrets (errorCode is one of three allowlisted codes).
+   // source text or secrets (errorCode is one of four allowlisted codes).
    // providerStatus is the HTTP status of the failing step (a number only).
    // The bare errorCode cannot separate a denied provider key (503) from an
    // exhausted quota (429) and a transient provider outage (502); without

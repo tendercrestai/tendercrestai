@@ -165,7 +165,7 @@
     import {createCustomerHub} from "/assets/customer-hub.mjs";
     import {createAccountUsage} from "/assets/account-usage.mjs";
     import {identifyUsage} from "/assets/analytics.mjs";
-    import {withTimeout} from "/assets/customer-request.mjs";
+    import {customerFetch, withTimeout} from "/assets/customer-request.mjs";
 
     import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery} from "/assets/auth-journey.mjs";
 clearTimeout(window.__authLoginFallback);
@@ -338,6 +338,29 @@ if(authConfig&&supabaseModule){
         await showAccount(data.session.user);
       } else if (!recoveryMode) {
         show("login");
+      }
+
+      // Post-checkout return (?checkout=complete / ?checkout=canceled):
+      // Stripe redirects here, but nothing read the param, so the return
+      // was silent. Confirm the recorded Stripe session with the server
+      // and say so; a canceled checkout says no charge was made. This
+      // runs after the view is shown because show() clears the message.
+      const checkout = params.get("checkout");
+      if (checkout === "canceled") {
+        notify("Checkout was canceled. No charge was made. You can try again from Pricing.");
+      } else if (checkout === "complete") {
+        if (!data.session) {
+          notify("Checkout complete. Sign in to confirm your plan status.");
+        } else {
+          try {
+            const r = await customerFetch("/.netlify/functions/customer-care", {method: "POST", headers: {"Content-Type": "application/json", Authorization: "Bearer " + data.session.access_token}, body: JSON.stringify({action: "checkoutStatus"})});
+            const d = await r.json();
+            if (!r.ok) throw new Error(d.error || "Checkout status is unavailable.");
+            notify("Checkout complete. Payment status: " + d.paymentStatus + ". Your plan activates once billing syncs" + (d.subscriptionId ? " (subscription " + d.subscriptionId + ")" : "") + ".");
+          } catch (e) {
+            notify("Checkout complete, but the confirmation could not be loaded: " + e.message + " Your plan activates once billing syncs; check My Account.", true);
+          }
+        }
       }
     }
 

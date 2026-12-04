@@ -139,20 +139,27 @@ export function matchEvidenceOutcome(state, requirementId) {
 // missing instead: no approved answer matched, and no library passage
 // matched either. Source passages are quoted document text, not
 // approved answers, and the message says so.
-export function matchEvidenceMessage(outcome, stableId, onEvidenceTab) {
+export function matchEvidenceMessage(outcome, stableId, onEvidenceTab, sourceLookupFailed=false) {
   const id = stableId || "this requirement";
   const review = onEvidenceTab ? "Review them below." : "Review them on the Evidence tab.";
+  // A failed passage lookup must never read as "no passage matches": the
+  // lookup did not run, so nothing about coverage can be concluded from it.
+  const lookupNote = "The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.";
   if (outcome.found) {
     const parts = [];
     if (outcome.approvedSuggested > 0) parts.push(countText(outcome.approvedSuggested, "approved answer", "approved answers"));
     if (outcome.sourceSuggested > 0) parts.push(countText(outcome.sourceSuggested, "unapproved source passage", "unapproved source passages") + " quoted from Knowledge Library documents");
+    let text;
     if (outcome.approvedSuggested > 0 && outcome.sourceSuggested > 0)
-      return "Found " + countText(outcome.suggested, "evidence suggestion", "evidence suggestions") + " for " + id + ": " + parts.join(" and ") + ". " + review;
-    if (outcome.sourceSuggested > 0)
-      return "Found " + parts[0] + " for " + id + ". Accept only what the document actually supports. " + review;
-    return "Found " + parts[0] + " for " + id + ". " + review;
+      text = "Found " + countText(outcome.suggested, "evidence suggestion", "evidence suggestions") + " for " + id + ": " + parts.join(" and ") + ". " + review;
+    else if (outcome.sourceSuggested > 0)
+      text = "Found " + parts[0] + " for " + id + ". Accept only what the document actually supports. " + review;
+    else
+      text = "Found " + parts[0] + " for " + id + ". " + review;
+    return sourceLookupFailed ? text + " " + lookupNote : text;
   }
-  return "No approved answer matches " + id + ", and no passage in the Knowledge Library documents matches it either. Approve an answer from a matching document, or add a document that covers this requirement.";
+  if (sourceLookupFailed) return "No approved answer matches " + id + ". " + lookupNote;
+  return "No approved answer matches " + id + ", and no passage in the Knowledge Library documents matches it either. If the requirement is covered by a document already in the library, approve an answer from it first, then match again.";
 }
 // Nov 25 full-site review, logged-in #1: render() used to clear the
 // match outcome whenever the tab changed, including the switch TO the
@@ -290,6 +297,12 @@ export function knowledgeDocumentStatusText(document) {
   if (status === "Failed" && document.error_code === "embedding_failed") {
     return label + " — could not embed the extracted text. The provider may have denied access, or its quota is exhausted. Ask the organization administrator to verify the provider key and model, then use Process / retry.";
   }
+  if (status === "Failed" && document.error_code === "save_failed") {
+    return label + " — could not save the processed text. The document may be too large, or the database rejected a chunk. Try Process / retry; if it fails again, contact support.";
+  }
+  if (status === "Failed" && document.error_code === "source_invalid") {
+    return label + " — the stored source could not be read. Try Process / retry, or re-upload the file.";
+  }
   if (status === "Failed" && document.error_code) {
     return label + " — " + document.error_code + ".";
   }
@@ -327,6 +340,15 @@ export function pageRangeText(page) {
   const from = page.page * page.pageSize + 1;
   const to = Math.min(page.total, (page.page + 1) * page.pageSize);
   return "Showing " + from + " to " + to + " of " + page.total + ".";
+}
+// Next-page button for a server-paged list (opportunities, grants): when
+// the server total is unknown (null), the only signal that there are no
+// more pages is a short page, so Next stays enabled on a full page
+// instead of being disabled on page 0.
+export function nextPageDisabled(page, total, itemsOnPage, pageSize = 25, maxPage = 9) {
+  if (page >= maxPage) return true;
+  if (total === null || total === undefined) return (itemsOnPage ?? 0) < pageSize;
+  return (page + 1) * pageSize >= total;
 }
 
 // --- Readable requirement and section labels (sweep findings #7 and #8) --

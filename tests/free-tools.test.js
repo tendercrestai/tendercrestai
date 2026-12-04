@@ -31,6 +31,21 @@ test('matrix mail persists acceptance, reuses idempotency keys, and limits previ
   global.fetch=async()=>new Response('{}',{status:503});assert.deepEqual(await F.mail(config,job,lead),{customer:'Pending',admin:'Pending'});
  }finally{global.fetch=saved.fetch;for(const [key,value]of [['RESEND_API_KEY',saved.key],['CUSTOMER_CARE_TEST_MODE',saved.mode]])if(value===undefined)delete process.env[key];else process.env[key]=value;}
 });
+test('grant shredder leads are labelled grant, not RFP, in the owner notification',async()=>{
+ const saved={fetch:global.fetch,key:process.env.RESEND_API_KEY,mode:process.env.CUSTOMER_CARE_TEST_MODE};
+ const calls=[];process.env.RESEND_API_KEY='re_test_fixture';process.env.CUSTOMER_CARE_TEST_MODE='true';
+ const config={url:'https://database.invalid',serviceKey:'fixture-only-service-key'};
+ const job={id:'11111111-1111-4111-8111-111111111111',source:'https://www.grants.gov/search-results-detail/123456',processed:1,chunks:[{}],warnings:[],requirements:[{requirement:'Fictional fixture requirement',category:'Technical',mandatory:'Yes',sources:[],recommendation:'Needs review'}]};
+ const lead={email:'hello@tendercrestai.com',title:'Fictional fixture',source:'https://www.grants.gov/search-results-detail/123456',created_at:new Date().toISOString(),customer_state:'Pending',admin_state:'Pending'};
+ global.fetch=async(url,options)=>{calls.push({url:String(url),...options});return String(url).startsWith('https://api.resend.com')?new Response(JSON.stringify({id:'fixture-receipt'}),{status:200}):new Response('[]',{status:200});};
+ try{
+  const result=await F.mail(config,job,lead);assert.deepEqual(result,{customer:'Accepted',admin:'Accepted'});
+  const sends=calls.filter(x=>x.url.startsWith('https://api.resend.com'));assert.equal(sends.length,2);
+  const subjects=sends.map(x=>JSON.parse(x.body).subject);
+  assert.ok(subjects.some(s=>/grant shredder lead/i.test(s)),'owner subject names the grant shredder');
+  assert.ok(!subjects.some(s=>/RFP shredder lead/i.test(s)),'no RFP label on a grant shred');
+ }finally{global.fetch=saved.fetch;for(const [key,value]of [['RESEND_API_KEY',saved.key],['CUSTOMER_CARE_TEST_MODE',saved.mode]])if(value===undefined)delete process.env[key];else process.env[key]=value;}
+});
 test('worker retries rejected AI output once and never publishes unvalidated rows',async()=>{
  const kb=require('../netlify/functions/lib/knowledge-base'),ai=require('../netlify/functions/lib/compliance-ai');
  const saved={rpc:kb.rpc,analyze:ai.analyzeChunk,fetch:global.fetch};let calls=0,admissions=0,patches=[];
@@ -63,6 +78,21 @@ test('worker retries transient provider failures and still retries validation on
   await F.processJob({url:'https://database.invalid',serviceKey:'fixture'},id);assert.equal(calls,3);assert.equal(patches.length,1);assert.equal(patches[0].status,'Failed');
   calls=0;patches=[];ai.analyzeChunk=async()=>{calls++;throw new Error('Unexpected fixture failure');};
   await F.processJob({url:'https://database.invalid',serviceKey:'fixture'},id);assert.equal(calls,1);assert.equal(patches.length,1);assert.equal(patches[0].status,'Failed');
+ }finally{kb.rpc=saved.rpc;ai.analyzeChunk=saved.analyze;global.fetch=saved.fetch;}
+});
+test('shred prompt follows the stored notice provider, not the editable source text',async()=>{
+ const kb=require('../netlify/functions/lib/knowledge-base'),ai=require('../netlify/functions/lib/compliance-ai');
+ const saved={rpc:kb.rpc,analyze:ai.analyzeChunk,fetch:global.fetch};
+ const id='11111111-1111-4111-8111-111111111111';
+ let seen=[];
+ const run=async(job)=>{kb.rpc=async(c,name)=>{if(name==='ft_claim')return job;if(name==='ft_admit')return null;throw Error('Unexpected RPC');};global.fetch=async()=>new Response('[]',{status:200});seen=[];ai.analyzeChunk=async(...args)=>{seen.push(args[3]);return {requirements:[{fingerprint:'fixture',requirement:'Validated fixture',sources:[]}]};};await F.processJob({url:'https://database.invalid',serviceKey:'fixture'},id);};
+ try{
+  await run({id,ip_hash:'fixture-ip',chunks:[[]],documents:[],requirements:[],processed:0,provider:'grants',source:'Sample RFP'});
+  assert.equal(seen[0]?.grant,true);
+  await run({id,ip_hash:'fixture-ip',chunks:[[]],documents:[],requirements:[],processed:0,provider:'sam',source:'Sample RFP'});
+  assert.equal(seen[0]?.grant,false);
+  await run({id,ip_hash:'fixture-ip',chunks:[[]],documents:[],requirements:[],processed:0,source:'https://www.grants.gov/search-results-detail/123456'});
+  assert.equal(seen[0]?.grant,true);
  }finally{kb.rpc=saved.rpc;ai.analyzeChunk=saved.analyze;global.fetch=saved.fetch;}
 });
 test('failed shreds are resumable; completed and leased jobs are not',()=>{

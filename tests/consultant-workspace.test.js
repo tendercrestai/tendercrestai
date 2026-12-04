@@ -85,15 +85,26 @@ test('clientUsage returns one row per client org with job counts',async()=>{
  assert.equal(body.clients[0].name,'Client Alpha');
  assert.deepEqual(body.clients[0].jobs,{total:3,draft:2,export:1,completed:1,failed:1,pending:1});
  assert.deepEqual(body.totals,{organizations:3,projects:3,jobs:4});
+ assert.equal(body.truncated,false);
  // The unseen project's job never reaches the response.
  assert.ok(!JSON.stringify(body).includes(PROJ_OTHER));
+});
+
+test('clientUsage flags truncation at the 1,000-project cap',async()=>{
+ settings.projects=Array.from({length:1000},(_,i)=>({id:'10000000-0000-4000-8000-'+String(i).padStart(12,'0'),org_id:ORG_A,title:'Project '+i}));
+ settings.jobs=[];
+ const r=await run({action:'clientUsage'});
+ assert.equal(r.statusCode,200);
+ const body=JSON.parse(r.body);
+ assert.equal(body.truncated,true);
+ assert.equal(body.totals.projects,1000);
 });
 
 test('clientUsage with no organizations returns empty clients',async()=>{
  settings.orgs=[];settings.projects=[];settings.jobs=[];
  const r=await run({action:'clientUsage'});
  assert.equal(r.statusCode,200);
- assert.deepEqual(JSON.parse(r.body),{clients:[],totals:{organizations:0,projects:0,jobs:0}});
+ assert.deepEqual(JSON.parse(r.body),{clients:[],totals:{organizations:0,projects:0,jobs:0},truncated:false});
 });
 
 test('list passes the org filter to the project query',async()=>{

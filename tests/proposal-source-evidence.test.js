@@ -109,15 +109,19 @@ test('matchEvidenceMessage says what is actually missing instead of telling the 
  assert.equal(matchEvidenceMessage(sources,'REQ-1',false),'Found 2 unapproved source passages quoted from Knowledge Library documents for REQ-1. Accept only what the document actually supports. Review them on the Evidence tab.');
  assert.equal(matchEvidenceMessage(sources,'REQ-1',true),'Found 2 unapproved source passages quoted from Knowledge Library documents for REQ-1. Accept only what the document actually supports. Review them below.');
  const none={suggested:0,approvedSuggested:0,sourceSuggested:0,found:false};
- assert.equal(matchEvidenceMessage(none,'REQ-1',false),'No approved answer matches REQ-1, and no passage in the Knowledge Library documents matches it either. Approve an answer from a matching document, or add a document that covers this requirement.');
+ assert.equal(matchEvidenceMessage(none,'REQ-1',false),'No approved answer matches REQ-1, and no passage in the Knowledge Library documents matches it either. If the requirement is covered by a document already in the library, approve an answer from it first, then match again.');
  assert.ok(!matchEvidenceMessage(none,'REQ-1',false).includes('Add source documents'));
+ // A failed passage lookup must never read as "no passage matches".
+ assert.equal(matchEvidenceMessage(none,'REQ-1',false,true),'No approved answer matches REQ-1. The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.');
+ assert.ok(!matchEvidenceMessage(none,'REQ-1',false,true).includes('no passage in the Knowledge Library documents matches it either'));
+ assert.equal(matchEvidenceMessage(approved,'REQ-1',false,true),'Found 1 approved answer for REQ-1. Review them on the Evidence tab. The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.');
 });
 
 // --- proposals handler: matchEvidence ---
 const id=U,other=R;
-let original,env,calls,p,candidates,passages,sourceThrows;
+let original,env,calls,rpcArgs,p,candidates,passages,sourceThrows;
 const event=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-beforeEach(()=>{env={...process.env};for(const n of ['WORKSPACE','EVIDENCE','BUILDER','COLLABORATION','BID'])process.env['PROPOSAL_'+n+'_ENABLED']='true';original={};for(const key of ['rpc','project','members','db','workspace','commit','notify','dispatch'])original[key]=S[key];original.config=S.kb.configuration;original.auth=S.kb.authenticate;S.kb.configuration=()=>({});S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id},token:'test'};};calls=[];candidates=[answer()];passages=[passage(),passage2()];sourceThrows=false;p={id,org_id:other,created_by:id,revision:4,evidence_epoch:0,state:S.core.initial('Fictional','Fictional')};p.state.requirements=[{id:'req-1',text:'Migrate at least 30 legacy applications to a secure cloud environment.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];S.rpc=async(c,n,args)=>{calls.push(n);if(n==='candidates')return candidates;if(n==='sourceCandidates'){if(sourceThrows)throw Object.assign(new Error('function does not exist'),{status:42883});return passages;}return id;};S.project=async(c,u,x,roles)=>{if(x!==id)S.kb.fail(403,'Denied');return structuredClone(p);};S.members=async()=>[{user_id:id,role:'manager',orgRole:'owner'}];S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});S.commit=async(c,u,old,state,op)=>{calls.push(op);return {...old,state,revision:old.revision+1};};S.notify=async()=>{};S.dispatch=async()=>false;});
+beforeEach(()=>{env={...process.env};for(const n of ['WORKSPACE','EVIDENCE','BUILDER','COLLABORATION','BID'])process.env['PROPOSAL_'+n+'_ENABLED']='true';original={};for(const key of ['rpc','project','members','db','workspace','commit','notify','dispatch'])original[key]=S[key];original.config=S.kb.configuration;original.auth=S.kb.authenticate;S.kb.configuration=()=>({});S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id},token:'test'};};calls=[];rpcArgs=[];candidates=[answer()];passages=[passage(),passage2()];sourceThrows=false;p={id,org_id:other,created_by:id,revision:4,evidence_epoch:0,state:S.core.initial('Fictional','Fictional')};p.state.requirements=[{id:'req-1',text:'Migrate at least 30 legacy applications to a secure cloud environment.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];S.rpc=async(c,n,args)=>{calls.push(n);rpcArgs.push({n,args});if(n==='candidates')return candidates;if(n==='source_candidates'){if(sourceThrows)throw Object.assign(new Error('function does not exist'),{status:42883});return passages;}return id;};S.project=async(c,u,x,roles)=>{if(x!==id)S.kb.fail(403,'Denied');return structuredClone(p);};S.members=async()=>[{user_id:id,role:'manager',orgRole:'owner'}];S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});S.commit=async(c,u,old,state,op)=>{calls.push(op);return {...old,state,revision:old.revision+1};};S.notify=async()=>{};S.dispatch=async()=>false;});
 afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else S[k]=v;}process.env=env;});
 const run=body=>createHandler()(event({projectId:id,...body}));
 
@@ -125,7 +129,7 @@ test('matchEvidence suggests the approved answer and the unapproved passages tog
  const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
  assert.equal(r.statusCode,200);
  assert.ok(calls.includes('candidates'));
- assert.ok(calls.includes('sourceCandidates'));
+ assert.ok(calls.includes('source_candidates'));
  const saved=JSON.parse(r.body).project.state;
  assert.equal(saved.evidence.length,2);
  assert.equal(saved.evidence.filter(e=>e.decision==='suggested').length,2);
@@ -150,9 +154,93 @@ test('matchEvidence degrades to approved answers when the source lookup fails',a
  sourceThrows=true;
  const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
  assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).sourceLookupFailed,true);
  const saved=JSON.parse(r.body).project.state;
  assert.equal(saved.evidence.length,1);
  assert.equal(saved.evidence[0].answerId,U);
+});
+
+test('matchEvidence reports a failed source lookup even when nothing else matches',async()=>{
+ sourceThrows=true;candidates=[];
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).sourceLookupFailed,true);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.evidence.length,0);
+ assert.equal(saved.requirements[0].support,'missing evidence');
+});
+
+test('matchEvidence relies on the default relevance filter instead of passing one',async()=>{
+ const r=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r.statusCode,200);
+ assert.equal('p_min_fraction' in rpcArgs.find(x=>x.n==='candidates').args,false);
+ assert.equal('p_min_fraction' in rpcArgs.find(x=>x.n==='source_candidates').args,false);
+});
+
+test('linkEvidence passes p_min_fraction 0 so explicit linking is unfiltered',async()=>{
+ const r=await run({action:'linkEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1',answerId:U});
+ assert.equal(r.statusCode,200);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_min_fraction,0);
+});
+
+test('reviewEvidence recomputes coverage from all current mappings, not the last action',()=>{
+ // Live REQ-2DA2D35F4B6E: the acceptance was recorded BEFORE rejections on the
+ // same requirement, and the label stuck at the rejections' value.
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ s.evidence=[
+  {id:'e1',requirementId:'r1',decision:'suggested',answerId:U,revision:2,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[],stale:false},
+  {id:'e2',requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK2,answerId:null,revision:null,question:'Unapproved source passage: capability-statement.pdf',text:'Employee count: 40. Founded 2016.',citations:[],stale:false},
+ ];
+ const accepted=C.apply(s,'reviewEvidence',{evidenceId:'e1',decision:'accepted',support:'supported',reason:'Cloud answer covers it.'},U,{reviewer:true});
+ assert.equal(accepted.requirements[0].support,'supported');
+ assert.equal(accepted.requirements[0].trace.coverage,'supported');
+ // Rejecting the other mapping last must not zero out the accepted one.
+ const after=C.apply(accepted,'reviewEvidence',{evidenceId:'e2',decision:'rejected',support:'missing evidence',reason:'Passage is about headcount, not migration.'},U,{reviewer:true});
+ assert.equal(after.requirements[0].support,'supported');
+ assert.equal(after.requirements[0].trace.coverage,'supported');
+ assert.equal(after.requirements[0].trace.coverageSource,'human-confirmed');
+});
+
+test('rejecting the last accepted mapping drops coverage to missing-evidence',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ s.evidence=[{id:'e1',requirementId:'r1',decision:'suggested',answerId:U,revision:2,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[],stale:false}];
+ const accepted=C.apply(s,'reviewEvidence',{evidenceId:'e1',decision:'accepted',support:'supported',reason:'Cloud answer covers it.'},U,{reviewer:true});
+ assert.equal(accepted.requirements[0].trace.coverage,'supported');
+ const after=C.apply(accepted,'reviewEvidence',{evidenceId:'e1',decision:'rejected',support:'missing evidence',reason:'Wrong program after all.'},U,{reviewer:true});
+ assert.equal(after.requirements[0].support,'missing evidence');
+ assert.equal(after.requirements[0].trace.coverage,'missing-evidence');
+});
+
+test('a legacy accepted mapping without per-mapping support counts as partial',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'supported',sources:[]}];
+ s.evidence=[
+  {id:'e1',requirementId:'r1',decision:'accepted',answerId:U,revision:2,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[],stale:false},
+  {id:'e2',requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK2,answerId:null,revision:null,question:'Unapproved source passage: capability-statement.pdf',text:'Employee count: 40. Founded 2016.',citations:[],stale:false},
+ ];
+ // e1 was accepted before per-mapping support was recorded, so its support is
+ // unknown: the aggregate counts it as partial, never as full support and
+ // never as missing while it is still accepted.
+ const after=C.apply(s,'reviewEvidence',{evidenceId:'e2',decision:'rejected',support:'missing evidence',reason:'Passage is off-topic.'},U,{reviewer:true});
+ assert.equal(after.requirements[0].support,'partially supported');
+ assert.equal(after.requirements[0].trace.coverage,'partially-supported');
+});
+
+test('coverage follows the best surviving accepted mapping',()=>{
+ const s=C.initial('Fictional','Fictional');
+ s.requirements=[{id:'r1',text:'Migrate legacy applications.',mandatory:'Yes',category:'Technical',status:'Needs Review',support:'needs review',sources:[]}];
+ s.evidence=[
+  {id:'e1',requirementId:'r1',decision:'suggested',answerId:U,revision:2,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[],stale:false},
+  {id:'e2',requirementId:'r1',decision:'suggested',kind:'source',chunkId:CHUNK2,answerId:null,revision:null,question:'Unapproved source passage: capability-statement.pdf',text:'Employee count: 40. Founded 2016.',citations:[],stale:false},
+ ];
+ let state=C.apply(s,'reviewEvidence',{evidenceId:'e1',decision:'accepted',support:'supported',reason:'Cloud answer covers it.'},U,{reviewer:true});
+ state=C.apply(state,'reviewEvidence',{evidenceId:'e2',decision:'accepted',support:'partially supported',reason:'Passage adds headcount context.'},U,{reviewer:true});
+ assert.equal(state.requirements[0].trace.coverage,'supported');
+ state=C.apply(state,'reviewEvidence',{evidenceId:'e1',decision:'rejected',support:'missing evidence',reason:'Cloud answer was for another program.'},U,{reviewer:true});
+ assert.equal(state.requirements[0].support,'partially supported');
+ assert.equal(state.requirements[0].trace.coverage,'partially-supported');
 });
 
 test('matchEvidence with no answer and no passage records missing evidence honestly',async()=>{
