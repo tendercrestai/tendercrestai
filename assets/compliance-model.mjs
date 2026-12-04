@@ -56,7 +56,7 @@ export function sourceReference(r) {
 export function traceRow(r) {
   const t = r.trace || {};
   const evidenceRefs = (r.traceEvidence || []).length
-    ? r.traceEvidence.map(e => e.answerId + " rev " + e.revision + " (" + e.decision + "): " + (e.excerpt || "")).join("\n")
+    ? r.traceEvidence.map(e => (e.label || e.answerId + " rev " + e.revision) + " (" + e.decision + "): " + (e.excerpt || "")).join("\n")
     : (r.evidence_reference || "");
   return {
     stableId: stableRequirementId(r),

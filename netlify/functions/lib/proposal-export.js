@@ -129,7 +129,7 @@ function amendmentImpactReportText(project,amendmentId){
  if(a.kind==='supplemental')lines.push('- '+(a.notMentioned||[]).length+' earlier requirements were not mentioned in this supplemental amendment. Absence from a supplemental amendment does not mean a requirement was removed.');
  const affectedLines=c=>{
   const out=[];const aff=c.affected||{};
-  if(aff.evidence&&aff.evidence.length)for(const e of aff.evidence)out.push('  Affected evidence: '+e.answerId+' rev '+e.revision+' · '+e.decision+(e.stale?' · STALE':'')+' · '+e.excerpt);
+  if(aff.evidence&&aff.evidence.length)for(const e of aff.evidence)out.push('  Affected evidence: '+(e.label||e.answerId+' rev '+e.revision)+' · '+e.decision+(e.stale?' · STALE':'')+' · '+e.excerpt);
   else out.push('  Affected evidence: none linked.');
   if(aff.sections&&aff.sections.length)for(const s of aff.sections)out.push('  Affected draft response: '+s.title+' · '+s.status+' · revision '+s.revision);
   else out.push('  Affected draft response: none yet.');

@@ -36,19 +36,23 @@ function suggestCoverage(mappings){return mappings.length?'partially-supported':
 function invalidateResponseApproval(s,requirementId,actor,reason,force=false){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.responseApproval.status!=='approved')return;if(!force&&t.responseApproval.responseHash&&t.responseApproval.responseHash===responseHash(s,requirementId))return;const prior={...t.responseApproval};t.responseApproval={...t.responseApproval,status:'needs-reconfirmation'};traceHistoryPush(t,{action:'response-invalidated',actor,reason,requirementRevision:r.revision,responseRevision:responseRevision(s,requirementId),priorStatus:prior.status});}
 function markCoverageReconfirmation(s,requirementId,actor,reason){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.coverageSource!=='human-confirmed'||t.needsReconfirmation)return;t.needsReconfirmation=true;traceHistoryPush(t,{action:'coverage-needs-reconfirmation',actor,reason,requirementRevision:r.revision});}
 function evidenceSuggested(s,requirementId,actor){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);const mappings=s.evidence.filter(e=>e.requirementId===requirementId&&e.decision!=='rejected');if(t.coverageSource!=='human-confirmed'){t.coverage=suggestCoverage(mappings);t.coverageSource='ai-suggested';t.explanation='';t.reviewedBy=null;t.reviewedAt=null;}else markCoverageReconfirmation(s,requirementId,actor,'Linked evidence changed after human coverage confirmation.');invalidateResponseApproval(s,requirementId,actor,'Linked evidence changed after response approval.',true);traceHistoryPush(t,{action:'evidence-suggested',actor,coverage:t.coverage,coverageSource:t.coverageSource,requirementRevision:r.revision});}
-// Re-matching evidence ("Find approved evidence") must not destroy a
+// Re-matching evidence ("Find evidence") must not destroy a
 // reviewer's accepted decisions: keep accepted, non-stale mappings for the
 // requirement, drop the rest, and append only fresh suggestions that are
-// not already kept. Returns the kept count; the caller only invalidates
+// not already kept. Approved answers dedupe on answerId|revision;
+// unapproved source passages dedupe on chunk id (their answerId is
+// null, so the old answer-only key would collapse every passage into
+// one). Returns the kept count; the caller only invalidates
 // the requirement and resets support when nothing was kept.
 function mergeSuggestedEvidence(s,requirementId,ranked){
+ const key=e=>e.kind==='source'?('source:'+(e.chunkId||e.id)):((e.answerId??'')+'|'+(e.revision??''));
  const kept=(s.evidence||[]).filter(e=>e.requirementId===requirementId&&e.decision==='accepted'&&!e.stale);
- const keptKeys=new Set(kept.map(e=>e.answerId+'|'+e.revision));
+ const keptKeys=new Set(kept.map(key));
  s.evidence=(s.evidence||[]).filter(e=>e.requirementId!==requirementId||kept.includes(e));
- for(const e of ranked||[]){if(!keptKeys.has(e.answerId+'|'+e.revision))s.evidence.push({...e,id:randomUUID(),requirementId,decision:'suggested',reason:'',stale:false});}
+ for(const e of ranked||[]){if(!keptKeys.has(key(e)))s.evidence.push({...e,id:randomUUID(),requirementId,decision:'suggested',reason:'',stale:false});}
  return kept.length;
 }
-function traceSummary(s,epoch){return s.requirements.map(r=>{const t=ensureTrace(r);const evidence=s.evidence.filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale}));const unresolved=!excluded(r)&&!amendmentRemoved(r)&&(t.coverage!=='supported'||t.responseApproval.status!=='approved');return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),text:r.text,category:r.category,mandatory:r.mandatory,coverage:t.coverage,coverageSource:t.coverageSource,needsReconfirmation:!!t.needsReconfirmation,reviewStatus:t.coverageSource?(t.needsReconfirmation?'needs-reconfirmation':'current'):'not-assessed',responseApproval:t.responseApproval.status,responseReviewedBy:t.responseApproval.reviewedBy,responseReviewedAt:t.responseApproval.reviewedAt,evidence,sources:r.sources||[],unresolved};});}
+function traceSummary(s,epoch){return s.requirements.map(r=>{const t=ensureTrace(r);const evidence=s.evidence.filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,kind:e.kind||'answer',chunkId:e.chunkId||null,label:evidenceLabel(e),excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale}));const unresolved=!excluded(r)&&!amendmentRemoved(r)&&(t.coverage!=='supported'||t.responseApproval.status!=='approved');return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),text:r.text,category:r.category,mandatory:r.mandatory,coverage:t.coverage,coverageSource:t.coverageSource,needsReconfirmation:!!t.needsReconfirmation,reviewStatus:t.coverageSource?(t.needsReconfirmation?'needs-reconfirmation':'current'):'not-assessed',responseApproval:t.responseApproval.status,responseReviewedBy:t.responseApproval.reviewedBy,responseReviewedAt:t.responseApproval.reviewedAt,evidence,sources:r.sources||[],unresolved};});}
 function unresolvedItems(s){return traceSummary(s).filter(x=>x.unresolved).map(x=>({stableId:x.stableId,requirementId:x.requirementId,text:x.text,coverage:x.coverage,coverageSource:x.coverageSource,responseApproval:x.responseApproval,reasons:[...(x.coverage!=='supported'?['Evidence coverage is '+x.coverage]:[]),...(x.responseApproval!=='approved'?['Response approval is '+x.responseApproval]:[])]}));}
 // --- Submission readiness (Capability 2) ---
 // Readiness is a checklist derived from the extracted requirements already in
@@ -358,7 +362,7 @@ function amendmentAffectedWork(s,change){
  if(!r)return {requirementId:change.oldRequirementId||null,stableId:change.stableId||null,evidence:[],sections:[],responseApproval:null,coverage:null,coverageSource:null,needsReconfirmation:false};
  const t=ensureTrace(r);
  return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),
-  evidence:(s.evidence||[]).filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale})),
+  evidence:(s.evidence||[]).filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,kind:e.kind||'answer',chunkId:e.chunkId||null,label:evidenceLabel(e),excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale})),
   sections:responseSections(s,r.id).map(x=>({id:x.id,title:x.title,status:x.status,revision:x.revision})),
   responseApproval:t.responseApproval.status,coverage:t.coverage,coverageSource:t.coverageSource,needsReconfirmation:!!t.needsReconfirmation};
 }
@@ -462,13 +466,39 @@ function refresh(s,epoch){
  return s;
 }
 function candidateFlags(e,all,today=new Date().toISOString().slice(0,10)){
- const facts=[];const source=[{text:e.text,ref:'answer'},...(e.citations||[]).map(c=>({text:c.quote,ref:c.id}))];
+ // Identity for conflict matching: approved answers are keyed by
+ // answerId; unapproved source passages (answerId null) are keyed by
+ // chunk id, so two different passages are never treated as the same
+ // entry and a passage never collides with an answer.
+ const identity=e.kind==='source'?('source:'+(e.chunkId||'')):e.answerId;
+ const facts=[];const source=[{text:e.text,ref:e.kind==='source'?'source':'answer'},...(e.citations||[]).map(c=>({text:c.quote,ref:c.id}))];
  for(const item of source){
   for(const m of item.text.matchAll(/\b(?:expires?|expiry(?: date)?|valid until)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})\b/gi)){try{date(m[1]);facts.push({key:'explicit.expiry',value:m[1],quote:m[0],reference:item.ref});}catch{/* Invalid source date remains uncertain, never inferred. */}}
   for(const m of item.text.matchAll(/\b(employee count|staff count|annual revenue|years of experience)\s*:\s*([A-Z]{3}\s*)?([0-9][0-9,.]*)/gi))facts.push({key:m[1].toLowerCase(),value:(m[2]||'')+m[3],quote:m[0],reference:item.ref});
  }
- const conflicts=[];for(const f of facts.filter(f=>f.key!=='explicit.expiry'))if(facts.some(other=>other.key===f.key&&other.value!==f.value)&&!conflicts.some(c=>c.answerId===e.answerId&&c.key===f.key))conflicts.push({answerId:e.answerId,key:f.key,reason:'Possible contradictory facts within this answer or its cited excerpts; verify the reporting period and scope.'});for(const f of facts.filter(f=>f.key!=='explicit.expiry'))for(const other of all){if(other.answerId===e.answerId)continue;const re=new RegExp(f.key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*:\\s*([A-Z]{3}\\s*)?([0-9][0-9,.]*)','i');const found=(other.text+' '+(other.citations||[]).map(c=>c.quote).join(' ')).match(re);if(found&&((found[1]||'')+found[2])!==f.value)conflicts.push({answerId:other.answerId,key:f.key,reason:'Possible contradictory facts; verify the reporting period and scope.'});}
+ const conflicts=[];for(const f of facts.filter(f=>f.key!=='explicit.expiry'))if(facts.some(other=>other.key===f.key&&other.value!==f.value)&&!conflicts.some(c=>c.answerId===e.answerId&&c.chunkId===(e.chunkId||null)&&c.key===f.key))conflicts.push({answerId:e.answerId,chunkId:e.chunkId||null,key:f.key,reason:'Possible contradictory facts within this answer or its cited excerpts; verify the reporting period and scope.'});for(const f of facts.filter(f=>f.key!=='explicit.expiry'))for(const other of all){if((other.kind==='source'?('source:'+(other.chunkId||'')):other.answerId)===identity)continue;const re=new RegExp(f.key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*:\\s*([A-Z]{3}\\s*)?([0-9][0-9,.]*)','i');const found=(other.text+' '+(other.citations||[]).map(c=>c.quote).join(' ')).match(re);if(found&&((found[1]||'')+found[2])!==f.value&&!conflicts.some(c=>c.answerId===other.answerId&&c.chunkId===(other.chunkId||null)&&c.key===f.key))conflicts.push({answerId:other.answerId,chunkId:other.chunkId||null,key:f.key,reason:'Possible contradictory facts; verify the reporting period and scope.'});}
  return {...e,facts,expired:facts.some(f=>f.key==='explicit.expiry'&&f.value<today),conflicts};
+}
+// A Knowledge Library passage offered as an unapproved suggestion.
+// answerId/revision stay null: this is not an approved answer, and the
+// chunk id is the stable identity (dedupe key, conflict reference, and
+// draft-claim link). The question names the source file so the card
+// title says what it is before the reviewer opens it.
+function sourceEvidence(v){
+ const fileName=String(v.fileName||v.file_name||'').slice(0,200);
+ const content=String(v.content||v.quote||'');
+ return {kind:'source',chunkId:v.chunkId||v.id||null,answerId:null,revision:null,
+  question:fileName?('Unapproved source passage: '+fileName):'Unapproved source passage',
+  text:content.slice(0,5000),
+  citations:[{id:v.chunkId||v.id||null,documentId:v.documentId||v.document_id||null,fileName,page:v.page??null,section:v.section?String(v.section).slice(0,200):null,quote:content.slice(0,TRACE_EXCERPT_LIMIT),sha256:v.sha256||null}]};
+}
+// Human-readable evidence reference for trace rows and amendment
+// reports. Approved answers keep the "answer rev" form; source
+// passages name the file instead of printing "null rev null".
+function evidenceLabel(e){
+ if(!e)return '';
+ if(e.kind==='source'){const file=(e.citations&&e.citations[0]&&e.citations[0].fileName)||e.fileName||'';return 'Unapproved source passage'+(file?(' ('+file+')'):'');}
+ return e.answerId+' rev '+e.revision;
 }
 function imported(s,workspace,amendment=false){
  s=clone(s);if(s.requirements.length&&!amendment)kb.fail(409,'Use Import amendment to replace the reviewed RFP snapshot.');
@@ -497,7 +527,7 @@ function imported(s,workspace,amendment=false){
 function draftSection(s,sectionId){
  const section=s.sections.find(x=>x.id===sectionId);if(!section)kb.fail(404,'Section not found.');const claims=[],parts=[],gaps=[],gapKinds=[];
  for(const id of section.requirementIds){const r=s.requirements.find(x=>x.id===id);if(excluded(r)){parts.push('Requirement '+id+' was explicitly excluded from scope by an authorized reviewer.');continue;}const evidence=activeEvidence(s,id);if(procedural(r)){parts.push('[NEEDS INPUT: describe how this submission instruction is satisfied: '+r.text+']');gaps.push(id);gapKinds.push('procedural');continue;}if(!evidence.length){const gap=`[NEEDS INPUT: approved, current evidence for requirement ${id}]`;parts.push(gap);gaps.push(id);gapKinds.push('no-evidence');continue;}
-  for(const e of evidence){parts.push(e.text);claims.push({text:e.text,answerId:e.answerId,answerRevision:e.revision,requirementId:id,citations:e.citations});}
+  for(const e of evidence){parts.push(e.text);claims.push({text:e.text,answerId:e.answerId,answerRevision:e.revision,chunkId:e.chunkId||null,requirementId:id,citations:e.citations});}
   if(r.support!=='supported'){parts.push(`[NEEDS REVIEW: evidence only ${r.support} for requirement ${id}]`);gaps.push(id);gapKinds.push('other');}
  }
  const gapReason=!gaps.length?null:gapKinds.every(k=>k==='procedural')?'procedural':gapKinds.every(k=>k==='no-evidence')?'no-evidence':gapKinds.every(k=>k==='procedural'||k==='no-evidence')?'mixed':null;
@@ -511,7 +541,7 @@ function readiness(s,epoch,rendered){
  const blockers=[];if(!s.requirements.length)blockers.push('Import and review the RFP requirements.');if(s.reviewedEpoch!==epoch)blockers.push('Company evidence changed; rematch evidence and review the affected content.');
  if(s.warningReview?.fingerprint!==hash(s.sourceWarnings))for(const warning of s.sourceWarnings)blockers.push('Extraction review: '+warning);
  for(const r of s.requirements){if(excluded(r))continue;if(r.mandatory!=='No'&&(r.status!=='Compliant'||r.support!=='supported'||(!procedural(r)&&!activeEvidence(s,r.id).length)))blockers.push('Mandatory/unclear requirement needs verified evidence and compliance review: '+r.id);if(r.category==='Attachment'&&r.mandatory!=='No'&&!s.attachments.some(a=>a.requirementIds.includes(r.id)))blockers.push('Required attachment missing: '+r.id);}
- for(const section of s.sections){if(section.claims.some(c=>!activeEvidence(s,c.requirementId).some(e=>e.answerId===c.answerId&&e.revision===c.answerRevision)))blockers.push('Generated claim references evidence that is no longer accepted: '+section.id);if(!section.text.trim()||section.unverified||/\[NEEDS (?:INPUT|REVIEW)/.test(section.text)||section.status!=='approved')blockers.push('Section needs content or revision approval: '+section.id);}
+ for(const section of s.sections){if(section.claims.some(c=>!activeEvidence(s,c.requirementId).some(e=>e.answerId===c.answerId&&e.revision===c.answerRevision&&(!c.chunkId||e.chunkId===c.chunkId))))blockers.push('Generated claim references evidence that is no longer accepted: '+section.id);if(!section.text.trim()||section.unverified||/\[NEEDS (?:INPUT|REVIEW)/.test(section.text)||section.status!=='approved')blockers.push('Section needs content or revision approval: '+section.id);}
  const wc=words(s.sections.map(x=>x.text).join('\n'));
  for(const limit of explicitLimits(s)){
   if(limit.kind==='words'){const count=limit.documentScope?wc:words(s.sections.filter(x=>x.requirementIds.includes(limit.requirementId)).map(x=>x.text).join('\n'));if(count>limit.limit)blockers.push(`Explicit word limit exceeded for ${limit.requirementId}: ${count}/${limit.limit}`);}
@@ -552,7 +582,7 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   if(p.status==='approved'){
    if(p.confirmEvidence!==true||!section.text.trim()||/\[NEEDS (?:INPUT|REVIEW)/.test(section.text))kb.fail(400,'Resolve placeholders and confirm factual evidence before approval.');
    if(section.requirementIds.some(id=>!excluded(s.requirements.find(r=>r.id===id))&&!procedural(s.requirements.find(r=>r.id===id))&&!activeEvidence(s,id).length))kb.fail(400,'Current, accepted evidence is required for every linked requirement.');
-   if(section.claims.some(c=>!activeEvidence(s,c.requirementId).some(e=>e.answerId===c.answerId&&e.revision===c.answerRevision)))kb.fail(409,'Generated claims have outdated evidence mappings. Regenerate or edit and verify the text.');section.unverified=false;
+   if(section.claims.some(c=>!activeEvidence(s,c.requirementId).some(e=>e.answerId===c.answerId&&e.revision===c.answerRevision&&(!c.chunkId||e.chunkId===c.chunkId))))kb.fail(409,'Generated claims have outdated evidence mappings. Regenerate or edit and verify the text.');section.unverified=false;
   }section.status=p.status;section.reviewReason=reason;section.reviewedBy=user;section.reviewedRevision=section.revision;
  }
  else if(action==='reviewEvidence'){
@@ -779,4 +809,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,initial,imported,apply,refresh,candidateFlags,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage};
+module.exports={invalidateRequirement,expired,excluded,procedural,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage};
