@@ -56,4 +56,13 @@ update public.kb_answers set revision=2,approved_revision=null,approved_by=null,
 select pg_temp.ok(jsonb_array_length(public.pw_candidates(project,'11111111-1111-4111-8111-111111111111','Each resume must show experience, years, and federal work'))=1,'edited terse answer excluded until re-approved') from fixture;
 update public.kb_answers set revision=1,approved_revision=1,approved_by='11111111-1111-4111-8111-111111111111',approved_at=now() where id='a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1';
 select pg_temp.ok(jsonb_array_length(public.pw_candidates(project,'11111111-1111-4111-8111-111111111111','Each resume must show experience, years, and federal work'))=2,'re-approved answer returns') from fixture;
+-- Dec 4 live check, Gap 1: the stored requirement text is a line-wrap
+-- fragment, "Each resume must show". It shares no vocabulary with the
+-- key-personnel answer or its cited chunk, so pw_candidates returns
+-- nothing for it — a procedural-only fix is not enough. The complete
+-- source sentence restored from the RFP analysis returns both answers,
+-- 4 of 12 matched terms (experi, year, feder, work).
+select pg_temp.ok(jsonb_array_length(public.pw_candidates(project,'11111111-1111-4111-8111-111111111111','Each resume must show'))=0,'fragment requirement text alone matches no answer') from fixture;
+select pg_temp.ok(jsonb_array_length(public.pw_candidates(project,'11111111-1111-4111-8111-111111111111','Each resume must show relevant experience, years in role or discipline, and prior federal work where applicable.'))=2,'restored source sentence matches both answers') from fixture;
+select pg_temp.ok((select count(*)=2 from jsonb_array_elements(public.pw_candidates(project,'11111111-1111-4111-8111-111111111111','Each resume must show relevant experience, years in role or discipline, and prior federal work where applicable.')) where value->>'matchedTerms'='4'),'both answers report 4 of 12 matched terms on the restored sentence') from fixture;
 rollback;

@@ -18,6 +18,26 @@ function structureSuggestionFor(state,adapters){
  }catch(e){console.error(JSON.stringify({event:'structure_suggestion_failed',error:String(e&&e.message||e)}));return null;}
 }
 function expected(payload,p){if(!Number.isSafeInteger(payload.revision)||payload.revision!==p.revision||payload.evidenceEpoch!==p.evidence_epoch)kb.fail(409,'This proposal changed. Reload saved changes before retrying.');}
+// Answer-lookup query for one requirement: the requirement's complete
+// source sentence, when it can be restored from the project's stored RFP
+// analysis (see core.restoreRequirementSentence). A stored requirement text
+// can be a line-wrap fragment — "Each resume must show" — which shares no
+// vocabulary with its evidence, so the fragment alone can never match the
+// answer. Passages keep the stored text: the fragment already retrieves
+// them, and the 12-term sentence would dilute the passage match. The
+// compliance loader is injectable through adapters so tests can prove the
+// fallback without a stored analysis. Best-effort: any failure (no
+// analysis, failed fetch, no sentence found) falls back to the stored text
+// and matching proceeds exactly as before.
+async function answerQueryFor(r,p,event,adapters){
+ try{
+  if(!p.state.analysis||!p.state.analysis.id)return r.text;
+  const prior=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(p.state.analysis.id)})});
+  if(prior.statusCode!==200)return r.text;
+  const w=JSON.parse(prior.body);
+  return core.restoreRequirementSentence(r,w.analysis)||r.text;
+ }catch{return r.text;}
+}
 function createHandler(adapters={}){return async event=>{
  try{
   S.enabled();const data=kb.parse(event,100000),config=kb.configuration(),{user,token}=await kb.authenticate(event,config);const action=data.action;await S.rpc(config,'admit',{p_org:null,p_user:user.id,p_action:'read'});
@@ -135,7 +155,12 @@ function createHandler(adapters={}){return async event=>{
    // The client reports this with the procedural message, not the
    // "no answer matched" text.
    if(core.procedural(r))return kb.reply(200,{...(await S.workspace(config,user,p)),sourceLookupFailed:false,procedural:true});
-   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000)});
+   // Approved answers are matched on the requirement's complete source
+   // sentence (restored from the stored RFP analysis when the stored text
+   // is a line-wrap fragment); passages are matched on the stored text,
+   // which already retrieves them — see answerQueryFor.
+   const answerQuery=await answerQueryFor(r,p,event,adapters);
+   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:answerQuery.slice(0,2000)});
    // Unapproved source passages from the Knowledge Library are
    // suggested alongside approved answers, clearly labeled, and only
    // ever as suggestions a human must accept. Passages already cited
@@ -161,7 +186,11 @@ function createHandler(adapters={}){return async event=>{
    // Explicit linking is not second-guessed by the relevance filter:
    // p_min_fraction 0 returns every approved answer the query matches, so
    // a reviewer can link an answer the matcher would not have suggested.
-   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:r.text.slice(0,2000),p_min_fraction:0});
+   // The query is the restored source sentence for the same reason as in
+   // matchEvidence: a fragment requirement could otherwise never link its
+   // answer, whatever the caller sends.
+   const answerQuery=await answerQueryFor(r,p,event,adapters);
+   const values=await S.rpc(config,'candidates',{p_project:p.id,p_user:user.id,p_query:answerQuery.slice(0,2000),p_min_fraction:0});
    const found=values.find(v=>v.answerId===data.answerId);if(!found)kb.fail(404,'Evidence is not available to this project.');
    const flagged=core.candidateFlags(found,values);const state=core.apply(p.state,'linkEvidence',{requirementId:r.id,evidence:{answerId:flagged.answerId,revision:flagged.revision,question:flagged.question,text:flagged.text,citations:flagged.citations||[]}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
    const saved=await S.commit(config,user,p,state,'evidence.reviewed',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,await S.workspace(config,user,saved));
