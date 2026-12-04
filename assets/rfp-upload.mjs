@@ -1,7 +1,5 @@
 import {identifyUsage} from './analytics.mjs';
-import { createClient } from
-  "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm";
-
+import {withTimeout} from './customer-request.mjs';
 import { createProposalStatusTracker } from "./proposal-status.mjs";
 import { uploadAttemptKey, beginNewUpload, mayStartNew } from "./upload-attempt.mjs";
 
@@ -13,8 +11,9 @@ import {
 
 import {loadAuthConfig,showAuthUnavailable} from "./auth-journey.mjs";
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
-if(authConfig){
-    const supabase=createClient(authConfig.url,authConfig.key);
+const supabaseModule=authConfig?await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.").catch(error=>{showAuthUnavailable(error);return null;}):null;
+if(authConfig&&supabaseModule){
+    const supabase=supabaseModule.createClient(authConfig.url,authConfig.key);
 
 const $ = id => document.getElementById(id);
 
@@ -59,7 +58,7 @@ function requireLogin() {
 }
 
 async function session() {
-  const { data, error } = await supabase.auth.getSession();
+  const { data, error } = await withTimeout(supabase.auth.getSession(),15000,"Sign-in check timed out. Reload to retry.");
 
   if (
     error ||
@@ -70,7 +69,7 @@ async function session() {
     throw new Error("Please log in again before continuing.");
   }
 
-  const verified = await supabase.auth.getUser();
+  const verified = await withTimeout(supabase.auth.getUser(),15000,"Session verification timed out. Reload to retry.");
 
   if (
     verified.error ||
@@ -453,7 +452,7 @@ supabase.auth.onAuthStateChange(event => {
 });
 
 try {
-  const { data, error } = await supabase.auth.getUser();
+  const { data, error } = await withTimeout(supabase.auth.getUser(),15000,"Session verification timed out. Reload to retry.");
 
   if (error || !data.user) {
     requireLogin();

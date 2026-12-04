@@ -1,7 +1,6 @@
-import {customerFetch} from './customer-request.mjs';
+import {customerFetch,withTimeout} from './customer-request.mjs';
 import {identifyUsage} from './analytics.mjs';
 import {uploadRfp} from './private-rfp-upload.mjs';
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm";
 import { validateFile } from "./rfp-document.mjs";
 import { statuses, categories, metrics, sourceLabel, filterRows, alerts, stableRequirementId, validDeadline } from "./compliance-model.mjs";
 import { csv, xlsx } from "./compliance-export.mjs";
@@ -28,9 +27,9 @@ function clearAccount() {
   message("Sign in to review your private RFP documents.");
 }
 async function session() {
-  const {data,error}=await supabase.auth.getSession();
+  const {data,error}=await withTimeout(supabase.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');
   if(error || !data.session || data.session.user.id!==user?.id) {clearAccount();throw Error("Please sign in again.");}
-  const verified=await supabase.auth.getUser();
+  const verified=await withTimeout(supabase.auth.getUser(),15000,'Session verification timed out. Reload to retry.');
   if(verified.error || verified.data.user?.id!==user.id) {clearAccount();throw Error("Your session could not be verified. Sign in again.");}
   void identifyUsage(data.session.access_token);return data.session;
 }
@@ -225,10 +224,11 @@ function download(blob,name) {
 $("csv").onclick=()=>{if(!state){message("Load or upload an analysis before exporting.",true);return;}if(!busy)download(new Blob([csv(state)],{type:"text/csv;charset=utf-8"}),"tendercrest-compliance.csv");};
 $("xlsx").onclick=()=>{if(!state){message("Load or upload an analysis before exporting.",true);return;}if(!busy)download(new Blob([xlsx(state)],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"tendercrest-compliance.xlsx");};
 try {
-  const response=await fetch("/.netlify/functions/compliance-config"), config=await response.json();
+  const response=await fetch("/.netlify/functions/compliance-config",{signal:AbortSignal.timeout(15000)}), config=await response.json();
   if(!response.ok || !config.enabled)throw Error("Compliance preview is not enabled for this deployment.");
+  const {createClient}=await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.");
   supabase=createClient(config.url,config.key);
-  const verified=await supabase.auth.getUser();
+  const verified=await withTimeout(supabase.auth.getUser(),15000,"Session verification timed out. Reload to retry.");
   if(verified.error || !verified.data.user)clearAccount();
   else {
     user=verified.data.user;$("account").textContent="Signed in as "+user.email;$("workspace").hidden=false;

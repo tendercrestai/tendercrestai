@@ -1,12 +1,12 @@
 import {PROGRESS} from './proposal-status.mjs';
-import {customerFetch} from './customer-request.mjs';
+import {customerFetch,withTimeout} from './customer-request.mjs';
 import {shouldShowTrialCheckout,shortId} from './ui-helpers.mjs';
 import {askConfirm,askText} from './in-page-confirm.mjs';
 export function createCustomerHub(container,getSession){
  let epoch=0,user=null;
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  function clear(){epoch++;user=null;status.textContent='';container.replaceChildren();container.hidden=true;}
- async function api(body){const run=epoch,{data}=await getSession();if(!data.session||data.session.user.id!==user?.id)throw Error('Sign in again.');const r=await customerFetch('/.netlify/functions/customer-care',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+data.session.access_token},body:JSON.stringify(body)});const d=await r.json();if(run!==epoch)throw Error('Account changed.');if(!r.ok)throw Error(d.error||'Request unavailable.');return d;}
+ async function api(body){const run=epoch,{data}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(!data.session||data.session.user.id!==user?.id)throw Error('Sign in again.');const r=await customerFetch('/.netlify/functions/customer-care',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+data.session.access_token},body:JSON.stringify(body)});const d=await r.json();if(run!==epoch)throw Error('Account changed.');if(!r.ok)throw Error(d.error||'Request unavailable.');return d;}
  function button(label,fn){const b=node('button',label);b.type='button';b.className='secondary';b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{b.disabled=false;}};return b;}
  const status=node('p');status.setAttribute('role','status');
  async function show(current){clear();user=current;const run=epoch;const r=await fetch('/.netlify/functions/auth-config',{cache:'no-store'});const config=await r.json();if(run!==epoch||!config.customerCare)return;
@@ -14,7 +14,7 @@ export function createCustomerHub(container,getSession){
  // Enterprise customer must never be offered a new trial. An unavailable
  // usage lookup fails open so a no-plan account can still start a trial.
  let usage=null;
- try{const {data:sessionData}=await getSession();if(sessionData.session){const usageResponse=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+sessionData.session.access_token},cache:'no-store'});if(usageResponse.ok)usage=await usageResponse.json();}}catch{}
+ try{const {data:sessionData}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(sessionData.session){const usageResponse=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+sessionData.session.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});if(usageResponse.ok)usage=await usageResponse.json();}}catch{}
  container.hidden=false;container.append(node('h3','Your proposals and documents'),status);
  const history=node('section'),docs=node('section'),requests=node('section'),knowledge=node('section');container.append(history,docs,requests,knowledge);
  async function loadHistory(page=0){const d=await api({action:'history',page});history.replaceChildren(node('h4','Emailed proposal history'),node('p',d.notice));if(!d.deliveries.length&&!d.submissions.length)history.append(node('p','No proposal history is available for this account yet.'));

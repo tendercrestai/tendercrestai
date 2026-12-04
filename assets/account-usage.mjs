@@ -1,4 +1,5 @@
 // Account-only rendering. Never accepts a client company ID or billing email.
+import {withTimeout} from './customer-request.mjs';
 export function createAccountUsage(container,getSession){
  let epoch=0,current=null;
  const node=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e;};
@@ -7,7 +8,7 @@ export function createAccountUsage(container,getSession){
   const run=++epoch;current=user;container.replaceChildren(node('h3','Proposal allowance'),node('p','Loading your current allowance…'));
   const refresh=node('button','Refresh allowance');refresh.type='button';refresh.className='secondary';refresh.onclick=()=>{if(current)void show(current);};
   try{
-   const {data,error}=await getSession();if(error||!data.session||data.session.user.id!==user.id)throw Error('Please sign in again to view your allowance.');
+   const {data,error}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(error||!data.session||data.session.user.id!==user.id)throw Error('Please sign in again to view your allowance.');
    const r=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+data.session.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    const usage=await r.json();if(!r.ok)throw Error(usage.error||'Your allowance is temporarily unavailable.');if(run!==epoch)return;
    container.replaceChildren(node('h3','Proposal allowance'));
@@ -35,7 +36,7 @@ export function createAccountUsage(container,getSession){
     async function loadLedger(page){
      if(ledgerLoading)return;ledgerLoading=true;ledgerButton.disabled=true;
      try{
-      const {data:sessionData,error:sessionError}=await getSession();if(sessionError||!sessionData.session||sessionData.session.user.id!==user.id)throw Error('Please sign in again to view your usage history.');
+      const {data:sessionData,error:sessionError}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(sessionError||!sessionData.session||sessionData.session.user.id!==user.id)throw Error('Please sign in again to view your usage history.');
       const r=await fetch('/.netlify/functions/account-ledger?page='+page,{headers:{Authorization:'Bearer '+sessionData.session.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});
       const d=await r.json();if(!r.ok)throw Error(d.error||'Usage history is temporarily unavailable.');if(run!==epoch)return;
       if(page===0){ledgerList.replaceChildren();if(d.missingLinkedRecords)ledgerList.append(node('p',d.missingLinkedRecords+' linked proposal record(s) could not be found. The entries below count the records that exist.'));}

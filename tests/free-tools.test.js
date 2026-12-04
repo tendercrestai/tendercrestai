@@ -174,3 +174,13 @@ test('quota reports the shared shred and bid-check budget before a start',async(
   assert.ok(seen.some(x=>x.includes('key=eq.global')));
  }finally{global.fetch=saved.fetch;process.env=saved.env;}
 });
+test('SAM search uses a 364-day window and surfaces the upstream error body',async()=>{
+ const kb=require('../netlify/functions/lib/knowledge-base'),saved={fetch:global.fetch,rpc:kb.rpc,key:process.env.SAM_GOV_API_KEY};
+ process.env.SAM_GOV_API_KEY='fixture-only';let seenFrom='';
+ kb.rpc=async()=>null;global.fetch=async(url)=>{const u=new URL(url);if(u.hostname==='database.invalid')return new Response('[]',{status:200});seenFrom=u.searchParams.get('postedFrom');return new Response('{"error":"postedFrom must be within one year"}\nsecond line',{status:400});};
+ try{const c={url:'https://database.invalid',serviceKey:'fixture'},e={headers:{'x-nf-client-connection-ip':'192.0.2.1'}};
+  const d=new Date(Date.now()-364*86400000),expect=String(d.getUTCMonth()+1).padStart(2,'0')+'/'+String(d.getUTCDate()).padStart(2,'0')+'/'+d.getUTCFullYear();
+  await assert.rejects(S.search(c,e,{}),e=>e.status===503&&/Upstream:/.test(e.message)&&/within one year/.test(e.message)&&!/[\n\r]/.test(e.message));
+  assert.equal(seenFrom,expect);
+ }finally{global.fetch=saved.fetch;kb.rpc=saved.rpc;if(saved.key===undefined)delete process.env.SAM_GOV_API_KEY;else process.env.SAM_GOV_API_KEY=saved.key;}
+});

@@ -165,14 +165,14 @@
     import {createCustomerHub} from "/assets/customer-hub.mjs";
     import {createAccountUsage} from "/assets/account-usage.mjs";
     import {identifyUsage} from "/assets/analytics.mjs";
-    import { createClient } from
-      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm";
+    import {withTimeout} from "/assets/customer-request.mjs";
 
     import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery} from "/assets/auth-journey.mjs";
 clearTimeout(window.__authLoginFallback);
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
-if(authConfig){
-    const supabase=createClient(authConfig.url,authConfig.key);
+const supabaseModule=authConfig?await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.").catch(error=>{showAuthUnavailable(error);return null;}):null;
+if(authConfig&&supabaseModule){
+    const supabase=supabaseModule.createClient(authConfig.url,authConfig.key);
 
     const $ = id => document.getElementById(id);
     const customerHub=createCustomerHub($("customerHub"),()=>supabase.auth.getSession());
@@ -181,6 +181,8 @@ if(authConfig){
     let rewardfulEpoch=0;
     // Optional attribution must not block or alter account access/navigation.
     function notifyRewardful(token){const run=++rewardfulEpoch;void import('/assets/rewardful.mjs').then(m=>{if(run===rewardfulEpoch)void m.identifyRewardfulCustomer(token);}).catch(()=>{});}
+    let googleEpoch=0;
+    function notifyGooglePurchase(token){const run=++googleEpoch;void import('/assets/google-ads.mjs').then(m=>{if(run===googleEpoch)void m.identifyGooglePurchase(token);}).catch(()=>{});}
     const views = ["login", "signup", "forgot", "reset", "account"];
     const redirectBase = location.origin + "/auth.html";
     let recoveryMode = false;
@@ -279,7 +281,7 @@ if(authConfig){
     async function showAccount(user) {
       if (!user) {accountUsage.clear();customerHub.clear();void identifyUsage(null);notifyRewardful(null);return;}
       const rewardfulRun=++rewardfulEpoch;
-      supabase.auth.getSession().then(({data})=>{identifyUsage(data.session?.access_token||null);if(rewardfulRun===rewardfulEpoch)notifyRewardful(data.session?.access_token||null);}).catch(()=>{});
+      supabase.auth.getSession().then(({data})=>{identifyUsage(data.session?.access_token||null);if(rewardfulRun===rewardfulEpoch){notifyRewardful(data.session?.access_token||null);notifyGooglePurchase(data.session?.access_token||null);}}).catch(()=>{});
       const destination=authDestination(location.search);
       if(destination){location.replace(destination);return;}
       $("accountEmail").textContent = "Signed in as: " + user.email;
@@ -317,7 +319,9 @@ if(authConfig){
     });
 
     async function initialize() {
-      const { data, error } = await supabase.auth.getSession();
+      let sessionResult;
+      try{sessionResult=await withTimeout(supabase.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');}catch(e){return notify(e.message,true);}
+      const { data, error } = sessionResult;
       if (error) return notify(error.message, true);
 
       const params = new URLSearchParams(location.search);
