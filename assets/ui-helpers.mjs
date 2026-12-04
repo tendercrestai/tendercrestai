@@ -167,6 +167,20 @@ export function matchEvidenceMessage(outcome, stableId, onEvidenceTab, sourceLoo
   if (sourceLookupFailed) return "No approved answer matches " + id + ". " + lookupNote;
   return "No approved answer matches " + id + ", and no passage in the Knowledge Library documents matches it either. If the requirement is covered by a document already in the library, approve an answer from it first, then match again.";
 }
+// Evidence review Support (Dec 4 live check, minor (b)): the form for a
+// mapping must start from that mapping's own recorded support, not the
+// requirement aggregate. After any accept the aggregate becomes
+// "supported", so a form initialized from it shows every rejected mapping
+// as "supported" until the next full load — the value is borrowed, not
+// recorded. Only a mapping with no recorded support (a fresh suggestion,
+// or an acceptance from before per-mapping support existed) falls back to
+// the aggregate. The server stores per-mapping support on reviewEvidence
+// and returns it in both the save response and a fresh load, so a
+// post-save render that still shows the aggregate is running stale client
+// code, not stale data.
+export function evidenceSupportValue(mapping, requirement) {
+  return (mapping && mapping.support) || (requirement && requirement.support);
+}
 // Nov 25 full-site review, logged-in #1: render() used to clear the
 // match outcome whenever the tab changed, including the switch TO the
 // Evidence tab that the match itself triggered — so the tab never opened

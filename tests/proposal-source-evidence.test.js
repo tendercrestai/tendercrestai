@@ -1,6 +1,6 @@
 const {test,beforeEach,afterEach}=require('node:test'),assert=require('node:assert/strict');
 const C=require('../netlify/functions/lib/proposal-core');
-const {matchEvidenceOutcome,matchEvidenceMessage}=require('../assets/ui-helpers.mjs');
+const {matchEvidenceOutcome,matchEvidenceMessage,evidenceSupportValue}=require('../assets/ui-helpers.mjs');
 const S=require('../netlify/functions/lib/proposal-service'),{createHandler}=require('../netlify/functions/proposals');
 
 const U='11111111-1111-4111-8111-111111111111',R='22222222-2222-4222-8222-222222222222';
@@ -115,6 +115,29 @@ test('matchEvidenceMessage says what is actually missing instead of telling the 
  assert.equal(matchEvidenceMessage(none,'REQ-1',false,true),'No approved answer matches REQ-1. The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.');
  assert.ok(!matchEvidenceMessage(none,'REQ-1',false,true).includes('no passage in the Knowledge Library documents matches it either'));
  assert.equal(matchEvidenceMessage(approved,'REQ-1',false,true),'Found 1 approved answer for REQ-1. Review them on the Evidence tab. The Knowledge Library passage lookup failed, so source passages could not be checked. Try matching again.');
+});
+
+// Evidence review Support (Dec 4 live check, minor (b)): the form for a
+// mapping starts from that mapping's own recorded support. After any accept
+// the requirement aggregate becomes "supported", so a form initialized from
+// the aggregate shows every rejected mapping as "supported" until the next
+// full load — the value is borrowed, not recorded.
+test('evidenceSupportValue prefers the mapping\'s own recorded support over the requirement aggregate',()=>{
+ // The exact live scenario: a rejected passage recorded "missing evidence"
+ // while the requirement aggregate is "supported" after another accept.
+ assert.equal(evidenceSupportValue({support:'missing evidence'},{support:'supported'}),'missing evidence');
+ assert.equal(evidenceSupportValue({support:'supported'},{support:'missing evidence'}),'supported');
+ assert.equal(evidenceSupportValue({support:'partially supported'},{support:'supported'}),'partially supported');
+});
+
+test('evidenceSupportValue falls back to the requirement aggregate only when the mapping has no recorded support',()=>{
+ // A fresh suggestion, or an acceptance from before per-mapping support
+ // existed, carries no support of its own.
+ assert.equal(evidenceSupportValue({},{support:'needs review'}),'needs review');
+ assert.equal(evidenceSupportValue({support:undefined},{support:'supported'}),'supported');
+ assert.equal(evidenceSupportValue({support:''},{support:'missing evidence'}),'missing evidence');
+ assert.equal(evidenceSupportValue(null,{support:'supported'}),'supported');
+ assert.equal(evidenceSupportValue(undefined,undefined),undefined);
 });
 
 // --- proposals handler: matchEvidence ---
