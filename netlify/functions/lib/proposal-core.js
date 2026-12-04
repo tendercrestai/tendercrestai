@@ -485,7 +485,57 @@ function applyAmendmentChange(s,amendment,change,actor){
  }
 }
 function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
-function procedural(r){return ['Submission','Attachment','Evaluation'].includes(r.category)&&!/\b(?:certif|licen[cs]|experience|insurance|revenue|employee|eligib|accredit|clearance)/i.test(r.text);}
+// A Submission/Attachment/Evaluation requirement is procedural (satisfied
+// by describing how the instruction is met, not by Knowledge Library
+// evidence) only when its text names no substantive company content. The
+// exemption list is the vocabulary of that content: certifications,
+// licences, experience, insurance, revenue, employees, eligibility,
+// accreditation, clearance — and, since Dec 4, content directives and
+// key-personnel substance. "Each resume must show" is a content directive:
+// it asks what a resume must contain, and the key-personnel answer is its
+// evidence. Without "show" it classified as procedural, because the stored
+// text is a line-wrap fragment (see restoreRequirementSentence) that lost
+// "relevant experience, years..." to the next extracted line. "personnel"
+// covers the sibling provision fragment ("Provide resumes for the key
+// personnel who will staff this work..."). Deliberately NOT exempted:
+// "resum" — the page-limit requirement mentions resumes only as an
+// exclusion ("...and resumes"), so exempting it would un-skip the page
+// limit and bring back the Gap 2 junk passages.
+function procedural(r){return ['Submission','Attachment','Evaluation'].includes(r.category)&&!/\b(?:certif|licen[cs]|experience|insurance|revenue|employee|eligib|accredit|clearance|show|personnel)/i.test(r.text);}
+// A requirement's stored text can be a line-wrap fragment of its source
+// sentence: the excerpt catalog segments sentences per extracted line, so
+// the stored text "Each resume must show" (REQ-E554D57FC070, proven by
+// SHA-256 fingerprint) lost "relevant experience, years in role or
+// discipline, and prior federal work where applicable." to the next line.
+// Answer matching on the fragment alone shares no vocabulary with the
+// evidence — the key-personnel answer and its cited team-bios chunk match
+// 0 of the fragment's 3 terms (resum, must, show), so pw_candidates can
+// never return it, whatever the relevance filter does. The requirement's
+// own source segment holds the complete sentence: restore it for the
+// ANSWER lookup (passages keep the stored text — the fragment already
+// retrieves them, proven live Dec 4, and the 12-term sentence would dilute
+// the passage match). Returns the complete sentence when the requirement
+// text is a proper fragment of it, otherwise the stored text unchanged.
+// Pure: no I/O, so the handler can unit-test it with a fixture analysis.
+function restoreRequirementSentence(requirement,analysis){
+ const text=String(requirement&&requirement.text||'').trim();if(!text)return text;
+ const norm=s=>String(s||'').replace(/\s+/g,' ').trim().toLowerCase();
+ const needle=norm(text);if(!needle)return text;
+ const segments=((analysis&&analysis.documents)||[]).flatMap(d=>d.segments||[]);
+ const sources=Array.isArray(requirement.sources)?requirement.sources:[];
+ const preferred=segments.filter(s=>sources.some(src=>src&&src.segment_id&&src.segment_id===s.id));
+ const ordered=[...preferred,...segments.filter(s=>!preferred.includes(s))];
+ const segmenter=typeof Intl!=='undefined'&&typeof Intl.Segmenter==='function'?new Intl.Segmenter('en',{granularity:'sentence'}):null;
+ for(const segment of ordered){
+  const joined=String(segment.text||'').replace(/\s+/g,' ');
+  if(!norm(joined).includes(needle))continue;
+  const sentences=segmenter?[...segmenter.segment(joined)].map(part=>part.segment.trim()).filter(Boolean):joined.split(/(?<=[.!?])\s+/).map(s=>s.trim()).filter(Boolean);
+  for(const sentence of sentences){
+   if(norm(sentence).includes(needle)&&norm(sentence).length>needle.length)return sentence.slice(0,2000);
+  }
+ }
+ return text;
+}
 function invalidateRequirement(r,reason){if(!r||excluded(r))return;if(r.status!=='Needs Review')r.previousCompliance={status:r.status,reason:r.reviewReason,reviewedBy:r.reviewedBy};r.status='Needs Review';r.support='needs review';r.reviewReason=reason;}
 function expired(e){return e.expired||e.metadataUnavailable||(e.citations||[]).some(c=>c.metadata&&Object.keys(c.metadata).length&&(['archived','expired'].includes(c.metadata.status)||c.metadata.expiresAt&&c.metadata.expiresAt<new Date().toISOString().slice(0,10)))||(e.facts||[]).some(f=>f.key==='explicit.expiry'&&f.value<new Date().toISOString().slice(0,10));}
 function activeEvidence(s,requirementId){return s.evidence.filter(e=>e.requirementId===requirementId&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution));}
@@ -837,4 +887,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage};

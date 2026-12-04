@@ -364,3 +364,88 @@ test('matchEvidenceMessage explains a procedural requirement instead of implying
  assert.equal(matchEvidenceMessage(none,'REQ-1',false,false,true),'No evidence suggestions apply to REQ-1: it is a submission instruction, not a claim to support. Describe how the instruction is met in the response instead.');
  assert.ok(!matchEvidenceMessage(none,'REQ-1',false,false,true).includes('No approved answer matches'));
 });
+
+// --- Dec 4 live check, Gap 1: a line-wrap fragment classified procedural --
+// Live REQ-E554D57FC070: the stored text "Each resume must show" is a
+// line-wrap fragment of "Each resume must show relevant experience, years
+// in role or discipline, and prior federal work where applicable." (proven
+// by SHA-256 fingerprint). The fragment names no substantive content, so
+// procedural() classified it procedural and matchEvidence skipped it before
+// pw_candidates ever ran — the PR #129 Gap 1 citation fix never got a
+// chance. Two halves of one fix: (1) "show" and "personnel" exempt content
+// directives and key-personnel substance from procedural(); (2) the answer
+// lookup runs on the complete source sentence restored from the stored RFP
+// analysis, because the fragment shares no vocabulary with its evidence —
+// pw_candidates returns 0 answers for the fragment and both key-personnel
+// answers (4/12 matched terms) for the full sentence, proven against a
+// local PostgreSQL 16. "resum" is deliberately NOT exempted: the page
+// limit mentions resumes only as an exclusion, and exempting it would
+// un-skip the page limit and bring back the Gap 2 junk passages.
+const ANALYSIS_ID='77777777-7777-4777-8777-777777777777';
+const FULL_SENTENCE='Each resume must show relevant experience, years in role or discipline, and prior federal work where applicable.';
+const FRAGMENT='Each resume must show';
+const fixtureAnalysis={documents:[{id:'doc-1',name:'kb-test-sample-rfp.pdf',segments:[{id:'seg-7',text:'Requirement 7 - Key personnel resumes. Provide resumes for the key personnel who will staff this work, at a minimum: Program Manager, Cybersecurity Lead, and Data Analytics Lead. '+FULL_SENTENCE+' Resumes are excluded from the 20-page limit (see Section 6).',page:2,section:'3. Requirements'}]}]};
+const fragmentRequirement={id:'req-1',text:FRAGMENT,mandatory:'Yes',category:'Submission',status:'Needs Review',support:'needs review',sources:[{segment_id:'seg-7',document:'kb-test-sample-rfp.pdf',page:2,section:'3. Requirements',quote:FRAGMENT}]};
+const runWithAdapters=(body,adapters)=>createHandler(adapters)(event({projectId:id,...body}));
+const complianceOk=()=>async()=>({statusCode:200,body:JSON.stringify({analysis:fixtureAnalysis})});
+
+test('procedural() exempts content directives and key-personnel substance but keeps true mechanics procedural',()=>{
+ assert.equal(C.procedural({category:'Submission',text:FRAGMENT}),false);
+ assert.equal(C.procedural({category:'Submission',text:'Provide resumes for the key personnel who will staff this work, at a minimum: Program Manager, Cybersecurity Lead, and Data Analytics Lead.'}),false);
+ assert.equal(C.procedural({category:'Submission',text:'Show past performance on at least two federal IT modernization contracts, each valued at over $1 million, completed or performed within the last 5 years.'}),false);
+ // The live deadline and page-limit fragments still skip: neither contains
+ // "show" or "personnel", and "resumes" in the page limit is an exclusion.
+ assert.equal(C.procedural({category:'Submission',text:'Deadline: Proposals are due 30 calendar days after the issuance date of this solicitation, by 5:00 p.m.'}),true);
+ assert.equal(C.procedural({category:'Submission',text:'Page limit: 20 pages maximum, excluding past performance narratives (Requirement 6) and resumes'}),true);
+ assert.equal(C.procedural({category:'Submission',text:'Electronic submission is required'}),true);
+ assert.equal(C.procedural({category:'Technical',text:'Migrate at least 30 applications'}),false);
+});
+
+test('restoreRequirementSentence restores the complete source sentence for a line-wrap fragment',()=>{
+ assert.equal(C.restoreRequirementSentence(fragmentRequirement,fixtureAnalysis),FULL_SENTENCE);
+ // No analysis, no matching segment, or a complete text all return the
+ // stored text unchanged, so matching proceeds exactly as before.
+ assert.equal(C.restoreRequirementSentence(fragmentRequirement,null),FRAGMENT);
+ assert.equal(C.restoreRequirementSentence(fragmentRequirement,{documents:[]}),FRAGMENT);
+ assert.equal(C.restoreRequirementSentence({text:FULL_SENTENCE,sources:[]},fixtureAnalysis),FULL_SENTENCE);
+ // The segment_id preference is not required: a requirement without
+ // sources still restores from any segment that contains its text.
+ assert.equal(C.restoreRequirementSentence({text:FRAGMENT,sources:[]},fixtureAnalysis),FULL_SENTENCE);
+});
+
+test('matchEvidence matches answers on the restored sentence and passages on the stored fragment',async()=>{
+ p.state.requirements=[fragmentRequirement];
+ p.state.analysis={id:ANALYSIS_ID};
+ const r=await runWithAdapters({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'},{compliance:complianceOk()});
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).procedural,undefined);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_query,FULL_SENTENCE);
+ assert.equal(rpcArgs.find(x=>x.n==='source_candidates').args.p_query,FRAGMENT);
+ const saved=JSON.parse(r.body).project.state;
+ assert.ok(saved.evidence.some(e=>e.answerId===U));
+ assert.ok(saved.evidence.some(e=>e.kind==='source'));
+});
+
+test('matchEvidence falls back to the stored text when the analysis cannot be fetched',async()=>{
+ p.state.requirements=[fragmentRequirement];
+ p.state.analysis={id:ANALYSIS_ID};
+ const r=await runWithAdapters({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'},{compliance:async()=>({statusCode:500,body:'{}'})});
+ assert.equal(r.statusCode,200);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_query,FRAGMENT);
+ assert.ok(JSON.parse(r.body).project.state.evidence.some(e=>e.answerId===U));
+ // And with no analysis at all the stored text is used, as before.
+ p.state.requirements=[fragmentRequirement];
+ delete p.state.analysis;
+ const r2=await run({action:'matchEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1'});
+ assert.equal(r2.statusCode,200);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_query,FRAGMENT);
+});
+
+test('linkEvidence uses the restored sentence so a fragment requirement can link its answer',async()=>{
+ p.state.requirements=[fragmentRequirement];
+ p.state.analysis={id:ANALYSIS_ID};
+ const r=await runWithAdapters({action:'linkEvidence',revision:4,evidenceEpoch:0,requirementId:'req-1',answerId:U},{compliance:complianceOk()});
+ assert.equal(r.statusCode,200);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_query,FULL_SENTENCE);
+ assert.equal(rpcArgs.find(x=>x.n==='candidates').args.p_min_fraction,0);
+});
