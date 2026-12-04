@@ -9,7 +9,10 @@ function read(k){try{return JSON.parse(localStorage.getItem(k));}catch{return nu
 function write(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch{}}
 const choice=()=>{const c=read(KEY);return c?.allowed===true&&Number.isSafeInteger(c.since)&&c.since<=Date.now()&&c.expires>Date.now()?c:null;};
 function publicPage(){return ['/','/index.html','/demo.html'].includes(location.pathname)&&['','#overview','#home','#features','#pricing','#product-film','#interactive-demo'].includes(location.hash);}
-function safe(){return publicPage()&&[...new URLSearchParams(location.search)].every(([k,v])=>k==='gtm_debug'?/^[A-Za-z0-9_-]{1,32}$/.test(v):(/^utm_(source|medium|campaign|content|term)$/.test(k)||['gclid','gbraid','wbraid'].includes(k))&&/^[A-Za-z0-9_.~-]{1,250}$/.test(v));}
+// Stripe checkout returns here after payment: the only auth page where
+// measurement may load, and only with exactly this query string.
+function conversionPage(){return location.pathname==='/auth.html'&&location.hash===''&&location.search==='?checkout=complete';}
+function safe(){const conversion=conversionPage();return (publicPage()||conversion)&&[...new URLSearchParams(location.search)].every(([k,v])=>conversion&&k==='checkout'?v==='complete':k==='gtm_debug'?/^[A-Za-z0-9_-]{1,32}$/.test(v):(/^utm_(source|medium|campaign|content|term)$/.test(k)||['gclid','gbraid','wbraid'].includes(k))&&/^[A-Za-z0-9_.~-]{1,250}$/.test(v));}
 function measurementLocation(){const u=new URL(location.href);u.searchParams.delete('gtm_debug');u.hash='';return u.href;}
 
 const allowed=()=>safe()&&!privacy()&&!!choice();

@@ -1,6 +1,5 @@
-import {customerFetch} from './customer-request.mjs';
+import {customerFetch,withTimeout} from './customer-request.mjs';
 import {identifyUsage} from './analytics.mjs';
-import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm';
 import {validateFile} from './rfp-document.mjs';
 import {createActionQueue,formatActivityDate,shortId,sourceLineText,knowledgeDocumentStatusText,formatFileSize} from './ui-helpers.mjs';
 import {askConfirm} from './in-page-confirm.mjs';
@@ -26,8 +25,8 @@ function clearOrg(){
 }
 function signedOut(){void identifyUsage(null);clearOrg();user=null;$('workspace').hidden=true;$('login').hidden=false;$('organizations').replaceChildren();message('Sign in to access your private organization library.');}
 async function session(){
- const {data,error}=await supabase.auth.getSession();if(error||!data.session||data.session.user.id!==user?.id){signedOut();throw Error('Sign in again.');}
- const verified=await supabase.auth.getUser();if(verified.error||verified.data.user?.id!==user.id){signedOut();throw Error('Session verification failed. Sign in again.');}void identifyUsage(data.session.access_token);return data.session;
+ const {data,error}=await withTimeout(supabase.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');if(error||!data.session||data.session.user.id!==user?.id){signedOut();throw Error('Sign in again.');}
+ const verified=await withTimeout(supabase.auth.getUser(),15000,'Session verification timed out. Reload to retry.');if(verified.error||verified.data.user?.id!==user.id){signedOut();throw Error('Session verification failed. Sign in again.');}void identifyUsage(data.session.access_token);return data.session;
 }
 async function api(payload){
  const current=epoch,s=await session();const response=await customerFetch('/.netlify/functions/knowledge',{method:'POST',headers:{Authorization:'Bearer '+s.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await response.json();
@@ -161,7 +160,7 @@ async function previewInvitation(){
  catch(e){$('invitation-details').textContent=e.message;message('Could not open invitation. You can sign out to switch email accounts, or ask the owner for a new link.',true);}
 }
 $('organizations').onchange=()=>perform(choose);
-$('org-form').onsubmit=e=>{e.preventDefault();perform(async()=>{const result=await api({action:'bootstrap',name:$('org-name').value});await organizations(result.id);message('Organization ready. Upload a source to begin.');});};
+$('org-form').onsubmit=e=>{e.preventDefault();perform(async()=>{const result=await api({action:'bootstrap',name:$('org-name').value});await organizations(result.id);message(result.existing?('You already own "'+result.name+'". One account owns one organization. To join another, ask its owner for an invitation.'):'Organization ready. Upload a source to begin.');});};
 for(const a of $('getting-started').querySelectorAll('a'))a.onclick=e=>{if(!org&&a.getAttribute('href')!=='#organization-section'){e.preventDefault();message('Create or choose an organization first.');$('org-name').focus();}};
 $('upload-form').onsubmit=e=>{e.preventDefault();perform(async()=>{
  const organization=requireOrg(),file=$('file').files[0];if(!file||!$('consent').checked)throw Error('Select a file and confirm processing consent.');const {extension,mime}=validateFile(file),current=epoch;
@@ -191,8 +190,8 @@ $('close-source').onclick=()=>$('source-dialog').close();
 $('download').onclick=()=>perform(async()=>{if(!source)throw Error('Open a source first.');const current=epoch,doc=source;await session();const {data,error}=await supabase.storage.from('kb-documents').download(doc.storage_path);if(current!==epoch)throw Error('Organization changed.');if(error)throw Error('Private original is unavailable.');const url=URL.createObjectURL(data),a=node('a');a.href=url;a.download=doc.file_name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 rememberInvitation();
 (async()=>{let slow;try{
- const response=await fetch('/.netlify/functions/knowledge-config');const config=await response.json();if(!response.ok||!config.enabled)throw Error('Knowledge base is not enabled for this deployment.');
- supabase=createClient(config.url,config.key);supabase.auth.onAuthStateChange((event,s)=>{if(event==='SIGNED_OUT'||(user&&s?.user.id!==user.id))signedOut();});
- const {data}=await supabase.auth.getSession();if(!data.session){signedOut();return;}const verified=await supabase.auth.getUser();if(verified.error)throw Error('Sign in again.');user=verified.data.user;$('workspace').hidden=false;$('login').hidden=true;
+ const response=await fetch('/.netlify/functions/knowledge-config',{signal:AbortSignal.timeout(15000)});const config=await response.json();if(!response.ok||!config.enabled)throw Error('Knowledge base is not enabled for this deployment.');
+ const {createClient}=await withTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm'),20000,'The sign-in service could not load. Check your connection and reload.');supabase=createClient(config.url,config.key);supabase.auth.onAuthStateChange((event,s)=>{if(event==='SIGNED_OUT'||(user&&s?.user.id!==user.id))signedOut();});
+ const {data}=await withTimeout(supabase.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');if(!data.session){signedOut();return;}const verified=await withTimeout(supabase.auth.getUser(),15000,'Session verification timed out. Reload to retry.');if(verified.error)throw Error('Sign in again.');user=verified.data.user;$('workspace').hidden=false;$('login').hidden=true;
  slow=setTimeout(()=>message('Still loading your library. If this does not resolve, reload the page.'),15000);await organizations();await previewInvitation();clearTimeout(slow);if(!pendingInvite)message('Choose a section below or follow the getting-started checklist.');
 }catch(e){clearTimeout(slow);message(e.message,true);}})();

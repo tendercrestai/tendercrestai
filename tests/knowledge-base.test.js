@@ -14,7 +14,7 @@ const run=(body,adapters)=>createHandler(adapters)(event(body));
 beforeEach(()=>{env={...process.env};originalFetch=global.fetch;calls=[];settings={};Object.assign(process.env,{KB_ENABLED:'true',SUPABASE_URL:'https://kb-test.invalid',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',SUPABASE_SERVICE_ROLE_KEY:'server-only',KB_WORKER_SECRET:'x'.repeat(48),KB_EMBEDDING_API_KEY:'private-embedding-key',KB_EMBEDDING_MODEL:'text-embedding-3-small',DEPLOY_PRIME_URL:'https://kb-demo.netlify.app'});
  global.fetch=async(url,options={})=>{calls.push({url,options});const u=new URL(url);const body=options.body?JSON.parse(options.body):null;
  if(u.pathname==='/auth/v1/user')return settings.invalidAuth?json({},401):json({id:USER,email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
- if(u.pathname==='/rest/v1/kb_memberships')return json(settings.foreign?[]:[{role:'editor'}]);
+ if(u.pathname==='/rest/v1/kb_memberships')return json(settings.foreign?[]:settings.existingOrg?[{org_id:ORG,role:'owner',kb_organizations:{id:ORG,name:'First Org'}}]:[{role:'editor'}]);
  if(u.pathname.startsWith('/rest/v1/rpc/')){
   const name=u.pathname.split('/').pop();if(settings.staleApproval&&name==='kb_approve_answer')return json({code:'PT409'},409);if(settings.rateDenied&&name==='kb_search_admit')return json({code:'P0001'},400);
   if(settings.deniedApproval&&name==='kb_approve_answer')return json({code:'42501'},403);
@@ -149,3 +149,6 @@ test('worker records a misconfigured embedding key as a failed job with its reas
   assert.deepEqual(logged(),{event:'knowledge_job_failed',jobId:JOB,error:'embedding_failed',reason:'embedding_not_configured'});
  }finally{console.error=originalError;}
 });
+
+test('bootstrap returns the existing organization instead of silently discarding the new name',async()=>{settings.existingOrg=true;const r=await run({action:'bootstrap',name:'Second Org'});assert.equal(r.statusCode,200);const body=JSON.parse(r.body);assert.equal(body.existing,true);assert.equal(body.id,ORG);assert.equal(body.name,'First Org');assert.equal(rpcCalls().filter(c=>c.url.endsWith('kb_bootstrap')).length,0);});
+test('bootstrap creates an organization when the account owns none',async()=>{settings.foreign=true;const r=await run({action:'bootstrap',name:'New Org'});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).existing,false);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_bootstrap')));});
