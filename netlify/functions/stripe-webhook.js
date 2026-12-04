@@ -14,12 +14,10 @@ const PLANS = {
   // the Airtable Subscription Tier choices already contain it, so the
   // buyer gets the monthly allowance. Amount Paid is the annual amount
   // in minor units (19200 = $192/yr), matching the legacy representation.
-  // KNOWN LIMIT: the Stripe billing period for annual is 1 year, and
-  // credits.js entitlement() uses that period as the quota window, so
-  // the monthly quota (1/5/15) currently applies to the whole year
-  // instead of resetting monthly. Fixing the annual quota model (monthly
-  // reset vs annual-upfront allowance) needs Archit's decision; see the
-  // PR description. Do not sell annual at volume until that is decided.
+  // Annual quota (Dec 4, 2026, Archit's decision: monthly reset): the
+  // Stripe billing period for annual is 1 year, but credits.js
+  // entitlement() windows an annual subscription to the current calendar
+  // month, so the monthly quota (1/5/15) resets on the 1st.
   price_1Ufb7KFinOspVJZ4ZIpRRDKf: ['Grant Starter ($19/mo)', 19200],
   price_1Ufb7QFinOspVJZ4spWD0MDw: ['Grant Plus ($49/mo)', 49200],
   price_1Ufb7RFinOspVJZ48hJdfj6j: ['Grant Pro ($99/mo)', 98400]

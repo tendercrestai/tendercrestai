@@ -50,6 +50,25 @@ test('a linked Stripe trial never falls back to the legacy Enterprise allowance 
   const company={fields:{Status:'Trialing','Stripe Subscription ID':'sub_trial','Billing Period Start':'2026-10-01','Billing Period End':'2026-10-15','Subscription Tier':'Unknown'}};
   assert.throws(()=>entitlement(company,Date.parse('2026-10-02')),e=>e.status===503);
 });
+test('annual subscriptions reset their monthly allowance each calendar month', () => {
+  const annual = tier => ({ createdTime: '2026-01-15T00:00:00Z', fields: { Status: 'Active', 'Stripe Subscription ID': 'sub_annual', 'Subscription Tier': tier, 'Billing Period Start': '2026-01-15T00:00:00Z', 'Billing Period End': '2027-01-15T00:00:00Z' } });
+  // Mid-year: the window is the current calendar month, not the billing year.
+  assert.deepEqual(entitlement(annual('Grant Plus ($49/mo)'), Date.parse('2026-06-10T12:00:00Z')), { start: '2026-06-01T00:00:00.000Z', end: '2026-07-01T00:00:00.000Z', quota: 5 });
+  // A new month means a fresh window and a fresh allowance.
+  assert.deepEqual(entitlement(annual('Grant Starter ($19/mo)'), Date.parse('2026-07-01T00:00:00Z')), { start: '2026-07-01T00:00:00.000Z', end: '2026-08-01T00:00:00.000Z', quota: 1 });
+  // First partial month is clipped to the billing start.
+  assert.deepEqual(entitlement(annual('Grant Pro ($99/mo)'), Date.parse('2026-01-20T00:00:00Z')), { start: '2026-01-15T00:00:00.000Z', end: '2026-02-01T00:00:00.000Z', quota: 15 });
+  // Last partial month is clipped to the billing end.
+  assert.deepEqual(entitlement(annual('Grant Pro ($99/mo)'), Date.parse('2027-01-10T00:00:00Z')), { start: '2027-01-01T00:00:00.000Z', end: '2027-01-15T00:00:00.000Z', quota: 15 });
+  // An annual RFP tier gets the same monthly reset with its own allowance.
+  assert.deepEqual(entitlement(annual('Pro ($299/mo)'), Date.parse('2026-06-10T12:00:00Z')), { start: '2026-06-01T00:00:00.000Z', end: '2026-07-01T00:00:00.000Z', quota: 5 });
+  // An expired annual billing period still refuses.
+  assert.throws(() => entitlement(annual('Grant Plus ($49/mo)'), Date.parse('2027-01-15T00:00:00Z')), e => e.status === 403);
+});
+test('monthly subscriptions keep the whole billing period as their window', () => {
+  const company = { createdTime: '2026-10-01T00:00:00Z', fields: { Status: 'Active', 'Stripe Subscription ID': 'sub_monthly', 'Subscription Tier': 'Grant Plus ($49/mo)', 'Billing Period Start': '2026-10-01T00:00:00Z', 'Billing Period End': '2026-11-01T00:00:00Z' } };
+  assert.deepEqual(entitlement(company, Date.parse('2026-10-15T00:00:00Z')), { start: '2026-10-01T00:00:00.000Z', end: '2026-11-01T00:00:00.000Z', quota: 5 });
+});
 test('grant tiers resolve to their 1/5/15 allowances for active accounts and linked Stripe trials', () => {
   for (const [tier, quota] of [['Grant Starter ($19/mo)', 1], ['Grant Plus ($49/mo)', 5], ['Grant Pro ($99/mo)', 15]]) {
     const active = { createdTime: '2026-10-01T00:00:00Z', fields: { Status: 'Active', 'Stripe Subscription ID': 'sub_paid', 'Subscription Tier': tier, 'Billing Period Start': '2026-10-01T00:00:00Z', 'Billing Period End': '2026-11-01T00:00:00Z' } };

@@ -19,6 +19,18 @@ function monthlyPeriod(createdTime, now = Date.now()) {
   return { start: boundary(offset), end: boundary(offset + 1) };
 }
 
+// Annual billing periods span a year; the quota window for one is the
+// current UTC calendar month inside it, so the monthly allowance resets
+// on the 1st. Clipped to the billing period, so a first or last partial
+// month starts/ends at the billing boundary.
+const ANNUAL_PERIOD_MS = 300 * 86400000;
+function calendarMonthWindow(start, end, now) {
+  const current = new Date(now);
+  const monthStart = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1);
+  const monthEnd = Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1);
+  return { start: Math.max(start, monthStart), end: Math.min(end, monthEnd) };
+}
+
 function entitlement(company, now = Date.now()) {
   const fields = company.fields || {};
   const trial = fields.Status === 'Trialing' && !fields['Stripe Subscription ID'];
@@ -35,9 +47,19 @@ function entitlement(company, now = Date.now()) {
   if (now < start || now >= end) {
     throw new RequestError(403, 'Your allowance has expired or renewal payment is pending.');
   }
+  // Annual subscriptions reset their monthly allowance each calendar month
+  // (Dec 4, 2026): the Stripe billing period spans a year, so using it as
+  // the quota window would give an annual buyer one monthly allowance for
+  // the whole year. The window is the current UTC calendar month, clipped
+  // to the billing period, so the allowance resets on the 1st. Monthly,
+  // trial and complimentary subscriptions are untouched.
+  let window = { start, end };
+  if (!calendar && !trial && end - start >= ANNUAL_PERIOD_MS) {
+    window = calendarMonthWindow(start, end, now);
+  }
   const quota = trial ? 60 : QUOTAS[fields['Subscription Tier'] || (complimentary ? fields['Calculated Tier'] : '')];
   if (!quota) throw new RequestError(503, 'Your subscription plan needs review.');
-  return { start: new Date(start).toISOString(), end: new Date(end).toISOString(), quota };
+  return { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), quota };
 }
 
 async function rpc(config, name, body) {
@@ -293,11 +315,11 @@ const summaryCache = new Map();
 function clearUsageCache() { summaryCache.clear(); }
 async function summary(config,company,root,headers,now=Date.now()) {
   const fields=company.fields||{};
-  const cacheKey=[company.id,fields.Status,fields['Subscription Tier']||fields['Calculated Tier']||'',fields['Billing Period Start']||'',fields['Billing Period End']||'',company.createdTime||''].join('|');
+  const cacheKey=[company.id,fields.Status,fields['Subscription Tier']||fields['Calculated Tier']||'',fields['Billing Period Start']||'',fields['Billing Period End']||'',company.createdTime||'',new Date(now).getUTCFullYear()+'-'+new Date(now).getUTCMonth()].join('|');
   const cached=summaryCache.get(cacheKey);
   if (cached && now-cached.at<SUMMARY_CACHE_TTL_MS) return cached.value;
   const value=await computeSummary(config,company,root,headers,now);
   summaryCache.set(cacheKey,{at:now,value});
   return value;
 }
-module.exports = { entitlement, monthlyPeriod, reserve, finish, rpc, summary, reconcileUncertain, clearUsageCache, ledger, mergeLedgerEntries, LEDGER_PAGE_SIZE };
+module.exports = { entitlement, monthlyPeriod, calendarMonthWindow, reserve, finish, rpc, summary, reconcileUncertain, clearUsageCache, ledger, mergeLedgerEntries, LEDGER_PAGE_SIZE };
