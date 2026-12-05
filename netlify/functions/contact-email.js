@@ -59,7 +59,7 @@ async function verifyTurnstile(token,ip){
   const response=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",body,signal:AbortSignal.timeout(8000)});
   if(!response.ok)return false;
   const result=await response.json();
-  return result.success===true && (!result.hostname||["www.tendercrestai.com","tendercrestai.com","tendercrestai.netlify.app"].includes(result.hostname));
+  return result.success===true && (!result.hostname||["www.tendercrestai.com","tendercrestai.com"].includes(result.hostname));
  }catch(e){console.error("Turnstile verification unavailable");return false}
 }
 exports.handler=async(event)=>{
@@ -70,7 +70,7 @@ exports.handler=async(event)=>{
  // deploy-preview rule admits its origin; every other origin must match
  // the production allowlist exactly.
  let originHost="";try{if(origin)originHost=new URL(origin).hostname}catch{}
- if(origin && !["https://www.tendercrestai.com","https://tendercrestai.com","https://tendercrestai.netlify.app"].includes(origin) && !isDeployPreviewHost(originHost))return json(403,{error:"Invalid origin"});
+ if(origin && !["https://www.tendercrestai.com","https://tendercrestai.com"].includes(origin) && !isDeployPreviewHost(originHost))return json(403,{error:"Invalid origin"});
  let data;try{if((event.body||"").length>12000)return json(413,{error:"Message too large"});data=JSON.parse(event.body||"{}")}catch{return json(400,{error:"Invalid request"})}
  if(!data||typeof data!=="object"||Array.isArray(data)||event.isBase64Encoded)return json(400,{error:"Invalid request"});
  if(data.website||data["bot-field"])return json(200,{ok:true});

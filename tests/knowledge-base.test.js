@@ -20,6 +20,8 @@ beforeEach(()=>{env={...process.env};originalFetch=global.fetch;calls=[];setting
   if(settings.deniedApproval&&name==='kb_approve_answer')return json({code:'42501'},403);
   if(name==='kb_register')return json(document);if(name==='kb_enqueue')return json({job_id:JOB,done:false});if(name==='kb_claim_job')return json(settings.noClaim?null:document);if(name==='kb_finish_job'){if(settings.finishError)return json({code:'22023',message:'Invalid extraction'},400);return json(!settings.staleFinish);}if(name==='kb_fail_job')return json(true);if(name==='kb_search')return json({chunks:[],answers:[]});return json(null);
  }
+ if(u.pathname==='/rest/v1/kb_documents')return json([{id:DOC,file_name:'source.txt',storage_path:ORG+'/'+DOC+'/source.txt',warnings:[]}]);
+ if(u.pathname==='/rest/v1/kb_chunks'){const total=settings.totalChunks??3;if(u.searchParams.get('select')==='id')return json(Array.from({length:total},(_,i)=>({id:'chunk-'+i})));return json(Array.from({length:Math.min(total,80)},(_,i)=>({id:'chunk-'+i,content:'excerpt '+i,page:1,section:null,segment_id:null,start_offset:0})));}
  if(u.pathname.startsWith('/storage/'))return new Response(settings.tamper?Buffer.from('tampered'):bytes,{headers:{'Content-Type':'text/plain'}});
  if(u.hostname==='kb-demo.netlify.app'){if(settings.dispatchFailure)throw Error('simulated delivery loss');return json({},202);}
  throw Error('Unexpected test network request: '+u.hostname+u.pathname);
@@ -150,6 +152,20 @@ test('worker records a misconfigured embedding key as a failed job with its reas
  }finally{console.error=originalError;}
 });
 
+test('verify-source returns the total excerpt count when only the first 80 are shown',async()=>{
+ settings.totalChunks=120;
+ const r=await run({action:'source',orgId:ORG,documentId:DOC});
+ assert.equal(r.statusCode,200);
+ const body=JSON.parse(r.body);
+ assert.equal(body.chunks.length,80);
+ assert.equal(body.totalChunks,120);
+ settings.totalChunks=3;
+ const small=await run({action:'source',orgId:ORG,documentId:DOC});
+ assert.equal(small.statusCode,200);
+ const smallBody=JSON.parse(small.body);
+ assert.equal(smallBody.chunks.length,3);
+ assert.equal(smallBody.totalChunks,3);
+});
 test('bootstrap returns the existing organization instead of silently discarding the new name',async()=>{settings.existingOrg=true;const r=await run({action:'bootstrap',name:'Second Org'});assert.equal(r.statusCode,200);const body=JSON.parse(r.body);assert.equal(body.existing,true);assert.equal(body.id,ORG);assert.equal(body.name,'First Org');assert.equal(rpcCalls().filter(c=>c.url.endsWith('kb_bootstrap')).length,0);});
 test('bootstrap creates an organization when the account owns none',async()=>{settings.foreign=true;const r=await run({action:'bootstrap',name:'New Org'});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).existing,false);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_bootstrap')));});
 test('bootstrap creates an organization when the account is only a member of another organization',async()=>{settings.memberOrg=true;const r=await run({action:'bootstrap',name:'New Org'});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).existing,false);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_bootstrap')));});

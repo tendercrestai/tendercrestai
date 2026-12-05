@@ -31,7 +31,11 @@ function decorateHTML(html, page) {
     if (hasChrome) html = html.replace(/<\/head>/i, '<link rel="stylesheet" href="/assets/site-chrome.css"></head>');
     html = html.replace(/<\/head>/i, `<link rel="icon" href="/favicon.ico"><template id="rewardful-tracking"><script>(function(w,r){w._rwq=r;w[r]=w[r]||function(){(w[r].q=w[r].q||[]).push(arguments)}})(window,'rewardful');</script>
 <script async src="https://r.wdfl.co/rw.js" data-rewardful="bbbf92"></script></template><script type="module" src="/assets/rewardful.mjs"></script></head>`);
-    if (['index.html','demo.html'].includes(page)) html = html.replace(/<\/body>/i, '<script type="module" src="/assets/openai-pixel.mjs"></script><script type="module" src="/assets/google-ads.mjs"></script></body>');
+    // OpenAI advertising stays homepage/demo only; Google measurement is
+    // injected on every public landing page (see google-ads.mjs) but never
+    // on sign-in, account or document-workspace pages.
+    if (['index.html','demo.html'].includes(page)) html = html.replace(/<\/body>/i, '<script type="module" src="/assets/openai-pixel.mjs"></script></body>');
+    if (!['auth.html','workspace.html','knowledge.html','compliance.html','rfp-upload.html','googleb40d2fbef272897b.html'].includes(page)) html = html.replace(/<\/body>/i, '<script type="module" src="/assets/google-ads.mjs"></script></body>');
     if (process.env.ANALYTICS_ENABLED === 'true') html = html.replace(/<html\b/i, '<html data-usage-analytics="enabled"');
     html = html.replace(/<\/body>/i, '<script type="module" src="/assets/analytics.mjs"></script></body>');
   }

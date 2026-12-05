@@ -224,7 +224,7 @@ function download(blob,name) {
 $("csv").onclick=()=>{if(!state){message("Load or upload an analysis before exporting.",true);return;}if(!busy)download(new Blob([csv(state)],{type:"text/csv;charset=utf-8"}),"tendercrest-compliance.csv");};
 $("xlsx").onclick=()=>{if(!state){message("Load or upload an analysis before exporting.",true);return;}if(!busy)download(new Blob([xlsx(state)],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"tendercrest-compliance.xlsx");};
 try {
-  const response=await fetch("/.netlify/functions/compliance-config",{signal:AbortSignal.timeout(15000)}), config=await response.json();
+  const response=await fetch("/.netlify/functions/compliance-config",{signal:AbortSignal.timeout(15000)});let config;try{config=await response.json();}catch{throw Error("The service did not return usable data. Reload the page to retry.");}
   if(!response.ok || !config.enabled)throw Error("Compliance preview is not enabled for this deployment.");
   const {createClient}=await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.");
   supabase=createClient(config.url,config.key);

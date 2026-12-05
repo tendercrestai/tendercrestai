@@ -63,3 +63,62 @@ test("a missing segment, an empty quote and a requirement with no sources still 
     () => service.verifyAnalysis(analysis([req([])])),
     (e) => e.status === 409 && /has no source/.test(e.message));
 });
+
+// The workspace job list is what the client renders its Retry button from,
+// so each job must carry requested_by (the worker gates Retry on it).
+test("workspace job list selects requested_by for each job", async () => {
+  const kb = service.kb;
+  const originalDatabase = kb.database, originalRpc = kb.rpc;
+  let jobPath;
+  kb.database = async (config, path) => {
+    if (path.startsWith("pw_jobs")) { jobPath = path; return [{id: "job-1", kind: "draft", revision: 4, status: "Failed", attempts: 3, requested_by: "user-1", result: null, error_code: "x", created_at: "2026-12-05T00:00:00.000Z"}]; }
+    if (path.startsWith("pw_members")) return [{user_id: "user-1", role: "manager", email_opt_in: false}];
+    if (path.startsWith("kb_memberships")) return [{user_id: "user-1", role: "owner"}];
+    return [];
+  };
+  kb.rpc = async () => [];
+  try {
+    const p = {id: "11111111-1111-4111-8111-111111111111", org_id: "22222222-2222-4222-8222-222222222222", revision: 4, evidence_epoch: 0, state: service.core.initial("Fictional", "Fictional")};
+    const view = await service.workspace({}, {id: "user-1"}, p);
+    assert.ok(jobPath.includes("requested_by"), jobPath);
+    assert.equal(view.jobs[0].requested_by, "user-1");
+  } finally {
+    kb.database = originalDatabase; kb.rpc = originalRpc;
+  }
+});
+
+test("rendered export lookup sees a matching Completed export beyond the latest 30 jobs", async () => {
+  const kb = service.kb;
+  const originalDatabase = kb.database, originalRpc = kb.rpc;
+  const state = service.core.initial("Fictional", "Fictional");
+  const hash = service.core.contentHash(state);
+  const matching = {id: "job-match", kind: "export", revision: 1, status: "Completed", attempts: 1, requested_by: "user-1",
+    result: {contentHash: hash, evidenceEpoch: 0, pages: 7}, error_code: null, created_at: "2026-12-05T00:00:00.000Z"};
+  // 30 newer jobs that do not match the current state: drafts, failures,
+  // and exports rendered for other states. The old window-only lookup
+  // never saw past them, so readiness reported "Render the saved proposal"
+  // with a null page count even though a matching export existed.
+  const recent = Array.from({length: 30}, (_, i) => ({id: "job-" + i, kind: i % 2 ? "draft" : "export",
+    revision: 1, status: i % 3 === 0 ? "Failed" : "Completed", attempts: 1, requested_by: "user-1",
+    result: {contentHash: "other-" + i, evidenceEpoch: 0, pages: 1}, error_code: null, created_at: "2026-12-05T00:00:00.000Z"}));
+  let exportJobs = [matching];
+  kb.database = async (config, path) => {
+    if (path.startsWith("pw_jobs") && path.includes("kind=eq.export&status=eq.Completed")) return exportJobs;
+    if (path.startsWith("pw_jobs")) return recent;
+    if (path.startsWith("pw_members")) return [{user_id: "user-1", role: "manager", email_opt_in: false}];
+    if (path.startsWith("kb_memberships")) return [{user_id: "user-1", role: "owner"}];
+    return [];
+  };
+  kb.rpc = async () => [];
+  try {
+    const p = {id: "11111111-1111-4111-8111-111111111111", org_id: "22222222-2222-4222-8222-222222222222", revision: 1, evidence_epoch: 0, state};
+    const view = await service.workspace({}, {id: "user-1"}, p);
+    assert.equal(view.readiness.pageCount, 7);
+    // With no matching Completed export the page count stays unmeasured.
+    exportJobs = [];
+    const unrendered = await service.workspace({}, {id: "user-1"}, p);
+    assert.equal(unrendered.readiness.pageCount, null);
+  } finally {
+    kb.database = originalDatabase; kb.rpc = originalRpc;
+  }
+});

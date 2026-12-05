@@ -81,8 +81,8 @@ function effectiveValue(rules, selector, property, widthPx) {
   return value;
 }
 
-// --- D1: feature images must render at 16:10, not at their natural height ---
-test('D1: feature screenshots keep a 16:10 box at every width (height:auto beats the height attribute)', async () => {
+// --- D1: feature images must render at 682/412, not at their natural height ---
+test('D1: feature screenshots keep a 682/412 box at every width (height:auto beats the height attribute)', async () => {
   const html = await homepage();
   const rules = parseCssRules(styleBlock(html));
   // The <img> tags carry width="682" height="426" attributes. An img height
@@ -90,10 +90,14 @@ test('D1: feature screenshots keep a 16:10 box at every width (height:auto beats
   // with width:100% (definite) the aspect-ratio was ignored and the image
   // rendered 426px tall at every width, with object-fit:cover centre-cropping
   // the 682px-wide capture left and right. height:auto in CSS overrides the
-  // hint, so aspect-ratio:16/10 sizes the box instead.
+  // hint, so aspect-ratio sizes the box instead. The box is 682/412, not
+  // 16/10: the evidence capture has a line of text clipped mid-glyph at its
+  // own bottom edge, baked into the file, and the 412 box with
+  // object-position:top crops that bottom ~14px off instead of showing it.
   assert.equal(effectiveValue(rules, '.feature-shot img', 'height', 360), 'auto');
   assert.equal(effectiveValue(rules, '.feature-shot img', 'height', 1280), 'auto');
-  assert.equal(effectiveValue(rules, '.feature-shot img', 'aspect-ratio', 360), '16/10');
+  assert.equal(effectiveValue(rules, '.feature-shot img', 'aspect-ratio', 360), '682/412');
+  assert.equal(effectiveValue(rules, '.feature-shot img', 'object-position', 360), 'top');
   assert.equal(effectiveValue(rules, '.feature-shot img', 'width', 360), '100%');
   for (const src of ['feature-evidence.webp', 'feature-review.webp', 'feature-editor.webp', 'feature-export.webp']) {
     const img = html.match(new RegExp(`<img[^>]+src="/assets/product-film/${src}"[^>]*>`));

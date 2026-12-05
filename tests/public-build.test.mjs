@@ -217,7 +217,7 @@ test("grant mode: pricing grants section, homepage grant search, compare pages, 
   assert.match(pricing, /buy\.stripe\.com\/3cI28r3D0aJTfNCfCCdby04/);
   assert.match(pricing, /buy\.stripe\.com\/7sY28r5L8dW544U1LMdby05/);
   assert.match(pricing, /buy\.stripe\.com\/8x2fZh0qOf09fNCcqqdby03/);
-  assert.match(pricing, /Annual: save 17%/);
+  assert.match(pricing, /Annual: save up to 17%/);
   // Toggling monthly/annual must not bypass authenticated checkout: the toggle
   // re-applies the checkout-link rewrite after restoring the monthly hrefs.
   assert.match(pricing, /window\.__tcRewriteCheckoutLinks=\(\)=>\{if\(!window\.__tcAuthenticatedCheckout\)return;/);
@@ -273,4 +273,52 @@ test("grant mode: pricing grants section, homepage grant search, compare pages, 
 
   const about = await readFile(new URL("dist/about.html", root), "utf8");
   assert.match(about, /Grant Mode brings the same evidence-backed approach to NOFOs/);
+});
+
+test("google tag: injected on every public landing page, never on app pages", async () => {
+  await import("../scripts/build-site.mjs");
+  // Match the injected script tag exactly: auth.html legitimately contains
+  // a dynamic import('/assets/google-ads.mjs') for the purchase conversion,
+  // which is not an injection.
+  const tag = /<script type="module" src="\/assets\/google-ads\.mjs"><\/script>/;
+  const pixelTag = /<script type="module" src="\/assets\/openai-pixel\.mjs"><\/script>/;
+  // Tag must be injected on public landing pages (including clean-URL
+  // pages, which are built as their .html files, and generated teardowns).
+  for (const page of ["index.html", "demo.html", "pricing.html", "product.html", "opportunities.html", "nyc-opportunities.html", "shredder.html", "bid-check.html", "compare-loopio.html", "about.html", "security.html", "teardowns/index.html"]) {
+    const html = await readFile(new URL("dist/" + page, root), "utf8");
+    assert.match(html, tag, page + " must inject the Google tag");
+  }
+  // Tag must NOT be injected on sign-in, account or document-workspace pages.
+  for (const page of ["auth.html", "workspace.html", "knowledge.html", "compliance.html", "rfp-upload.html"]) {
+    const html = await readFile(new URL("dist/" + page, root), "utf8");
+    assert.ok(!tag.test(html), page + " must not inject the Google tag");
+  }
+  // OpenAI advertising stays homepage/demo only.
+  for (const page of ["pricing.html", "opportunities.html", "workspace.html"]) {
+    const html = await readFile(new URL("dist/" + page, root), "utf8");
+    assert.ok(!pixelTag.test(html), page + " must not inject the OpenAI pixel");
+  }
+  const homepage = await readFile(new URL("dist/index.html", root), "utf8");
+  assert.match(homepage, pixelTag);
+});
+
+test("homepage tab header and footer extras render; affiliates table scrolls in its wrapper", async () => {
+  await import("../scripts/build-site.mjs");
+  // Defect 1 (Dec 5 E2E): siteHeader/siteFooter tested page === 'index'
+  // but the build passes 'index.html', so the homepage never got its tab
+  // header (no tab buttons, pricing teaser + FAQ hidden) or footer extras
+  // (legal modal unreachable, no Manage/Cancel link).
+  const homepage = await readFile(new URL("dist/index.html", root), "utf8");
+  assert.match(homepage, /id="tab-btn-overview"/);
+  assert.match(homepage, /id="tab-btn-pricing"/);
+  assert.match(homepage, /id="tab-btn-portal"/);
+  assert.match(homepage, /site-footer-extra/);
+  assert.match(homepage, /Terms &amp; Disclaimers/);
+  const pricing = await readFile(new URL("dist/pricing.html", root), "utf8");
+  assert.ok(!pricing.includes('id="tab-btn-overview"'), "tab header is homepage-only");
+  // Defect 2 (Dec 5 E2E): affiliates.html had a bare commission table that
+  // overflowed the page at phone widths; it must scroll inside .table-wrap
+  // like every other table on the site.
+  const affiliates = await readFile(new URL("dist/affiliates.html", root), "utf8");
+  assert.match(affiliates, /<div class="table-wrap" role="region" tabindex="0" aria-label="Scrollable commission table">/);
 });

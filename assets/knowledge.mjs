@@ -29,7 +29,7 @@ async function session(){
  const verified=await withTimeout(supabase.auth.getUser(),15000,'Session verification timed out. Reload to retry.');if(verified.error||verified.data.user?.id!==user.id){signedOut();throw Error('Session verification failed. Sign in again.');}void identifyUsage(data.session.access_token);return data.session;
 }
 async function api(payload){
- const current=epoch,s=await session();const response=await customerFetch('/.netlify/functions/knowledge',{method:'POST',headers:{Authorization:'Bearer '+s.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await response.json();
+ const current=epoch,s=await session();const response=await customerFetch('/.netlify/functions/knowledge',{method:'POST',headers:{Authorization:'Bearer '+s.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)});let result;try{result=await response.json();}catch{throw Error('The service did not return usable data. Reload the page to retry.');}
  if(current!==epoch)throw Error('Account or organization changed.');if(response.status===401)signedOut();if(!response.ok)throw Error(result.error||'Knowledge request failed.');return result;
 }
 function button(text,fn,secondary=false){const b=node('button',text);b.type='button';if(secondary)b.className='secondary';b.onclick=()=>perform(fn);return b;}
@@ -64,7 +64,7 @@ async function organizations(selectedOrg){
 }
 async function choose(){const value=$('organizations').value,selectedRole=$('organizations').selectedOptions[0]?.dataset.role;clearOrg();if(!value)return;org=value;$('org-workspace').hidden=false;updateRole(selectedRole);await refresh();}
 function citationLabel(c){const line=sourceLineText(c);return (c.file_name||'Source')+(line?' · '+line:'');}
-async function viewSource(id){const data=await api({action:'source',orgId:requireOrg(),documentId:id});source=data.document;$('source-content').replaceChildren();for(const chunk of data.chunks)$('source-content').append(node('p',citationLabel({...chunk,file_name:source.file_name})),node('blockquote',chunk.content));for(const warning of source.warnings||[])$('source-content').append(node('p','Warning: '+warning));$('source-dialog').showModal();}
+async function viewSource(id){const data=await api({action:'source',orgId:requireOrg(),documentId:id});source=data.document;$('source-content').replaceChildren();if(Number.isInteger(data.totalChunks)&&data.chunks.length<data.totalChunks)$('source-content').append(node('p',`Showing ${data.chunks.length} of ${data.totalChunks} excerpts`));for(const chunk of data.chunks)$('source-content').append(node('p',citationLabel({...chunk,file_name:source.file_name})),node('blockquote',chunk.content));for(const warning of source.warnings||[])$('source-content').append(node('p','Warning: '+warning));$('source-dialog').showModal();}
 function paginate(id,data,load,label='results'){
  const container=$(id);container.replaceChildren();const previous=button('Previous',()=>load(data.page-1),true),next=button('Next',()=>load(data.page+1),true);previous.disabled=data.page===0;next.disabled=!data.hasMore;
  container.append(previous,node('span',`Page ${data.page+1}${Number.isInteger(data.total)?` · ${data.total} ${label}`:''}`),next);
@@ -147,16 +147,21 @@ async function loadTeam(page=pages.team){
  for(const i of result.invitations){const li=node('li',`${i.email} — ${i.role} — ${i.state} — expires ${new Date(i.expires_at).toLocaleString()}`);if(i.state==='Pending')li.append(button('Revoke invitation',async()=>{await api({action:'inviteRevoke',orgId:org,id:i.id});$('invite-link').value='';$('invite-result').hidden=true;await loadTeam();message('Invitation revoked. Its link can no longer be accepted.');},true));$('invitations').append(li);}
  paginate('team-pages',result,p=>loadTeam(p),'members');
 }
+function clearInviteFragment(){if(new URLSearchParams(location.hash.slice(1)).has('invite'))history.replaceState(null,'',location.pathname+location.search);}
 function rememberInvitation(){
  const fragment=new URLSearchParams(location.hash.slice(1)),token=fragment.get('invite');
- if(token){history.replaceState(null,'',location.pathname+location.search);if(!/^[a-f0-9]{64}$/.test(token)){message('Invalid invitation link.',true);return;}pendingInvite=token;try{sessionStorage.setItem(INVITE_KEY,JSON.stringify({token,time:Date.now()}));}catch{/* Reopen the link after signing in if browser storage is unavailable. */}}
+ // Validate before touching the address bar: an invalid link must stay
+ // visible so it can be re-checked or re-shared, and a failed preview must
+ // not strand the user without the link either. The fragment is cleared
+ // only after a successful preview or acceptance (see below).
+ if(token){if(!/^[a-f0-9]{64}$/.test(token)){message('Invalid invitation link.',true);return;}pendingInvite=token;try{sessionStorage.setItem(INVITE_KEY,JSON.stringify({token,time:Date.now()}));}catch{/* Reopen the link after signing in if browser storage is unavailable. */}}
  if(!pendingInvite)try{const stored=JSON.parse(sessionStorage.getItem(INVITE_KEY)||'null');if(stored&&/^[a-f0-9]{64}$/.test(stored.token)&&Date.now()-stored.time<7*86400000)pendingInvite=stored.token;else sessionStorage.removeItem(INVITE_KEY);}catch{/* No invitation stored. */}
 }
 function forgetInvitation(){pendingInvite=null;try{sessionStorage.removeItem(INVITE_KEY);}catch{/* Storage is optional. */}$('invitation-section').hidden=true;}
 async function previewInvitation(){
  if(!pendingInvite)return;
  $('invitation-section').hidden=false;$('accept-invitation').disabled=true;
- try{const invitation=await api({action:'invitePreview',token:pendingInvite});$('invitation-details').textContent=invitation.accepted?`You already belong to ${invitation.name}.`:`Join ${invitation.name} as ${invitation.role}. This invitation is bound to your verified email.`;$('accept-invitation').disabled=false;}
+ try{const invitation=await api({action:'invitePreview',token:pendingInvite});$('invitation-details').textContent=invitation.accepted?`You already belong to ${invitation.name}.`:`Join ${invitation.name} as ${invitation.role}. This invitation is bound to your verified email.`;$('accept-invitation').disabled=false;clearInviteFragment();}
  catch(e){$('invitation-details').textContent=e.message;message('Could not open invitation. You can sign out to switch email accounts, or ask the owner for a new link.',true);}
 }
 $('organizations').onchange=()=>perform(choose);
@@ -179,19 +184,19 @@ $('search-form').onsubmit=e=>{e.preventDefault();perform(async()=>{searchState=s
 $('clear-search').onclick=()=>{clearSearch();searched=false;guide();};
 $('clear-citations').onclick=()=>{citations.clear();selected();for(const input of $('hits').querySelectorAll('input'))input.checked=false;};
 $('new-answer').onclick=resetAnswer;
-$('answer-form').onsubmit=e=>{e.preventDefault();perform(async()=>{await api({action:'saveAnswer',orgId:requireOrg(),id:$('answer-id').value||null,revision:Number($('answer-revision').value),question:$('answer-question').value,answer:$('answer-text').value,chunkIds:[...citations]});resetAnswer();clearSearch();pages.answers=0;filters.answers={};$('answer-filter-form').reset();await refresh();message('Draft saved. Any previous approval was cleared.');});};
+$('answer-form').onsubmit=e=>{e.preventDefault();perform(async()=>{if(!citations.size)throw Error('Select at least one citation first.');await api({action:'saveAnswer',orgId:requireOrg(),id:$('answer-id').value||null,revision:Number($('answer-revision').value),question:$('answer-question').value,answer:$('answer-text').value,chunkIds:[...citations]});resetAnswer();clearSearch();pages.answers=0;filters.answers={};$('answer-filter-form').reset();await refresh();message('Draft saved. Any previous approval was cleared.');});};
 $('team-link').onclick=()=>perform(()=>loadTeam());
 $('team-filter-form').onsubmit=e=>{e.preventDefault();perform(async()=>{pages.team=0;filters.team={query:$('team-query').value};await loadTeam();});};
 $('invite-form').onsubmit=e=>{e.preventDefault();perform(async()=>{const result=await api({action:'inviteCreate',orgId:requireOrg(),email:$('invite-email').value,role:$('invite-role').value});$('invite-link').value=new URL('/knowledge.html#invite='+result.token,location.origin).href;$('invite-expiry').textContent='Expires '+new Date(result.expires_at).toLocaleString()+'. Share privately with the invited person.';$('invite-result').hidden=false;await loadTeam();message('Invitation link created. No email has been sent.');});};
 $('copy-invite').onclick=()=>perform(async()=>{if(!$('invite-link').value)return;try{await navigator.clipboard.writeText($('invite-link').value);message('Invitation link copied.');}catch{$('invite-link').focus();$('invite-link').select();message('Select and copy the invitation link from the field above.');}});
-$('accept-invitation').onclick=()=>perform(async()=>{if(!pendingInvite)return;const result=await api({action:'inviteAccept',token:pendingInvite});forgetInvitation();await organizations(result.org_id);message('Invitation accepted. Your organization access is ready.');});
+$('accept-invitation').onclick=()=>perform(async()=>{if(!pendingInvite)return;const result=await api({action:'inviteAccept',token:pendingInvite});forgetInvitation();clearInviteFragment();await organizations(result.org_id);message('Invitation accepted. Your organization access is ready.');});
 $('dismiss-invitation').onclick=forgetInvitation;
 $('close-source').onclick=()=>$('source-dialog').close();
-$('download').onclick=()=>perform(async()=>{if(!source)throw Error('Open a source first.');const current=epoch,doc=source;await session();const {data,error}=await supabase.storage.from('kb-documents').download(doc.storage_path);if(current!==epoch)throw Error('Organization changed.');if(error)throw Error('Private original is unavailable.');const url=URL.createObjectURL(data),a=node('a');a.href=url;a.download=doc.file_name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+$('download').onclick=()=>perform(async()=>{if(!source)throw Error('Open a source first.');const current=epoch,doc=source;await session();const {data,error}=await supabase.storage.from('kb-documents').download(doc.storage_path);if(current!==epoch)throw Error('Organization changed.');if(error)throw Error('Private original is unavailable.');const url=URL.createObjectURL(data),a=node('a');a.href=url;a.download=doc.file_name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 rememberInvitation();
 (async()=>{let slow;try{
- const response=await fetch('/.netlify/functions/knowledge-config',{signal:AbortSignal.timeout(15000)});const config=await response.json();if(!response.ok||!config.enabled)throw Error('Knowledge base is not enabled for this deployment.');
+ const response=await fetch('/.netlify/functions/knowledge-config',{signal:AbortSignal.timeout(15000)});let config;try{config=await response.json();}catch{throw Error('The service did not return usable data. Reload the page to retry.');}if(!response.ok||!config.enabled)throw Error('Knowledge base is not enabled for this deployment.');
  const {createClient}=await withTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm'),20000,'The sign-in service could not load. Check your connection and reload.');supabase=createClient(config.url,config.key);supabase.auth.onAuthStateChange((event,s)=>{if(event==='SIGNED_OUT'||(user&&s?.user.id!==user.id))signedOut();});
  const {data}=await withTimeout(supabase.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');if(!data.session){signedOut();return;}const verified=await withTimeout(supabase.auth.getUser(),15000,'Session verification timed out. Reload to retry.');if(verified.error)throw Error('Sign in again.');user=verified.data.user;$('workspace').hidden=false;$('login').hidden=true;
- slow=setTimeout(()=>message('Still loading your library. If this does not resolve, reload the page.'),15000);await organizations();await previewInvitation();clearTimeout(slow);if(!pendingInvite)message('Choose a section below or follow the getting-started checklist.');
+ slow=setTimeout(()=>message('Still loading your library. If this does not resolve, reload the page.'),15000);await organizations();await perform(previewInvitation);clearTimeout(slow);if(!pendingInvite)message('Choose a section below or follow the getting-started checklist.');
 }catch(e){clearTimeout(slow);message(e.message,true);}})();

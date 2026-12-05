@@ -2,6 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const {errorClass,run}=require('../netlify/functions/proposal-worker-background');
 const S=require('../netlify/functions/lib/proposal-service');
 const writing=require('../netlify/functions/lib/proposal-writing');
+const exporting=require('../netlify/functions/lib/proposal-export');
 
 // Nov 18, 2026: AI previews failed with a generic "Job Failed" and the stored
 // pw_jobs.error_code was always 'draft_failed', whether the provider timed
@@ -70,5 +71,52 @@ test('a draft preview admits once at enqueue: the worker never calls admit',asyn
   assert.deepEqual(calls,['claim','finish']);
  }finally{
   S.rpc=originals.rpc;S.project=originals.project;S.enabled=originals.enabled;S.core=originals.core;writing.write=originals.write;
+ }
+});
+
+// The export worker stores the ZIP (putFile) before pw_finish, and finish
+// cancels the job with revision_changed when the revision moved during
+// packaging. The file row used to survive: a saved record whose Download
+// always 409s, because signedFile only serves Completed jobs. The worker
+// now deletes the file this run wrote when finish reports the job
+// cancelled, and only then.
+test('a cancelled export job deletes the file this run stored; a completed or re-claimed job keeps it',async()=>{
+ const jobId='22222222-2222-4222-8222-222222222222';
+ const job={id:jobId,kind:'export',requested_by:'user-1',revision:1,evidence_epoch:0,input:{draft:false}};
+ const project={id:'proj-1',org_id:'org-1',revision:1,evidence_epoch:0,state:{attachments:[]}};
+ const file={id:jobId,name:'submission-r1.zip',path:'org-1/proj-1/'+jobId};
+ const originals={rpc:S.rpc,project:S.project,enabled:S.enabled,putFile:S.putFile,db:S.db,deleteFile:S.deleteFile,packageFiles:exporting.packageFiles};
+ let finishResult=true,jobStatus='Completed';const calls={finish:[],deleted:[],dbPaths:[]};
+ const runExport=async()=>{
+  S.rpc=async(config,name,args)=>{if(name==='claim')return{done:false,job,project};if(name==='finish'){calls.finish.push(args);return finishResult;}throw new Error('Unexpected RPC '+name);};
+  S.project=async()=>project;S.enabled=()=>{};
+  S.putFile=async()=>file;
+  S.db=async(config,path)=>{calls.dbPaths.push(path);return [{status:jobStatus}];};
+  S.deleteFile=async(config,p,f)=>{calls.deleted.push(f);};
+  exporting.packageFiles=async()=>({zip:Buffer.from('zip'),measured:{contentHash:'h',pages:2},manifest:{submissionReady:true,unresolvedItems:[],draft:false}});
+  return run({},jobId);
+ };
+ try{
+  // Cancelled (revision moved): the file this run stored is removed.
+  finishResult=false;jobStatus='Cancelled';
+  const cancelled=await runExport();
+  assert.equal(cancelled.saved,false);
+  assert.equal(calls.deleted.length,1);
+  assert.equal(calls.deleted[0].id,jobId);
+  assert.equal(calls.finish[0].p_result.fileId,jobId);
+  assert.ok(calls.dbPaths[0].includes('pw_jobs?id=eq.'+jobId));
+  // Completed: the file stays.
+  calls.deleted.length=0;calls.finish.length=0;finishResult=true;jobStatus='Completed';
+  const completed=await runExport();
+  assert.equal(completed.saved,true);
+  assert.equal(calls.deleted.length,0);
+  // Finish reported false on a lapsed lease and the job was re-claimed
+  // (still Processing): the in-flight file must not be removed.
+  calls.deleted.length=0;calls.finish.length=0;finishResult=false;jobStatus='Processing';
+  const reclaimed=await runExport();
+  assert.equal(reclaimed.saved,false);
+  assert.equal(calls.deleted.length,0);
+ }finally{
+  S.rpc=originals.rpc;S.project=originals.project;S.enabled=originals.enabled;S.putFile=originals.putFile;S.db=originals.db;S.deleteFile=originals.deleteFile;exporting.packageFiles=originals.packageFiles;
  }
 });
