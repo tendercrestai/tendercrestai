@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import {truncate, matchEvidenceOutcome, countText, searchListItems, paginateList, pageRangeText} from "../assets/ui-helpers.mjs";
+import {truncate, matchEvidenceOutcome, countText, searchListItems, paginateList, pageRangeText, evidenceSupportValue} from "../assets/ui-helpers.mjs";
 
 // Regression test for the Nov 18, 2026 Evidence-tab outage: the shipped
 // evidence() renderer in assets/workspace.mjs read `t.coverage` in the
@@ -32,12 +32,16 @@ async function loadEvidence() {
   const source = await readFile(new URL("assets/workspace.mjs", root), "utf8");
   const line = source.split("\n").find((l) => l.startsWith("function evidence(parent,s){"));
   assert.ok(line, "evidence() must exist in assets/workspace.mjs");
+  // Created selects are kept so tests can assert the values the forms
+  // start from (Dec 4 live check, minor (b): a rejected mapping's Support
+  // select must start from its own recorded support, not the aggregate).
+  const selects = [];
   const stubs = {
     node: (tag, text) => makeEl(tag, text),
     button: (t) => makeEl("button", t),
     card: (parent, title) => { const c = makeEl("article", title); parent.append(c); return c; },
     form: (parent, title) => { const f = makeEl("form"); if (title) f.append(makeEl("h3", title)); parent.append(f); return f; },
-    select: (parent, label, values, value) => { const i = makeEl("select"); i.value = value ?? ""; i.options = []; return i; },
+    select: (parent, label, values, value) => { const i = makeEl("select"); i.value = value ?? ""; i.options = []; i.label = label; selects.push(i); return i; },
     field: (parent, label, type, value) => { const i = makeEl(type === "textarea" ? "textarea" : "input"); i.value = value ?? ""; return i; },
     sources: () => {},
     canWrite: () => true,
@@ -51,16 +55,20 @@ async function loadEvidence() {
     // the test never clicks Previous/Next.
     appendPager: (container, page) => { container.append(makeEl("p", pageRangeText(page))); },
   };
-  return new Function("node", "button", "card", "form", "select", "field", "sources",
+  const evidenceFn = new Function("node", "button", "card", "form", "select", "field", "sources",
     "canWrite", "canReview", "mutate", "message", "render", "submit",
     "truncate", "matchEvidenceOutcome", "countText",
     "searchListItems", "paginateList", "appendPager",
     "evListQuery", "evListCoverage", "evListPage", "lastMatchOutcome",
+    "evidenceSupportValue",
     line + "; return evidence;")(
     stubs.node, stubs.button, stubs.card, stubs.form, stubs.select, stubs.field,
     stubs.sources, stubs.canWrite, stubs.canReview, stubs.mutate, stubs.message,
     stubs.render, stubs.submit, truncate, matchEvidenceOutcome, countText,
-    searchListItems, paginateList, stubs.appendPager, "", "", 0, null);
+    searchListItems, paginateList, stubs.appendPager, "", "", 0, null,
+    evidenceSupportValue);
+  evidenceFn.selects = selects;
+  return evidenceFn;
 }
 
 function collectText(el, out = []) {
@@ -120,4 +128,34 @@ test("evidence tab renders a suggested mapping and its review note", async () =>
     "suggested mapping must render");
   assert.ok(texts.some((t) => t.includes("Suggested evidence: accept or reject it")),
     "suggested mapping must carry the review note");
+});
+
+test("evidence review Support starts from each mapping's own support, not the requirement aggregate", async () => {
+  const evidence = await loadEvidence();
+  const parent = makeEl("div");
+  const state = {
+    requirements: [{
+      id: "r1", stableId: "REQ-1",
+      text: "The bidder must provide three references from similar work.",
+      trace: { coverage: "supported" },
+      // Aggregate is "supported" after another mapping was accepted.
+      support: "supported",
+    }],
+    evidence: [
+      {
+        id: "ev-rejected", requirementId: "r1", question: "Unapproved source passage: guide.pdf",
+        chunkId: "chunk1", kind: "source", text: "Guide passage.",
+        decision: "rejected", support: "missing evidence", citations: [],
+      },
+      {
+        id: "ev-accepted", requirementId: "r1", question: "Who are the key personnel?",
+        answerId: "ans1", revision: 0, text: "Maria Chen, President and CEO.",
+        decision: "accepted", support: "supported", citations: [],
+      },
+    ],
+  };
+  assert.doesNotThrow(() => evidence(parent, state));
+  const supports = evidence.selects.filter((s) => s.label === "Support").map((s) => s.value);
+  assert.deepEqual(supports, ["missing evidence", "supported"],
+    "the rejected mapping must keep its own recorded support instead of borrowing the aggregate");
 });
