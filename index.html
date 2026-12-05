@@ -577,10 +577,6 @@
       .portal-top-bar { flex-direction: column; }
       .input-field { font-size: 1rem; }
       .counter-bar { flex-direction: column; }
-      .stats-strip { grid-template-columns: 1fr; }
-      .mobile-sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); }
-      .mobile-sticky-cta .btn { width: 100%; min-height: 44px; }
-      body { padding-bottom: 4.5rem; }
     }
 
     .ph-badge { display: inline-block; margin-top: 1.25rem; max-width: 100%; }
@@ -598,7 +594,7 @@
 
     /* Homepage design (Dec 4, 2026): screenshots, stats, sources, FAQ, resources. */
     .feature-shot { margin: 0 0 1rem; }
-    .feature-shot img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; border: 1px solid var(--slate-200); border-radius: 8px; background: var(--slate-100); }
+    .feature-shot img { display: block; width: 100%; height: auto; aspect-ratio: 16/10; object-fit: cover; border: 1px solid var(--slate-200); border-radius: 8px; background: var(--slate-100); }
     .feature-shot figcaption { margin-top: .5rem; font-size: .8rem; color: var(--slate-500); }
 
     .stats-strip { display: grid; grid-template-columns: repeat(3,1fr); gap: 1rem; max-width: 960px; margin: 0 auto 2rem; }
@@ -630,6 +626,19 @@
     .resources-strip nav { display: flex; gap: .75rem; flex-wrap: wrap; justify-content: center; }
 
     .mobile-sticky-cta { display: none; }
+
+    /* Mobile overrides for the homepage-design rules above. This block MUST
+       stay after the .stats-strip and .mobile-sticky-cta base rules: at equal
+       specificity the later rule wins, so the same rules in the earlier
+       @media(max-width:720px) block lost to those base rules and the stats
+       strip stayed 3 columns (overflowing narrow phones) while the sticky
+       demo bar never appeared at all (Dec 4, 2026). */
+    @media(max-width:720px) {
+      .stats-strip { grid-template-columns: 1fr; }
+      .mobile-sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); }
+      .mobile-sticky-cta .btn { width: 100%; min-height: 44px; }
+      body { padding-bottom: 4.5rem; }
+    }
   </style>
 </head>
 
