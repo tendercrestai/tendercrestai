@@ -560,7 +560,9 @@
       .nav-container { padding: 1rem; }
       .nav-right { width: 100%; }
       .nav-tabs { width: 100%; }
-      .nav-tab-btn { flex: 1; padding: .65rem .3rem; font-size: .75rem; }
+      .nav-tab-btn { flex: 1; padding: .65rem .3rem; font-size: .75rem; min-height: 44px; }
+      .nav-portal-link { min-height: 44px; align-items: center; }
+      .modal-close-btn { width: 44px; height: 44px; }
       main { padding: 1.5rem 1rem; }
       h1,.page-title { font-size: 1.8rem; }
       .hero-actions { display: grid; grid-template-columns: 1fr 1fr; }
@@ -575,6 +577,10 @@
       .portal-top-bar { flex-direction: column; }
       .input-field { font-size: 1rem; }
       .counter-bar { flex-direction: column; }
+      .stats-strip { grid-template-columns: 1fr; }
+      .mobile-sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); }
+      .mobile-sticky-cta .btn { width: 100%; min-height: 44px; }
+      body { padding-bottom: 4.5rem; }
     }
 
     .ph-badge { display: inline-block; margin-top: 1.25rem; max-width: 100%; }
@@ -589,6 +595,41 @@
     .ph-card p { margin: 4px 0 0; font-size: 14px; color: #666; line-height: 1.4; overflow-wrap: anywhere; }
     .ph-card a { display: inline-flex; max-width: 100%; overflow-wrap: anywhere; margin-top: 12px; padding: 8px 16px; background: #a72e23; color: #fff; text-decoration: none; border-radius: 9999px; font-size: 16px; font-weight: 600; line-height: 1.5; }
     .ph-card a:hover { background: #85251c; }
+
+    /* Homepage design (Dec 4, 2026): screenshots, stats, sources, FAQ, resources. */
+    .feature-shot { margin: 0 0 1rem; }
+    .feature-shot img { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; border: 1px solid var(--slate-200); border-radius: 8px; background: var(--slate-100); }
+    .feature-shot figcaption { margin-top: .5rem; font-size: .8rem; color: var(--slate-500); }
+
+    .stats-strip { display: grid; grid-template-columns: repeat(3,1fr); gap: 1rem; max-width: 960px; margin: 0 auto 2rem; }
+    .stats-strip .stat { background: white; border: 1px solid var(--slate-200); border-radius: var(--radius); padding: 1.25rem 1rem; text-align: center; }
+    .stats-strip .stat strong { display: block; font-size: 1.5rem; font-weight: 800; color: var(--slate-900); }
+    .stats-strip .stat span { display: block; font-size: .9rem; color: var(--slate-600); margin-top: .25rem; }
+    .stats-strip .stat small { display: block; font-size: .8rem; color: var(--slate-500); margin-top: .25rem; }
+
+    .sources-strip { max-width: 960px; margin: 0 auto 2rem; text-align: center; }
+    .sources-strip p { color: var(--slate-600); font-size: .9rem; }
+    .sources-strip .badge-pill { margin: .15rem .2rem; }
+    .sources-strip .sources-note { font-size: .8rem; color: var(--slate-500); margin-top: .5rem; }
+
+    .demo-cta-row { text-align: center; margin: 2.5rem auto; }
+    .demo-cta-row .btn { width: auto; }
+    .film-copy .btn { width: auto; margin-top: .5rem; }
+
+    .faq { background: white; border: 1px solid var(--slate-200); border-radius: var(--radius); padding: 2rem; margin-top: 2rem; }
+    .faq h2 { margin-bottom: 1rem; }
+    .faq-item { border-top: 1px solid var(--slate-200); padding: 0; }
+    .faq-item summary { min-height: 44px; padding: .75rem 0; }
+    .faq-item p { margin: .25rem 0 .75rem; }
+
+    .pricing-card.popular { border: 2px solid var(--primary); box-shadow: var(--shadow); }
+    .pricing-note { text-align: center; color: var(--slate-600); font-size: .9rem; margin: 1.5rem auto 0; max-width: 720px; }
+
+    .resources-strip { margin: 3rem auto 0; text-align: center; }
+    .resources-strip h2 { font-size: 1.25rem; margin-bottom: 1rem; }
+    .resources-strip nav { display: flex; gap: .75rem; flex-wrap: wrap; justify-content: center; }
+
+    .mobile-sticky-cta { display: none; }
   </style>
 </head>
 
@@ -615,9 +656,9 @@
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="/workspace.html">Open your proposal workspace</a>
-          <a class="btn btn-outline" href="#product-film" data-film-trigger>Watch the 30-second overview</a>
           <a class="btn btn-primary" href="/demo.html#interactive-demo">Try Interactive Demo — No Credit Card Required</a>
+          <a class="btn btn-outline" href="/workspace.html">Open your proposal workspace</a>
+          <a class="btn btn-outline" href="#product-film" data-film-trigger>Watch the 30-second overview</a>
           <a class="btn btn-outline" href="#pricing"
              onclick="switchTab('pricing'); return false;">See pricing &amp; allowances</a>
           <a class="btn btn-outline" href="/tools/shredder">Shred an RFP free — no signup</a>
@@ -641,6 +682,26 @@
         </p>
       </div>
 
+      <section class="stats-strip" aria-label="TenderCrest AI at a glance">
+        <div class="stat"><strong>8 live feeds</strong><span>Opportunity sources</span><small>SAM.gov, Grants.gov and 6 more</small></div>
+        <div class="stat"><strong>Free shredder</strong><span>Requirements + compliance matrix</span><small>No signup, no card</small></div>
+        <div class="stat"><strong>14-day trial</strong><span>On every plan</span><small>Card required at checkout</small></div>
+      </section>
+
+      <section class="sources-strip" aria-label="Opportunity sources">
+        <p><strong>Opportunity sources:</strong>
+          <span class="badge-pill">SAM.gov</span>
+          <span class="badge-pill">Grants.gov</span>
+          <span class="badge-pill">New York City</span>
+          <span class="badge-pill">Washington WEBS</span>
+          <span class="badge-pill">Los Angeles</span>
+          <span class="badge-pill">Delaware</span>
+          <span class="badge-pill">Montgomery County MD</span>
+          <span class="badge-pill">DC</span>
+        </p>
+        <p class="sources-note">These are public feeds. TenderCrest AI is not endorsed by any of them.</p>
+      </section>
+
       <nav class="quick-links" aria-label="Tools and comparisons">
         <a href="/tools/shredder" class="nav-portal-link">Free Shredder</a>
         <a href="/tools/bid-check" class="nav-portal-link">Bid Checker</a>
@@ -657,7 +718,7 @@
           <h2 id="film-title">See the response<br>take shape.</h2>
           <p>A 30-second look at how requirements, company evidence and team review come together in TenderCrest AI.</p>
           <ol class="film-route" aria-label="Proposal workflow"><li>Evidence</li><li>Draft</li><li>Review</li><li>Export</li></ol>
-          <a class="film-cta" href="/demo.html#interactive-demo">Then try the interactive demo &rarr;</a>
+          <a class="btn btn-primary" href="/demo.html#interactive-demo">Then try the interactive demo &rarr;</a>
         </div>
         <figure class="film-figure">
           <div class="film-player">
@@ -668,6 +729,7 @@
             </video>
             <button type="button" class="film-play" data-film-play aria-label="Play 30-second product overview" hidden><span aria-hidden="true">&#9654;</span></button>
           </div>
+          <img class="film-fallback" src="/assets/product-film/poster.webp" alt="Fictional workspace overview: a sample requirement with evidence, draft, review and export steps" width="1280" height="720" loading="lazy" hidden>
           <figcaption id="film-caption"><strong>30 seconds · silent, captioned overview.</strong> Fictional scenario with actual workspace captures.</figcaption>
           <p class="film-error" data-film-status role="status"></p>
           <details class="film-transcript"><summary>Read the walkthrough transcript</summary>
@@ -693,23 +755,27 @@
 
       <div class="feature-grid">
         <div class="feature-card">
+          <figure class="feature-shot"><img src="/assets/product-film/feature-evidence.webp" alt="Fictional workspace capture: an approved answer matched to a requirement, with its source quotation" width="682" height="426" loading="lazy"><figcaption>Fictional workspace capture: evidence matched to a requirement.</figcaption></figure>
           <div class="feature-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg></div>
           <h3>Requirements, evidence and gaps</h3>
           <p>Review RFP quotations, match current approved company answers, and record a separate human compliance decision. Missing evidence stays visible.</p>
         </div>
 
         <div class="feature-card">
+          <figure class="feature-shot"><img src="/assets/product-film/feature-review.webp" alt="Fictional workspace capture: the submission checklist before final sign-off" width="682" height="426" loading="lazy"><figcaption>Fictional workspace capture: the review checklist before sign-off.</figcaption></figure>
           <div class="feature-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
           <h3>A bid decision you can explain</h3>
           <p>Review cited fit factors, unknowns and mandatory disqualifiers. Record your decision and rationale; a fit score is not a win probability.</p>
         </div>
 
         <div class="feature-card">
+          <figure class="feature-shot"><img src="/assets/product-film/feature-editor.webp" alt="Fictional workspace capture: the section editor with requirement links and the saved revision" width="682" height="426" loading="lazy"><figcaption>Fictional workspace capture: the section editor with requirement links.</figcaption></figure>
           <div class="feature-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
           <h3>Write and review together</h3>
           <p>Assemble sections from accepted approved answers, edit with autosave, assign authors and reviewers, and approve the saved revision. Relevant changes require renewed review. Consult optional cited reference guidance for response structure.</p>
         </div>
         <div class="feature-card">
+          <figure class="feature-shot"><img src="/assets/product-film/feature-export.webp" alt="Fictional workspace capture: the exported package with DOCX, PDF and compliance matrix files" width="682" height="426" loading="lazy"><figcaption>Fictional workspace capture: the exported DOCX, PDF and matrix package.</figcaption></figure>
           <div class="feature-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>
           <h3>Export a reviewed package</h3>
           <p>Download DOCX, PDF, compliance XLSX/CSV, supporting attachments and a file manifest. A final package requires a resolved checklist and authorized sign-off.</p>
@@ -742,6 +808,8 @@
         <p>The existing emailed AI-draft service is also available separately. Its proposal allowances and the team workspace are explained below.</p>
       </div>
 
+      <p class="demo-cta-row"><a class="btn btn-primary" href="/demo.html#interactive-demo">Try the interactive demo — no signup, no card</a></p>
+
       <div class="workflow" aria-labelledby="chatbot-grant-title">
         <h2 id="chatbot-grant-title">A generic chatbot vs Grant Mode</h2>
         <p>A chatbot can rewrite text. Grant Mode is built for a funding opportunity: it shreds the NOFO, checks every claim against your evidence, and exports a package you can submit.</p>
@@ -760,6 +828,17 @@
         </div>
         <p><a href="/pricing#grants">See Grant Mode from $19 a month</a> · <a href="/opportunities/grants">Browse the Grants.gov feed free</a></p>
       </div>
+
+      <section class="resources-strip" aria-label="More from TenderCrest AI">
+        <h2>Keep exploring</h2>
+        <nav>
+          <a href="/opportunities" class="nav-portal-link">Opportunities feed</a>
+          <a href="/tools/shredder" class="nav-portal-link">Free shredder</a>
+          <a href="/knowledge.html" class="nav-portal-link">Knowledge base</a>
+          <a href="/compliance.html" class="nav-portal-link">Compliance</a>
+          <a href="/security.html" class="nav-portal-link">Security</a>
+        </nav>
+      </section>
     </section>
 
     <!-- PRICING -->
@@ -798,8 +877,9 @@
         </div>
 
         <!-- GROWTH -->
-        <div class="pricing-card">
+        <div class="pricing-card popular">
           <div class="card-title">Growth Plan</div>
+          <p><span class="badge-pill">Most popular</span></p>
           <div class="card-desc">
             For scaling B2B vendors and government primes submitting multiple
             competitive monthly proposals.
@@ -840,20 +920,32 @@
             <span class="price-period">USD / month</span>
           </div>
           <p><strong>1, 5 or 15 grants</strong> per month, from $19, $49 or $99 a month.</p>
+          <p>Grant Plus is the most popular grant plan.</p>
           <p><a href="/pricing#grants">See grant plan details &rarr;</a></p>
         </div>
       </div>
 
-      <div class="workflow" id="workspace-access">
-        <h3>What uses a proposal credit?</h3>
-        <p>A submission to the existing emailed AI-draft service uses its plan or trial allowance. The paid plans retain their 5, 20 and 60 monthly proposal allowances. Editing a workspace section or exporting a saved workspace package does not deduct those credits.</p>
-        <h3>How do I access the team workspace?</h3>
-        <p>Sign in, create or join an organization in Knowledge Base, and create a private project or receive explicit project access. Organization membership alone does not share a project. Managers, authors, reviewers and viewers have different permissions.</p>
-        <h3>Which limits should I plan for?</h3>
-        <p>A project supports up to 1,000 requirements and sections. An RFP analysis accepts up to six files of 10 MiB each, subject to extracted-text limits. A package can include ten supporting attachments totaling 20 MiB. Usage and retry limits apply; access is not a promise of unlimited processing or storage.</p>
-        <h3>What about seats, emails and retention?</h3>
-        <p>No per-seat price or additional workspace allowance is specified by these proposal-credit plans. <a href="/contact.html">Confirm team capacity, support and contractual requirements before purchase.</a> Project notifications are currently in-app; workspace email reminders are not enabled. The existing emailed proposal-draft service is separate and remains available.</p>
-        <p>Generated packages expire after seven days. Original sources and project records have separate retention and deletion processes. DOCX pagination is not measured; PDF pages are measured from the rendered output. <a href="/security.html#project-data">Read the data-handling details.</a></p>
+      <p class="pricing-note">RFP plans are billed monthly only. Annual billing, saving 17%, applies to grant plans — <a href="/pricing#grants">see grant plans</a>.</p>
+
+      <div class="faq" id="workspace-access">
+        <h2>Questions about plans and access</h2>
+        <details class="faq-item">
+          <summary>What uses a proposal credit?</summary>
+          <p>A submission to the existing emailed AI-draft service uses its plan or trial allowance. The paid plans retain their 5, 20 and 60 monthly proposal allowances. Editing a workspace section or exporting a saved workspace package does not deduct those credits.</p>
+        </details>
+        <details class="faq-item">
+          <summary>How do I access the team workspace?</summary>
+          <p>Sign in, create or join an organization in Knowledge Base, and create a private project or receive explicit project access. Organization membership alone does not share a project. Managers, authors, reviewers and viewers have different permissions.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Which limits should I plan for?</summary>
+          <p>A project supports up to 1,000 requirements and sections. An RFP analysis accepts up to six files of 10 MiB each, subject to extracted-text limits. A package can include ten supporting attachments totaling 20 MiB. Usage and retry limits apply; access is not a promise of unlimited processing or storage.</p>
+        </details>
+        <details class="faq-item">
+          <summary>What about seats, emails and retention?</summary>
+          <p>No per-seat price or additional workspace allowance is specified by these proposal-credit plans. <a href="/contact.html">Confirm team capacity, support and contractual requirements before purchase.</a> Project notifications are currently in-app; workspace email reminders are not enabled. The existing emailed proposal-draft service is separate and remains available.</p>
+          <p>Generated packages expire after seven days. Original sources and project records have separate retention and deletion processes. DOCX pagination is not measured; PDF pages are measured from the rendered output. <a href="/security.html#project-data">Read the data-handling details.</a></p>
+        </details>
         <p><a class="btn btn-outline" href="/workspace.html">Open your workspace</a> <a href="/product.html">See the workflow</a></p>
       </div>
 
@@ -864,6 +956,8 @@
           Open Stripe Customer Billing Portal &rarr;
         </a>
       </div>
+
+      <p class="demo-cta-row"><a class="btn btn-primary" href="/demo.html#interactive-demo">Try the interactive demo — no signup, no card</a></p>
     </section>
 
     <!-- PROPOSAL WORKSPACE -->
@@ -1018,6 +1112,10 @@
         </form>
       </div>
     </section>
+
+    <div class="mobile-sticky-cta" aria-label="Try the demo">
+      <a class="btn btn-primary" href="/demo.html#interactive-demo">Try the interactive demo — no signup</a>
+    </div>
   </main>
 
   <!-- LEGAL MODAL -->
@@ -1145,6 +1243,16 @@ let submissionId = crypto.randomUUID();
       }
       displayTab(tabId,updateHash);
     }
+
+    // FAQ accordion (Dec 4, 2026): one item open at a time.
+    document.querySelectorAll('#workspace-access details.faq-item').forEach((item) => {
+      item.addEventListener('toggle', () => {
+        if (!item.open) return;
+        document.querySelectorAll('#workspace-access details.faq-item').forEach((other) => {
+          if (other !== item) other.open = false;
+        });
+      });
+    });
 
     function exploreSample() {
       loadSampleData('gov');

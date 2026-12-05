@@ -75,7 +75,7 @@ await cp(resolve(root, "assets/vendor/pdfjs/pdf.worker.min.mjs"), resolve(destin
 
 // Only reviewed, fictional public media; renderer sources and private recordings stay excluded.
 await mkdir(resolve(destination,"assets/product-film"),{recursive:true});
-for(const media of ["overview.mp4","poster.webp","overview.vtt"])
+for(const media of ["overview.mp4","poster.webp","overview.vtt","feature-evidence.webp","feature-review.webp","feature-editor.webp","feature-export.webp"])
   await cp(resolve(root,"assets/product-film",media),resolve(destination,"assets/product-film",media));
 
 // Explicit fictional examples only; never recursively copy arbitrary documents.
