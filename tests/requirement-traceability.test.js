@@ -75,6 +75,46 @@ test('coverage assessment is reviewer-only, human-confirmed, and records reviewe
   assert.equal(t.reviewedRequirementRevision,0);assert.equal(t.history.at(-1).action,'coverage-assessed');
 });
 
+test('assessCoverage recomputes evidence support from accepted mappings and never manufactures it',()=>{
+  // Human 'supported' coverage with no accepted mapping: the judgement is
+  // recorded on the trace, but r.support stays the aggregate over accepted
+  // mappings ('missing evidence'), never 'supported'. Coverage and support
+  // are separate fields, and every gate reads r.support.
+  let s=importedState();const r=s.requirements[0];
+  s=core.apply(s,'assessCoverage',{requirementId:r.id,coverage:'supported',explanation:'Certificate verified against the source.'},'reviewer-1',reviewerOpts);
+  assert.equal(s.requirements[0].trace.coverage,'supported');
+  assert.equal(s.requirements[0].trace.coverageSource,'human-confirmed');
+  assert.equal(s.requirements[0].support,'missing evidence');
+  // A requirement whose support was already synced to the aggregate by a
+  // rejected review is left unchanged by the same assessment.
+  let rejected=importedState();const rr=rejected.requirements[0];
+  rejected=core.apply(rejected,'linkEvidence',{requirementId:rr.id,evidence:evidenceObject()},'author-1',{});
+  rejected=core.apply(rejected,'reviewEvidence',{evidenceId:rejected.evidence[0].id,decision:'rejected',support:'missing evidence',reason:'Wrong certificate.'},'reviewer-1',reviewerOpts);
+  assert.equal(rejected.requirements[0].support,'missing evidence');
+  rejected=core.apply(rejected,'assessCoverage',{requirementId:rr.id,coverage:'supported',explanation:'Certificate verified against the source.'},'reviewer-1',reviewerOpts);
+  assert.equal(rejected.requirements[0].support,'missing evidence');
+  assert.equal(rejected.requirements[0].trace.coverage,'supported');
+  // With an accepted supported mapping, r.support reflects the aggregate.
+  // The mapping is accepted directly in state to simulate the pre-fix
+  // unsynced state: assessCoverage was the only coverage writer that did
+  // not recompute r.support, so support stayed 'needs review' while the
+  // aggregate was already 'supported'.
+  let accepted=importedState();const ra=accepted.requirements[0];
+  accepted=core.apply(accepted,'linkEvidence',{requirementId:ra.id,evidence:evidenceObject()},'author-1',{});
+  accepted.evidence[0].decision='accepted';accepted.evidence[0].support='supported';
+  assert.equal(accepted.requirements[0].support,'needs review');
+  accepted=core.apply(accepted,'assessCoverage',{requirementId:ra.id,coverage:'supported',explanation:'Certificate verified against the source.'},'reviewer-1',reviewerOpts);
+  assert.equal(accepted.requirements[0].support,'supported');
+  // A legacy acceptance carries no per-mapping support and counts as
+  // partial only: human 'supported' coverage does not upgrade it.
+  let legacy=importedState();const rl=legacy.requirements[0];
+  legacy=core.apply(legacy,'linkEvidence',{requirementId:rl.id,evidence:evidenceObject()},'author-1',{});
+  legacy.evidence[0].decision='accepted';delete legacy.evidence[0].support;
+  legacy=core.apply(legacy,'assessCoverage',{requirementId:rl.id,coverage:'supported',explanation:'Certificate verified against the source.'},'reviewer-1',reviewerOpts);
+  assert.equal(legacy.requirements[0].support,'partially supported');
+  assert.equal(legacy.requirements[0].trace.coverage,'supported');
+});
+
 test('response approval is separate from coverage; changing the response invalidates it without deleting history',()=>{
   const s=approveSetup();const r=s.requirements[0],section=s.sections[0];
   // Partial coverage did not block response approval: the two fields are separate.

@@ -2,9 +2,9 @@
    Kept separate from public-pages.css so the homepage (which must not
    load public-pages.css) gets the same chrome. */
 .site-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1rem 1.5rem;background:#fff;border-bottom:1px solid #e2e8f0}
-.site-header .brand{font-weight:800;font-size:1.25rem;color:#0f172a;text-decoration:none}
+.site-header .brand{font-weight:800;font-size:1.25rem;color:#0f172a;text-decoration:none;padding:.5rem .25rem}
 .site-nav{display:flex;align-items:center;gap:.25rem;flex-wrap:wrap}
-.site-nav a{padding:.5rem .65rem;font-size:.875rem;font-weight:600;color:#334155;text-decoration:none;border-radius:8px;white-space:nowrap}
+.site-nav a{padding:.75rem .65rem;font-size:.875rem;font-weight:600;color:#334155;text-decoration:none;border-radius:8px;white-space:nowrap}
 .site-nav a:hover{background:#f1f5f9;color:#0f172a}
 .site-nav .site-login-link{border:1px solid #cbd5e1}
 .site-nav .site-trial-link{background:#2563eb;color:#fff}

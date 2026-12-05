@@ -8,11 +8,23 @@ const privacy=()=>navigator.globalPrivacyControl===true||navigator.doNotTrack===
 function read(k){try{return JSON.parse(localStorage.getItem(k));}catch{return null;}}
 function write(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch{}}
 const choice=()=>{const c=read(KEY);return c?.allowed===true&&Number.isSafeInteger(c.since)&&c.since<=Date.now()&&c.expires>Date.now()?c:null;};
-function publicPage(){return ['/','/index.html','/demo.html'].includes(location.pathname)&&['','#overview','#home','#features','#pricing','#product-film','#interactive-demo'].includes(location.hash);}
+// Public landing pages where the tag may load once consent is granted.
+// Listed by both their .html path and their clean redirect URL (the
+// netlify.toml rewrites are status 200, so the clean URL is what the
+// browser sees). Teardowns match by prefix so future slugs are covered.
+// Sign-in, account and document-workspace pages are never public pages:
+// auth.html (except the checkout-complete conversion page, handled
+// separately), workspace.html, knowledge.html, compliance.html and
+// rfp-upload.html are excluded, so the tag never loads there.
+const PUBLIC_PAGES=['/','/index.html','/demo.html','/pricing.html','/product.html','/samples.html','/opportunities.html','/opportunities','/nyc-opportunities.html','/opportunities/nyc','/grants-opportunities.html','/opportunities/grants','/la-opportunities.html','/opportunities/los-angeles','/delaware-opportunities.html','/opportunities/delaware','/montgomery-opportunities.html','/opportunities/montgomery-county','/dc-opportunities.html','/opportunities/dc','/webs-opportunities.html','/opportunities/washington','/bid-check.html','/tools/bid-check','/shredder.html','/tools/shredder','/ocr.html','/compare.html','/compare','/compare-responsive.html','/compare/responsive','/compare-loopio.html','/compare/loopio','/compare-qvidian.html','/compare/qvidian','/compare-xait.html','/compare/xait','/compare-chatgpt.html','/compare/chatgpt','/compare-grantable.html','/compare/grantable','/compare-granted-ai.html','/compare/granted-ai','/compare-grantparty.html','/compare/grantparty','/partners.html','/partners','/affiliates.html','/affiliates','/about.html','/about','/contact.html','/security.html','/privacy.html','/terms.html','/terms'];
+function publicPage(){const p=location.pathname.length>1?location.pathname.replace(/\/$/,''):location.pathname;
+ if(p==='/'||p==='/index.html'||p==='/demo.html') return ['','#overview','#home','#features','#pricing','#product-film','#interactive-demo'].includes(location.hash);
+ if(p==='/teardowns'||p.startsWith('/teardowns/')) return true;
+ return PUBLIC_PAGES.includes(p);}
 // Stripe checkout returns here after payment: the only auth page where
 // measurement may load, and only with exactly this query string.
 function conversionPage(){return location.pathname==='/auth.html'&&location.hash===''&&location.search==='?checkout=complete';}
-function safe(){const conversion=conversionPage();return (publicPage()||conversion)&&[...new URLSearchParams(location.search)].every(([k,v])=>conversion&&k==='checkout'?v==='complete':k==='gtm_debug'?/^[A-Za-z0-9_-]{1,32}$/.test(v):(/^utm_(source|medium|campaign|content|term)$/.test(k)||['gclid','gbraid','wbraid'].includes(k))&&/^[A-Za-z0-9_.~-]{1,250}$/.test(v));}
+function safe(){const conversion=conversionPage();return (publicPage()||conversion)&&[...new URLSearchParams(location.search)].every(([k,v])=>conversion&&k==='checkout'?v==='complete':k==='gtm_debug'?/^[A-Za-z0-9_-]{1,32}$/.test(v):(/^utm_(source|medium|campaign|content|term)$/.test(k)||['gclid','gbraid','wbraid','fbclid','msclkid','ttclid','li_fat_id'].includes(k))&&/^[A-Za-z0-9_.~-]{1,250}$/.test(v));}
 function measurementLocation(){const u=new URL(location.href);u.searchParams.delete('gtm_debug');u.hash='';return u.href;}
 
 const allowed=()=>safe()&&!privacy()&&!!choice();

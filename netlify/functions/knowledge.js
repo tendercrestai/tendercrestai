@@ -24,7 +24,7 @@ function createHandler(adapters={}) {
     return kb.reply(202,{...job,dispatchPending});
    }
    if(p.action==='source') {
-    kb.exact(p,['action','orgId','documentId']);const id=kb.uuid(p.documentId);const docs=await kb.database(config,'kb_documents?id=eq.'+id+'&org_id=eq.'+org+'&status=eq.Ready&select=id,file_name,storage_path,warnings',{token});if(!docs[0])kb.fail(404,'Source not found.');const chunks=await kb.database(config,'kb_chunks?document_id=eq.'+id+'&org_id=eq.'+org+'&select=id,content,page,section,segment_id,start_offset&order=ordinal&limit=80',{token});return kb.reply(200,{document:docs[0],chunks});
+    kb.exact(p,['action','orgId','documentId']);const id=kb.uuid(p.documentId);const docs=await kb.database(config,'kb_documents?id=eq.'+id+'&org_id=eq.'+org+'&status=eq.Ready&select=id,file_name,storage_path,warnings',{token});if(!docs[0])kb.fail(404,'Source not found.');const [chunks,total]=await Promise.all([kb.database(config,'kb_chunks?document_id=eq.'+id+'&org_id=eq.'+org+'&select=id,content,page,section,segment_id,start_offset&order=ordinal&limit=80',{token}),kb.database(config,'kb_chunks?document_id=eq.'+id+'&org_id=eq.'+org+'&select=id&limit=1000',{token})]);return kb.reply(200,{document:docs[0],chunks,totalChunks:total.length});
    }
    if(p.action==='search') {
     kb.exact(p,['action','orgId','query']);const query=kb.text(p.query,2000);kb.embeddingSettings();await kb.rpc(config,'kb_search_admit',actor);const [embedding]=await embed([query]);return kb.reply(200,await kb.rpc(config,'kb_search',{...actor,p_embedding:embedding}));

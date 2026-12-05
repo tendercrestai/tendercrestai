@@ -58,8 +58,8 @@ defineGlobal("navigator", {});
 defineGlobal("location", {
   pathname: "/",
   hash: "",
-  search: "?fbclid=abc123",
-  href: "https://www.tendercrestai.com/?fbclid=abc123",
+  search: "?foo=bar",
+  href: "https://www.tendercrestai.com/?foo=bar",
 });
 defineGlobal("window", { addEventListener() {} });
 const body = makeElement("body");

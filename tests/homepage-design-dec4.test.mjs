@@ -106,7 +106,7 @@ test('R8: Growth is marked Most popular, Grant Plus is named, and the RFP annual
   assert.match(pricing, /Growth Plan<\/div>\s*<p><span class="badge-pill">Most popular<\/span><\/p>/, 'Growth card carries the Most popular badge');
   assert.match(pricing, /Grant Plus is the most popular grant plan/, 'Grant Mode card names Grant Plus as most popular');
   assert.match(pricing, /RFP plans are billed monthly only/, 'pricing carries the RFP monthly-only / grant annual note');
-  assert.match(pricing, /Annual billing, saving 17%, applies to grant plans/, 'pricing states the 17% grant annual saving');
+  assert.match(pricing, /Annual billing, saving up to 17%, applies to grant plans/, 'pricing states the up-to-17% grant annual saving');
 });
 
 // --- R9: resources strip ------------------------------------------------------

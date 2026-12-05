@@ -65,7 +65,17 @@ test("the latest ft_admit definition admits the grants feed kind", async () => {
   assert.match(js, /p_kind:\s*'grants'/, "grants search admits from the grants bucket");
   const dir = new URL("../supabase/migrations/", import.meta.url);
   const files = (await readdir(dir)).sort();
-  const definitions = await latestDefinitions(/if p_kind not in \(([^)]+)\)/g, files);
+  // Only migrations that define ft_admit count: kb_browse carries a
+  // same-shaped `if p_kind not in (...)` guard for its own kinds
+  // ('documents','answers','activity','excerpts'), and a later kb_browse
+  // redefinition (20261205000000) would otherwise pose as the latest
+  // ft_admit allowlist.
+  const ftAdmitFiles = [];
+  for (const file of files) {
+    const sql = await read("supabase/migrations/" + file);
+    if (/create or replace function (public\.)?ft_admit\s*\(/.test(sql)) ftAdmitFiles.push(file);
+  }
+  const definitions = await latestDefinitions(/if p_kind not in \(([^)]+)\)/g, ftAdmitFiles);
   assert.ok(definitions.length >= 2, "original + grants ft_admit definitions exist");
   const latest = definitions[definitions.length - 1];
   assert.ok(latest.plans.includes("grants"), "latest ft_admit (" + latest.file + ") admits 'grants'");

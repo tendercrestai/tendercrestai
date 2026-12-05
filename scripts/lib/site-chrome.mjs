@@ -77,14 +77,14 @@ function columns() {
   }).join('');
 }
 export function siteHeader(page) {
-  if (page === 'index') {
+  if (page === 'index.html') {
     return `<header><div class="nav-container"><a href="#overview" class="brand" onclick="switchTab('overview'); return false;"><div class="brand-icon">⚡</div><span>TenderCrest AI</span></a><div class="nav-right"><nav class="nav-tabs" aria-label="Main navigation"><button class="nav-tab-btn active" id="tab-btn-overview" aria-controls="tab-overview" aria-pressed="true" onclick="switchTab('overview')">Platform Overview</button><button class="nav-tab-btn" id="tab-btn-pricing" aria-controls="tab-pricing" aria-pressed="false" onclick="switchTab('pricing')">Pricing &amp; Plans</button><button class="nav-tab-btn" id="tab-btn-portal" aria-controls="tab-portal" aria-pressed="false" onclick="switchTab('portal')">Email a draft</button></nav><nav class="site-nav" aria-label="Site">${navLinks()}${actions()}</nav></div></div><script type="module" src="/assets/site-session.mjs"></script></header>`;
   }
   return `<header class="site-header"><a class="brand" href="/">TenderCrest AI</a><nav aria-label="Site" class="site-nav">${navLinks()}${actions()}</nav><script type="module" src="/assets/site-session.mjs"></script></header>`;
 }
 export function siteFooter(page) {
   let extra = '';
-  if (page === 'index') {
+  if (page === 'index.html') {
     extra = `<div class="site-footer-extra"><a href="#overview" onclick="switchTab('overview');return false;" class="footer-link">Overview</a><a href="#pricing" onclick="switchTab('pricing');return false;" class="footer-link">Pricing</a><a href="#portal" onclick="switchTab('portal');return false;" class="footer-link">Portal</a><button type="button" onclick="openLegalModal()" class="footer-link">Terms &amp; Disclaimers</button><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer" class="footer-portal-link">Manage / Cancel Subscription</a></div>`;
   }
   return `<footer class="site-footer"><div class="site-footer-cols">${columns()}</div><div id="privacy-choices"><span>Privacy choices: </span></div>${extra}<div class="site-footer-copy">&copy; 2026 TenderCrest AI. All rights reserved.</div></footer>`;

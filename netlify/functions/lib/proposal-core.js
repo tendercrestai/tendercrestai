@@ -695,6 +695,11 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   if(!COVERAGES.includes(p.coverage))kb.fail(400,'Invalid evidence coverage.');const explanation=text(p.explanation,1000);
   const t=ensureTrace(r);t.coverage=p.coverage;t.coverageSource='human-confirmed';t.explanation=explanation;t.reviewedBy=user;t.reviewedAt=new Date().toISOString();t.reviewedRequirementRevision=r.revision;t.reviewedEvidenceEpoch=evidenceEpoch;t.reviewedResponseRevision=responseRevision(s,r.id);t.needsReconfirmation=false;
   traceHistoryPush(t,{action:'coverage-assessed',actor:user,coverage:p.coverage,coverageSource:'human-confirmed',explanation,requirementRevision:r.revision,evidenceEpoch,responseRevision:t.reviewedResponseRevision});
+  // Coverage is the reviewer's judgement; support is the aggregate over
+  // accepted, non-stale mappings only, recomputed like reviewEvidence
+  // does. A human 'supported' coverage with no accepted mapping must
+  // never manufacture 'supported' support.
+  r.support=aggregateEvidenceSupport(s,r.id).support;
  }
  else if(action==='approveResponse'){
   requireReviewer();const r=s.requirements.find(x=>x.id===p.requirementId);if(!r)kb.fail(404,'Requirement not found.');
@@ -874,7 +879,7 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   traceHistoryPush(ensureTrace(dup),{action:'duplicate-merged',actor:user,keeperStableId:keeperStable,reason,requirementRevision:dup.revision});
   traceHistoryPush(ensureTrace(keeper),{action:'duplicate-merged-into',actor:user,duplicateStableId:dup.stableId||stableRequirementId(dup),reason,requirementRevision:keeper.revision});
  }
- else if(action==='settings'){s.title=text(p.title,200);s.company={name:text(p.company,200),accent:/^#[a-f0-9]{6}$/i.test(p.accent)?p.accent:'#1d4ed8'};if(p.draftLanguage!==undefined)s.draftLanguage=normalizeDraftLanguage(p.draftLanguage);if(p.grant!==undefined){if(typeof p.grant!=='boolean')kb.fail(400,'Grant must be true or false.');s.grant=p.grant;}if(p.grantNotice!==undefined){if(p.grantNotice!==null&&!/^\d{1,12}$/.test(p.grantNotice))kb.fail(400,'Grant opportunity number must be 1 to 12 digits.');s.grantNotice=p.grantNotice;}}
+ else if(action==='settings'){s.title=text(p.title,200);s.company={name:text(p.company,200),accent:/^#[a-f0-9]{6}$/i.test(p.accent)?p.accent:'#1d4ed8'};if(p.draftLanguage!==undefined)s.draftLanguage=normalizeDraftLanguage(p.draftLanguage);if(p.grant!==undefined){if(typeof p.grant!=='boolean')kb.fail(400,'Grant must be true or false.');s.grant=p.grant;if(p.grant===false)s.grantNotice=null;}if(p.grantNotice!==undefined){if(p.grantNotice!==null&&!/^\d{1,12}$/.test(p.grantNotice))kb.fail(400,'Grant opportunity number must be 1 to 12 digits.');s.grantNotice=p.grantNotice;}}
  // Simple budget table + narrative (Grant Mode N1, capped): line items and a
  // justification narrative only. No indirect-cost rates, modular budgets,
  // multi-year schedules or sub-awards. Stored on the project state JSON.

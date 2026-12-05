@@ -36,6 +36,14 @@ test('settings action stores a Grants.gov opportunity number and rejects bad val
   assert.equal(core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: null }, 'user-1', {}).grantNotice, null);
   assert.throws(() => core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: 'abc' }, 'user-1', {}), e => e.status === 400);
   assert.throws(() => core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: '1234567890123' }, 'user-1', {}), e => e.status === 400);
+  // Un-granting a project clears the stale Grants.gov notice id; re-granting
+  // keeps the notice that is still attached.
+  const granted = core.apply(state, 'settings', { title: 'Grant X', company: 'Org', grantNotice: '123456' }, 'user-1', {});
+  assert.equal(granted.grantNotice, '123456');
+  const ungranted = core.apply(granted, 'settings', { title: 'Grant X', company: 'Org', grant: false }, 'user-1', {});
+  assert.equal(ungranted.grant, false);
+  assert.equal(ungranted.grantNotice, null);
+  assert.equal(core.apply(granted, 'settings', { title: 'Grant X', company: 'Org', grant: true }, 'user-1', {}).grantNotice, '123456');
 });
 
 test('readiness report for a grant project discloses AI use, eligibility and submission guidance', () => {

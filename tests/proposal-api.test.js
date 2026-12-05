@@ -66,3 +66,32 @@ test('budget action validates rows and the settings action toggles the grant mar
  r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grant:true});
  assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).project.state.grant,true);
 });
+
+test('settings saves a Grants.gov notice number and clears it with null',async()=>{
+ let r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grant:true,grantNotice:'123456'});
+ assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).project.state.grantNotice,'123456');
+ r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grantNotice:null});
+ assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).project.state.grantNotice,null);
+ r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grantNotice:'abc'});
+ assert.equal(r.statusCode,400);
+});
+test('saved job records and single job lookup return requested_by',async()=>{
+ let path;S.db=async(c,p)=>{path=decodeURIComponent(p);return [{id,kind:'draft',revision:4,status:'Failed',attempts:3,requested_by:id,result:null,error_code:'x',created_at:'2026-12-05T00:00:00.000Z'}];};
+ let response=await run({action:'browse',kind:'jobs',page:0});
+ assert.equal(response.statusCode,200);assert.ok(path.includes('requested_by'),path);
+ assert.equal(JSON.parse(response.body).items[0].requested_by,id);
+ response=await run({action:'job',jobId:id});
+ assert.equal(response.statusCode,200);assert.ok(path.includes('requested_by'),path);
+ assert.equal(JSON.parse(response.body).job.requested_by,id);
+});
+test('retryJob refuses a job with no attempts remaining',async()=>{
+ S.db=async()=>[{id,kind:'draft',revision:4,evidence_epoch:0,status:'Failed',attempts:3,requested_by:id,result:null,error_code:'x'}];
+ const r=await run({action:'retryJob',revision:4,evidenceEpoch:0,jobId:id});
+ assert.equal(r.statusCode,409);
+ assert.equal(JSON.parse(r.body).error,'No attempts remaining (3 of 3). Generate a new job instead.');
+});
+test('retryJob with attempts remaining returns the job for dispatch',async()=>{
+ S.db=async()=>[{id,kind:'draft',revision:4,evidence_epoch:0,status:'Failed',attempts:2,requested_by:id,result:null,error_code:'x'}];
+ const r=await run({action:'retryJob',revision:4,evidenceEpoch:0,jobId:id});
+ assert.equal(r.statusCode,202);assert.equal(JSON.parse(r.body).job.attempts,2);assert.equal(JSON.parse(r.body).dispatchPending,false);
+});

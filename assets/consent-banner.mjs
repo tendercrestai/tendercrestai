@@ -13,9 +13,9 @@
 // flex column: the provider rows scroll inside it while the Allow all /
 // Decline all actions stay pinned to the bottom, so they are always
 // visible even when the rows are taller than the panel. Providers that load
-// on only some pages (OpenAI and Google load only on the homepage and
-// demo) simply do not register elsewhere, and the banner renders only
-// the providers present.
+// on only some pages (OpenAI loads only on the homepage and demo; Google
+// loads on all public landing pages) simply do not register elsewhere,
+// and the banner renders only the providers present.
 //
 // The module guards all DOM access so it can be imported in Node for
 // tests; registration is a no-op store without a document.
@@ -187,7 +187,7 @@ function rowFor(option) {
   for (const [label, allowed] of [['Allow', true], ['Decline', false]]) {
     const b = element('button', label);
     b.type = 'button';
-    b.style.cssText = 'font:inherit;padding:8px 12px;border:1px solid #64748b;border-radius:6px;background:#eef2ff;color:#17243b;cursor:pointer';
+    b.style.cssText = 'font:inherit;padding:10px 12px;border:1px solid #64748b;border-radius:6px;background:#eef2ff;color:#17243b;cursor:pointer';
     if (allowed && !canAllow(option)) b.disabled = true;
     let saved = null;
     try {

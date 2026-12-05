@@ -33,15 +33,26 @@ function errorClass(error,kind){
 async function run(config,id){
  const lease=randomUUID(),claimed=await S.rpc(config,'claim',{p_job:S.kb.uuid(id),p_lease:lease});if(claimed.done)return {done:true};const {job,project}=claimed;
  try{
-  S.enabled(job.kind==='draft'?'builder':'builder');const current=await S.project(config,{id:job.requested_by},project.id);if(current.revision!==job.revision||current.evidence_epoch!==job.evidence_epoch)throw Error('revision_changed');let result;
+  S.enabled(job.kind==='draft'?'builder':'builder');const current=await S.project(config,{id:job.requested_by},project.id);if(current.revision!==job.revision||current.evidence_epoch!==job.evidence_epoch)throw Error('revision_changed');let result,file=null;
   if(job.kind==='draft'){if(job.input.mode){S.enabled('intelligence');result=await require('./lib/proposal-writing').write(current.state,job.input.sectionId,job.input.mode,job.input.language);}else result=S.core.draftSection(current.state,job.input.sectionId);}
   else{
    const attachments=[];for(const f of current.state.attachments){const records=await S.db(config,'pw_files?id=eq.'+S.kb.uuid(f.fileId)+'&project_id=eq.'+project.id+'&kind=eq.attachment&select=*');const record=records[0];if(!record)throw Error('attachment_unavailable');const docs=await S.db(config,'kb_documents?id=eq.'+S.kb.uuid(record.source_document_id)+'&org_id=eq.'+project.org_id+'&status=eq.Ready&select=id');if(!docs[0])throw Error('attachment_source_changed');const r=await S.storage(config,'object/authenticated/'+S.BUCKET+'/'+record.path);const bytes=Buffer.from(await r.arrayBuffer());if(require('node:crypto').createHash('sha256').update(bytes).digest('hex')!==record.sha256)throw Error('attachment_integrity');attachments.push({id:record.id,name:record.name,bytes});}
    const output=await require('./lib/proposal-export').packageFiles(current,{draft:job.input.draft,attachments});await S.project(config,{id:job.requested_by},project.id);
-   const file=await S.putFile(config,current,{id:job.id,name:'submission-r'+job.revision+'.zip',mime:'application/zip',bytes:output.zip,kind:'export',expiresAt:new Date(Date.now()+7*86400000).toISOString()});
+   file=await S.putFile(config,current,{id:job.id,name:'submission-r'+job.revision+'.zip',mime:'application/zip',bytes:output.zip,kind:'export',expiresAt:new Date(Date.now()+7*86400000).toISOString()});
    result={fileId:file.id,revision:job.revision,evidenceEpoch:job.evidence_epoch,contentHash:output.measured.contentHash,pages:output.measured.pages,submissionReady:output.manifest.submissionReady,unresolvedItems:output.manifest.unresolvedItems,draft:output.manifest.draft};
   }
-  const saved=await S.rpc(config,'finish',{p_job:job.id,p_lease:lease,p_result:result,p_error:null});return {saved};
+  const saved=await S.rpc(config,'finish',{p_job:job.id,p_lease:lease,p_result:result,p_error:null});
+  if(!saved&&file){
+   // pw_finish cancelled the job (revision moved during packaging, or
+   // access was revoked): the ZIP stored above is orphaned — signedFile
+   // only serves Completed jobs — so remove this run's file instead of
+   // leaving a saved record whose Download always 409s. Only delete when
+   // the job is actually Cancelled, so a re-claimed job's in-flight file
+   // (finish also returns false on a lapsed lease) is never removed.
+   const rows=await S.db(config,'pw_jobs?id=eq.'+job.id+'&select=status').catch(()=>[]);
+   if(rows[0]?.status==='Cancelled')await S.deleteFile(config,current,file);
+  }
+  return {saved};
  }catch(e){
   const code=errorClass(e,job.kind);
   console.error(JSON.stringify({event:'proposal_job_failed',jobId:job.id,kind:job.kind,error:code,status:e&&e.status||null}));

@@ -24,6 +24,26 @@ async function putFile(config,p,{id=randomUUID(),name,mime,bytes,kind,sourceDocu
  try{await db(config,'pw_files',{method:'POST',body:row});}catch(e){await storage(config,'object/'+BUCKET,'DELETE',JSON.stringify({prefixes:[path]}),'application/json').catch(()=>{});throw e;}return row;
 }
 async function signedFile(config,user,p,id){const rows=await db(config,'pw_files?id=eq.'+kb.uuid(id)+'&project_id=eq.'+p.id+'&select=*');const f=rows[0];if(!f||f.expires_at&&Date.parse(f.expires_at)<Date.now())kb.fail(404,'Artifact expired or unavailable.');if(f.kind==='export'&&(f.evidence_epoch!==p.evidence_epoch))kb.fail(409,'Evidence changed; export a newly reviewed revision.');if(f.kind==='export'){const jobs=await db(config,'pw_jobs?id=eq.'+f.id+'&project_id=eq.'+p.id+'&status=eq.Completed&select=input');if(!jobs[0])kb.fail(409,'Artifact job is not complete.');if(jobs[0].input.draft!==true&&(!p.state.finalApproval||f.revision!==p.revision||p.state.finalApproval.contentHash!==core.contentHash(p.state)))kb.fail(409,'Final approval changed; generate a current reviewed package.');}if(f.kind==='attachment'){const docs=await db(config,'kb_documents?id=eq.'+kb.uuid(f.source_document_id)+'&org_id=eq.'+p.org_id+'&status=eq.Ready&select=id');if(!docs[0])kb.fail(409,'Supporting source is no longer available.');}await project(config,user,p.id);const r=await storage(config,'object/sign/'+BUCKET+'/'+f.path,'POST',JSON.stringify({expiresIn:60}),'application/json');const signed=await r.json();const rel=signed.signedURL||signed.signedUrl;if(typeof rel!=='string'||!rel.startsWith('/object/sign/'+BUCKET+'/'+f.path+'?'))kb.fail(503,'Private download could not be authorized.');return {url:config.url+'/storage/v1'+rel,name:f.name,expiresIn:60};}
+// Remove an artifact this run stored (row + stored object) when its job
+// was cancelled before completing: signedFile only serves Completed jobs,
+// so keeping the row leaves a saved record whose Download always 409s.
+// Only the caller's own file is removed, by its id. Best-effort: a
+// cleanup failure is logged, never allowed to mask the job outcome.
+async function deleteFile(config,p,file){
+ const path=file.path||p.org_id+'/'+p.id+'/'+file.id;
+ try{await db(config,'pw_files?id=eq.'+kb.uuid(file.id),{method:'DELETE'});}catch(e){console.error(JSON.stringify({event:'proposal_file_cleanup_failed',fileId:file.id,step:'row',error:e&&e.message||'unknown'}));return;}
+ try{await storage(config,'object/'+BUCKET,'DELETE',JSON.stringify({prefixes:[path]}),'application/json');}catch(e){console.error(JSON.stringify({event:'proposal_file_cleanup_failed',fileId:file.id,step:'object',error:e&&e.message||'unknown'}));}
+}
+// The rendered-export lookup must not depend on the latest-30 job window:
+// on a project with many jobs a matching Completed export can fall out of
+// the window, so readiness reports "Render the saved proposal" with a null
+// page count even though a matching export exists. The workspace fetch
+// pulls the latest Completed exports separately; this matches one against
+// the current state (content hash + evidence epoch).
+function renderedExport(jobs,state,evidenceEpoch){
+ const hash=core.contentHash(state);
+ return jobs.find(j=>j.status==='Completed'&&j.kind==='export'&&j.result?.contentHash===hash&&j.result?.evidenceEpoch===evidenceEpoch)?.result;
+}
 function workerSettings(){const x=kb.workerSettings();return {...x,url:x.url.replace('/knowledge-worker-background','/proposal-worker-background')};}
 // Durable trace audit rows (pw_requirement_traces / pw_trace_links, see migration
 // 20261115090000). Best-effort only: until Archit applies the migration the
@@ -65,14 +85,15 @@ function verifyAnalysis(w){
 async function workspace(config,user,p){
  const people=await members(config,p,user);const mine=people.find(x=>x.user_id===user.id);if(!mine)kb.fail(403,'Project access was removed.');
  const directory=mine.role==='manager'&&mine.orgRole==='owner'?await rpc(config,'people',{p_project:p.id,p_user:user.id,p_directory:true}):[];
- const [jobs,files,events,notices,approvals,assessments]=await Promise.all([
-  db(config,'pw_jobs?project_id=eq.'+p.id+'&select=id,kind,revision,status,attempts,result,error_code,created_at&order=created_at.desc&limit=30'),
+ const [jobs,exportJobs,files,events,notices,approvals,assessments]=await Promise.all([
+  db(config,'pw_jobs?project_id=eq.'+p.id+'&select=id,kind,revision,status,attempts,requested_by,result,error_code,created_at&order=created_at.desc&limit=30'),
+  db(config,'pw_jobs?project_id=eq.'+p.id+'&kind=eq.export&status=eq.Completed&select=id,kind,revision,status,attempts,requested_by,result,error_code,created_at&order=created_at.desc&limit=5'),
   db(config,'pw_files?project_id=eq.'+p.id+'&select=id,name,kind,mime,size_bytes,revision,evidence_epoch,expires_at&order=created_at.desc&limit=100'),
   db(config,'pw_events?project_id=eq.'+p.id+'&select=*&order=id.desc&limit=100'),
   db(config,'pw_notifications?project_id=eq.'+p.id+'&user_id=eq.'+user.id+'&select=id,kind,read_at,email_state,created_at&order=created_at.desc&limit=100'),
   db(config,'pw_approvals?project_id=eq.'+p.id+'&select=id,section_id,revision,evidence_epoch,actor_id,created_at&order=created_at.desc&limit=100'),
   db(config,'pw_assessments?project_id=eq.'+p.id+'&select=id,revision,evidence_epoch,input_hash,result,created_at&order=created_at.desc&limit=20')]);
- const rendered=jobs.find(j=>j.status==='Completed'&&j.kind==='export'&&j.result?.contentHash===core.contentHash(p.state)&&j.result?.evidenceEpoch===p.evidence_epoch)?.result;
+ const rendered=renderedExport([...exportJobs,...jobs],p.state,p.evidence_epoch);
  return {enhancementSnapshot:process.env.PROPOSAL_INTELLIGENCE_ENABLED==='true'?{contentHash:core.contentHash(p.state),auditInputHash:require('./customer-intelligence').auditInputHash(p.state,p.evidence_epoch),evidenceEpoch:p.evidence_epoch}:null,project:p,role:mine.role,orgRole:mine.orgRole,members:people,directory,jobs,files,events,notifications:notices,approvals,assessments,trace:core.traceSummary(p.state,p.evidence_epoch),unresolved:core.unresolvedItems(p.state),readiness:core.readiness(p.state,p.evidence_epoch,rendered),readinessView:core.readinessView(p.state),amendments:core.amendmentView(p.state),similarPairs:similarPairs((p.state.requirements||[]).map(r=>({id:r.id,requirement:r.text})))};
 }
-module.exports={kb,core,enabled,isEnabled,rpc,db,project,members,commit,storage,putFile,signedFile,workerSettings,dispatch,notify,verifyAnalysis,workspace,recordTrace,BUCKET};
+module.exports={kb,core,enabled,isEnabled,rpc,db,project,members,commit,storage,putFile,deleteFile,signedFile,renderedExport,workerSettings,dispatch,notify,verifyAnalysis,workspace,recordTrace,BUCKET};

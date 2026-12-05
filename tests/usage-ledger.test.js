@@ -303,8 +303,16 @@ test('job failure banner names the code and never doubles a period', async () =>
   const timeout = jobFailureMessage('Failed', 'draft_timeout');
   assert.ok(timeout.includes('(draft_timeout)'));
   assert.ok(!timeout.includes('..'));
+  // Dec 5 E2E review (m1): a cancelled job has no retry button, and a 3/3
+  // failure has no attempts left, so neither message may promise a retry.
   assert.equal(
     jobFailureMessage('Cancelled', null),
-    'Job Cancelled. Saved content is unchanged. Retry is available below.'
+    'Job Cancelled. Saved content is unchanged.'
   );
+  assert.equal(
+    jobFailureMessage('Failed', 'draft_timeout', 3),
+    'Job Failed: the AI provider took too long to respond (draft_timeout). Saved content is unchanged. No attempts remaining (3 of 3). Generate a new job instead.'
+  );
+  assert.ok(!jobFailureMessage('Failed', 'draft_timeout', 3).includes('Retry is available below.'));
+  assert.ok(jobFailureMessage('Failed', 'draft_timeout', 2).endsWith('Retry is available below.'));
 });
