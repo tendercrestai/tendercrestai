@@ -85,6 +85,11 @@ function renderAnswers(items,container){
  for(const a of items){const approved=a.approved_revision===a.revision;const li=node('li');li.append(node('strong',a.question+' — '));const badge=node('span',(approved?'Approved':'Draft')+' revision '+a.revision);badge.className='badge'+(approved?'':' draft');li.append(badge,node('p',a.answer));
   if(a.sources_ready===false)li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated. Use Edit draft to replace it with a quotation from a ready source.'));
   if(role!=='viewer')li.append(button('Edit draft',()=>editAnswer(a),true));
+  // Reusable answers library (Feature 6): save an approved answer to
+  // My answers with its current category and review date. The promote
+  // call keeps both when they are null, so this click never resets a
+  // category set on the workspace.
+  if(approved&&role!=='viewer')li.append(button('Save to My answers',async()=>{await api({action:'libraryPromote',orgId:org,answerId:a.id,category:null,reviewAt:null});message('Saved to My answers. Manage it on the proposal workspace.');},true));
   if(canAudit()&&!approved&&a.sources_ready!==false)li.append(button('Approve saved revision',async()=>{await api({action:'approve',orgId:org,id:a.id,revision:a.revision});clearSearch();await refresh();}));
   container.append(li);
  }

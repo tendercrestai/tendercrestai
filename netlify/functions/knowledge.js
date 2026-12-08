@@ -1,5 +1,6 @@
 const kb=require('./lib/knowledge-base');
 const discovery=require('./lib/knowledge-discovery');
+const L=require('./lib/grant-answers');
 function createHandler(adapters={}) {
  const embed=adapters.embed||kb.embed;
  return async event=>{
@@ -11,7 +12,35 @@ function createHandler(adapters={}) {
    const org=kb.uuid(p.orgId);const role=await kb.membership(config,token,user,org);
    const actor={p_org:org,p_user:user.id};
    if(p.action==='list') {
-    kb.exact(p,['action','orgId']);const [documents,answers]=await Promise.all([kb.database(config,'kb_documents?org_id=eq.'+org+'&select=id,file_name,status,warnings,error_code,size_bytes,created_at&order=created_at.desc&limit=100',{token}),kb.database(config,'kb_answers?org_id=eq.'+org+'&select=id,question,answer,revision,approved_revision,approved_by,approved_at,kb_answer_citations(chunk_id)&order=updated_at.desc&limit=100',{token})]);return kb.reply(200,{role,documents,answers});
+    kb.exact(p,['action','orgId']);const [documents,answers]=await Promise.all([kb.database(config,'kb_documents?org_id=eq.'+org+'&select=id,file_name,status,warnings,error_code,size_bytes,created_at&order=created_at.desc&limit=100',{token}),kb.database(config,'kb_answers?org_id=eq.'+org+'&select=id,question,answer,revision,approved_revision,approved_by,approved_at,category,review_at,in_library,kb_answer_citations(chunk_id)&order=updated_at.desc&limit=100',{token})]);return kb.reply(200,{role,documents,answers});
+   }
+   // Reusable answers library (Feature 6): the org's curated approved
+   // answers. With a query, only entries matching the requirement text
+   // are returned, best first; without one, the whole library (at most
+   // 200 entries) is returned for the My answers section. Entries are
+   // org-scoped through the membership check above, so one client's
+   // library never leaks into another's.
+   if(p.action==='library') {
+    kb.exact(p,['action','orgId','query']);let query='';if(p.query!==undefined&&p.query!==null){if(typeof p.query!=='string'||p.query.length>2000)kb.fail(400,'Invalid library search.');query=p.query.trim();}
+    const rows=await kb.database(config,'kb_answers?org_id=eq.'+org+'&in_library=eq.true&select=id,question,answer,revision,approved_revision,approved_by,approved_at,category,review_at,updated_at&order=updated_at.desc&limit=200',{token});
+    const entries=rows.map(L.toLibraryEntry);
+    return kb.reply(200,{entries:query?L.matchLibraryAnswers(query,entries):entries});
+   }
+   if(p.action==='librarySave') {
+    kb.exact(p,['action','orgId','id','revision','question','answer','category','reviewAt']);if(p.id!==null&&p.id!==undefined)kb.uuid(p.id);if(!Number.isSafeInteger(p.revision)||p.revision<0)kb.fail(400,'Invalid answer revision.');
+    const entry=L.normalizeLibraryEntry({question:p.question,answer:p.answer,category:p.category,reviewAt:p.reviewAt});
+    return kb.reply(200,{answer:await kb.rpc(config,'kb_library_save',{...actor,p_id:p.id||null,p_revision:p.revision,p_question:entry.question,p_answer:entry.answer,p_category:entry.category,p_review_at:entry.reviewAt})});
+   }
+   if(p.action==='libraryPromote') {
+    kb.exact(p,['action','orgId','answerId','category','reviewAt']);
+    // A null category or review date keeps the current value (see
+    // kb_library_promote): a bare "Save to my answers" click never
+    // resets a category set elsewhere.
+    return kb.reply(200,{answer:await kb.rpc(config,'kb_library_promote',{...actor,p_answer_id:kb.uuid(p.answerId),p_category:p.category===undefined||p.category===null?null:L.normalizeLibraryCategory(p.category),p_review_at:L.normalizeReviewDate(p.reviewAt)})});
+   }
+   if(p.action==='libraryRemove') {
+    kb.exact(p,['action','orgId','answerId']);
+    await kb.rpc(config,'kb_library_remove',{...actor,p_answer_id:kb.uuid(p.answerId)});return kb.reply(200,{removed:true});
    }
    if(p.action==='audit') {kb.exact(p,['action','orgId']);return kb.reply(200,{events:await kb.database(config,'kb_audit_events?org_id=eq.'+org+'&select=action,target_id,revision,created_at,actor_id&order=created_at.desc&limit=100',{token})});}
    if(p.action==='register') {

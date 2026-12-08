@@ -959,3 +959,341 @@ test('feature 5: feed page and dashboard list saved searches with run, edit-name
  assert.ok(ws.includes("location.href='/opportunities/grants?keyword='+encodeURIComponent(s.keyword||'')"));
  assert.ok(ws.includes('void loadSavedSearches();'));
 });
+
+// --- Feature 6: reusable answers library, in every Grant plan ---
+
+const L = require('../netlify/functions/lib/grant-answers');
+
+test('feature 6: library categories are the fixed seven, and the cap is 200',()=>{
+ assert.deepEqual(L.ANSWER_CATEGORIES,['Mission','Programs','Budget','Team','Outcomes','Compliance','Other']);
+ assert.equal(L.LIBRARY_LIMIT,200);
+ assert.equal(L.MAX_LIBRARY_MATCHES,10);
+});
+
+test('feature 6: library entry validation trims, defaults and rejects bad input',()=>{
+ assert.deepEqual(L.normalizeLibraryEntry({question:'  Describe your mission  ',answer:'  We house young adults.  '}),{question:'Describe your mission',answer:'We house young adults.',category:'Other',reviewAt:null});
+ assert.deepEqual(L.normalizeLibraryEntry({question:'Q',answer:'A',category:'Budget',reviewAt:'2027-01-15'}),{question:'Q',answer:'A',category:'Budget',reviewAt:'2027-01-15'});
+ assert.equal(L.normalizeLibraryEntry({question:'Q',answer:'A',category:null,reviewAt:''}).category,'Other');
+ assert.equal(L.normalizeLibraryEntry({question:'Q',answer:'A',reviewAt:undefined}).reviewAt,null);
+ assert.equal(L.normalizeReviewDate(''),null);
+ assert.equal(L.normalizeReviewDate(null),null);
+ assert.equal(L.normalizeReviewDate('2027-01-15'),'2027-01-15');
+ for(const bad of [
+  {question:'',answer:'A'},{question:'   ',answer:'A'},{question:'x'.repeat(1001),answer:'A'},
+  {question:'Q',answer:''},{question:'Q',answer:'x'.repeat(12001)},
+  {question:'Q',answer:'A',category:'Finance'},{question:'Q',answer:'A',category:7},
+  {question:'Q',answer:'A',reviewAt:'2027-02-30'},{question:'Q',answer:'A',reviewAt:'15/01/2027'},
+  {question:'Q',answer:'A',reviewAt:'2027-13-01'},{question:'Q',answer:'A',reviewAt:20270115},
+ ])assert.throws(()=>L.normalizeLibraryEntry(bad),e=>e.status===400);
+ assert.throws(()=>L.normalizeLibraryCategory('Finance'),e=>e.status===400);
+ assert.throws(()=>L.normalizeReviewDate('2027-02-30'),e=>e.status===400);
+});
+
+test('feature 6: library matching ranks question hits first and never invents a match',()=>{
+ const entries=[
+  {id:'a',question:'Describe your budget',answer:'Our annual budget is $500,000.',revision:0,updatedAt:'2026-12-01T00:00:00Z'},
+  {id:'b',question:'Describe your mission',answer:'We run a youth housing program for young adults in Minnesota.',revision:0,updatedAt:'2026-12-02T00:00:00Z'},
+  {id:'c',question:'Who leads the team',answer:'Our youth housing program director has ten years of experience.',revision:0,updatedAt:'2026-12-03T00:00:00Z'},
+ ];
+ // "youth housing program" hits b in the answer and c in the answer;
+ // b also carries "describe" in the question, so it outranks a, whose
+ // hits are "describe" and "budget" in the question.
+ const ranked=L.matchLibraryAnswers('Describe the youth housing program and its budget',entries);
+ assert.deepEqual(ranked.map(e=>e.id),['b','a','c']);
+ assert.equal(ranked[0].score,5); // describe in the question, youth/housing/program in the answer
+ assert.deepEqual(ranked[0].matchedKeywords,['describe','youth','housing','program']);
+ assert.equal(ranked[1].score,4);
+ assert.deepEqual(ranked[1].matchedKeywords,['describe','budget']);
+ assert.ok(ranked[2].matchedKeywords.includes('youth'));
+ // A question hit outranks an answer-only hit with the same word count.
+ const qFirst=L.matchLibraryAnswers('team leadership',[
+  {id:'x',question:'Our programs',answer:'The team leads youth housing.',revision:0,updatedAt:'2026-12-01T00:00:00Z'},
+  {id:'y',question:'Team leadership',answer:'Something else entirely.',revision:0,updatedAt:'2026-12-01T00:00:00Z'},
+ ]);
+ assert.deepEqual(qFirst.map(e=>e.id),['y','x']);
+ assert.deepEqual(L.matchLibraryAnswers('Describe the youth housing program',[]),[]);
+ assert.deepEqual(L.matchLibraryAnswers('the and of',entries),[]);
+ assert.deepEqual(L.matchLibraryAnswers('',entries),[]);
+ // At most ten matches, best first.
+ const many=Array.from({length:12},(_,i)=>({id:'m'+i,question:'Youth housing program '+i,answer:'',revision:0,updatedAt:'2026-12-01T00:00:00Z'}));
+ assert.equal(L.matchLibraryAnswers('youth housing program',many).length,10);
+});
+
+test('feature 6: library entry view maps the stored row and marks approval',()=>{
+ assert.deepEqual(L.toLibraryEntry({id:'a',question:'Q',answer:'A',revision:2,approved_revision:2,approved_by:'u',approved_at:'2026-12-01T00:00:00Z',category:'Team',review_at:'2027-03-01T00:00:00+00:00',in_library:true,updated_at:'2026-12-02T00:00:00Z'}),{id:'a',question:'Q',answer:'A',revision:2,approved:true,approvedBy:'u',approvedAt:'2026-12-01T00:00:00Z',category:'Team',reviewAt:'2027-03-01',inLibrary:true,updatedAt:'2026-12-02T00:00:00Z'});
+ // An unapproved row and a damaged category read back honestly.
+ const draft=L.toLibraryEntry({id:'b',question:'Q',answer:'A',revision:3,approved_revision:2,approved_by:null,approved_at:null,category:'Finance',review_at:null,in_library:true,updated_at:null});
+ assert.equal(draft.approved,false);
+ assert.equal(draft.category,'Other');
+ assert.equal(draft.reviewAt,null);
+ assert.equal(L.libraryEntryApproved({revision:1,approved_revision:1}),true);
+ assert.equal(L.libraryEntryApproved({revision:2,approved_revision:1}),false);
+});
+
+test('feature 6: migration reuses kb_answers with three columns and three functions, no new table, no pw_commit change',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208040000_kb_answers_library.sql',import.meta.url),'utf8');
+ assert.match(sql,/alter table public\.kb_answers add column category text not null default 'Other' check\(category in \('Mission', 'Programs', 'Budget', 'Team', 'Outcomes', 'Compliance', 'Other'\)\);/);
+ assert.match(sql,/alter table public\.kb_answers add column review_at timestamptz;/);
+ assert.match(sql,/alter table public\.kb_answers add column in_library boolean not null default false;/);
+ assert.match(sql,/create index kb_answers_library on public\.kb_answers\(org_id, updated_at desc, id\) where in_library;/);
+ // The three functions, with exact signatures.
+ for(const fn of ['kb_library_save\\(p_org uuid, p_user uuid, p_id uuid, p_revision integer, p_question text, p_answer text, p_category text, p_review_at timestamptz\\)','kb_library_promote\\(p_org uuid, p_user uuid, p_answer_id uuid, p_category text, p_review_at timestamptz\\)','kb_library_remove\\(p_org uuid, p_user uuid, p_answer_id uuid\\)'])assert.match(sql,new RegExp('create function public\\.'+fn));
+ // Every function enforces active org membership for owner, editor or reviewer.
+ assert.equal((sql.match(/perform public\.kb_require\(p_org, p_user, array\['owner', 'editor', 'reviewer'\]\);/g)||[]).length,3);
+ // The 200 cap lives in the save and the promote; a promote of an entry
+ // already in the library does not re-count it.
+ assert.equal((sql.match(/if n >= 200 then raise exception 'At most 200 answers in My answers per organization' using errcode = '22023'; end if;/g)||[]).length,2);
+ assert.ok(sql.includes("if not a.in_library then"));
+ // A new entry is approved at write time; an edit bumps the revision,
+ // re-approves the new text and drops the old citations; a promote
+ // never bumps the revision and requires the answer to be approved.
+ assert.ok(sql.includes('approved_revision, approved_by, approved_at, updated_by, category, review_at, in_library'));
+ assert.ok(sql.includes('revision = revision + 1, approved_revision = revision + 1'));
+ assert.ok(sql.includes('delete from public.kb_answer_citations where answer_id = a.id;'));
+ assert.ok(sql.includes("if a.approved_revision is distinct from a.revision then raise exception 'Only an approved answer can be saved to My answers' using errcode = '22023'; end if;"));
+ assert.ok(sql.includes("if p_category is null then p_category := a.category; end if;"));
+ assert.ok(sql.includes("if p_review_at is null then p_review_at := a.review_at; end if;"));
+ // Remove only clears the flag; the answer row and its citations stay.
+ assert.ok(sql.includes('update public.kb_answers set in_library = false, updated_at = now()'));
+ assert.ok(!sql.includes('delete from public.kb_answers'));
+ // Service-role-only functions, like the other kb_* functions.
+ for(const fn of ['kb_library_save','kb_library_promote','kb_library_remove'])assert.match(sql,new RegExp('grant execute on function public\\.'+fn+'\\([^)]*\\) to service_role;'));
+ // No new table is created, and pw_commit is not redefined: library
+ // saves go through these functions, and the project insert commits
+ // as the already-allowlisted 'evidence.suggested'.
+ assert.equal((sql.match(/create table /g)||[]).length,0);
+ assert.ok(!sql.includes('create or replace function public.pw_commit'));
+ assert.ok(!sql.includes('p_operation not in'));
+});
+
+test('feature 6: no migration is needed for pw_commit, and the insert reuses evidence.suggested',()=>{
+ const prior=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
+ const allowlist=s=>s.match(/if p_operation not in \(([^)]*)\)/)[1];
+ assert.ok(!allowlist(prior).includes('library'));
+ assert.ok(allowlist(prior).includes("'evidence.suggested'"));
+ const src=readFileSync(new URL('../netlify/functions/proposals.js',import.meta.url),'utf8');
+ assert.ok(src.includes("S.commit(config,user,p,state,'evidence.suggested',{requirementId:r.id})"));
+});
+
+test('feature 6: linking a library answer adds a suggested mapping that still needs review',()=>{
+ const state=core.initial('Grant X','Org',true);
+ state.requirements=[{id:'req-1',text:'Describe your mission',category:'Mission',mandatory:'Yes',status:'Needs Review',reviewReason:'',support:'needs review'}];
+ const next=core.apply(state,'linkEvidence',{requirementId:'req-1',evidence:{answerId:'ans-1',revision:2,question:'Describe your mission',text:'We house young adults.',citations:[]}},'user-1',{});
+ assert.equal(next.evidence.length,1);
+ assert.equal(next.evidence[0].decision,'suggested');
+ assert.equal(next.evidence[0].answerId,'ans-1');
+ assert.equal(next.evidence[0].revision,2);
+ assert.equal(next.evidence[0].reason,'Linked as a suggestion; a reviewer must accept or reject it.');
+ // The same answer revision cannot be linked twice to one requirement.
+ assert.throws(()=>core.apply(next,'linkEvidence',{requirementId:'req-1',evidence:{answerId:'ans-1',revision:2,question:'Describe your mission',text:'We house young adults.',citations:[]}},'user-1',{}),e=>e.status===409);
+ // A newer revision of the same answer is a different mapping, so the
+ // reviewer can insert it and compare; the old one stays put.
+ const newer=core.apply(next,'linkEvidence',{requirementId:'req-1',evidence:{answerId:'ans-1',revision:3,question:'Describe your mission',text:'We house young adults across Minnesota.',citations:[]}},'user-1',{});
+ assert.equal(newer.evidence.length,2);
+ assert.equal(newer.evidence[1].revision,3);
+});
+
+function libraryHarness(over={}) {
+ const state={
+  answers:[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved_revision:2,approved_by:'11111111-1111-4111-8111-111111111111',approved_at:'2026-12-01T00:00:00Z',category:'Mission',review_at:null,updated_at:'2026-12-02T00:00:00Z'}],
+  rpcs:[],...over,
+ };
+ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+ const calls=[];
+ const fetchMock=async(url,options={})=>{
+  calls.push({url,options});
+  const u=new URL(url);
+  if(u.pathname==='/auth/v1/user')return json({id:'11111111-1111-4111-8111-111111111111',email:'fixture@example.invalid',email_confirmed_at:'2026-01-01'});
+  if(u.pathname==='/rest/v1/kb_memberships')return json([{role:'editor'}]);
+  if(u.pathname==='/rest/v1/kb_answers')return json(state.answers);
+  if(u.pathname.startsWith('/rest/v1/rpc/')){
+   const name=u.pathname.split('/').pop();
+   const body=options.body?JSON.parse(options.body):{};
+   state.rpcs.push({name,body});
+   if(name==='kb_library_save')return json({id:body.p_id||'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',question:body.p_question,answer:body.p_answer,revision:(body.p_revision||0)+1,approved_revision:(body.p_revision||0)+1,category:body.p_category,review_at:body.p_review_at,in_library:true});
+   if(name==='kb_library_promote')return json({...state.answers[0],category:body.p_category||'Mission',review_at:body.p_review_at||null,in_library:true});
+   if(name==='kb_library_remove')return json(null);
+   throw Error('Unexpected RPC '+name);
+  }
+  throw Error('Unexpected test network request: '+u.hostname+u.pathname);
+ };
+ return {state,calls,fetchMock};
+}
+async function withLibraryEnv(fn){
+ const env={...process.env};
+ Object.assign(process.env,{KB_ENABLED:'true',SUPABASE_URL:'https://kb-test.invalid',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',SUPABASE_SERVICE_ROLE_KEY:'server-only',KB_WORKER_SECRET:'x'.repeat(48),KB_EMBEDDING_API_KEY:'private-embedding-key',KB_EMBEDDING_MODEL:'text-embedding-3-small',DEPLOY_PRIME_URL:'https://kb-demo.netlify.app'});
+ const originalFetch=global.fetch;
+ try{await fn();}finally{process.env=env;global.fetch=originalFetch;}
+}
+
+test('feature 6: knowledge library actions list, rank, save, promote and remove',async()=>{
+ await withLibraryEnv(async()=>{
+  const h=libraryHarness();
+  global.fetch=h.fetchMock;
+  const {createHandler}=require('../netlify/functions/knowledge');
+  const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const org='22222222-2222-4222-8222-222222222222';
+  const list=await post({action:'library',orgId:org});
+  assert.equal(list.statusCode,200);
+  assert.deepEqual(JSON.parse(list.body).entries,[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved:true,approvedBy:'11111111-1111-4111-8111-111111111111',approvedAt:'2026-12-01T00:00:00Z',category:'Mission',reviewAt:null,inLibrary:false,updatedAt:'2026-12-02T00:00:00Z'}]);
+  // A query ranks matches; an unrelated query returns nothing, never
+  // the whole library.
+  const ranked=await post({action:'library',orgId:org,query:'Describe the youth housing mission'});
+  assert.equal(ranked.statusCode,200);
+  assert.equal(JSON.parse(ranked.body).entries.length,1);
+  assert.equal(JSON.parse(ranked.body).entries[0].score,4);
+  const nomatch=await post({action:'library',orgId:org,query:'Quantum computing grants'});
+  assert.deepEqual(JSON.parse(nomatch.body).entries,[]);
+  // Save a directly-written entry: no citations, approved at write.
+  const saved=await post({action:'librarySave',orgId:org,id:null,revision:0,question:'  Describe your budget  ',answer:'Our budget is $500,000.',category:'Budget',reviewAt:'2027-01-15'});
+  assert.equal(saved.statusCode,200);
+  assert.deepEqual(h.state.rpcs.find(r=>r.name==='kb_library_save').body,{p_org:org,p_user:'11111111-1111-4111-8111-111111111111',p_id:null,p_revision:0,p_question:'Describe your budget',p_answer:'Our budget is $500,000.',p_category:'Budget',p_review_at:'2027-01-15'});
+  // Edit an entry: the stored revision is sent, so a stale edit fails
+  // at the RPC instead of silently overwriting.
+  const edited=await post({action:'librarySave',orgId:org,id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:2,question:'Describe your mission',answer:'We house young adults across Minnesota.',category:'Mission',reviewAt:null});
+  assert.equal(edited.statusCode,200);
+  assert.equal(h.state.rpcs.filter(r=>r.name==='kb_library_save')[1].body.p_review_at,null);
+  // Promote passes a null category through so the stored category is
+  // kept; remove returns {removed:true}.
+  const promoted=await post({action:'libraryPromote',orgId:org,answerId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',category:null,reviewAt:null});
+  assert.equal(promoted.statusCode,200);
+  assert.deepEqual(h.state.rpcs.find(r=>r.name==='kb_library_promote').body,{p_org:org,p_user:'11111111-1111-4111-8111-111111111111',p_answer_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',p_category:null,p_review_at:null});
+  const removed=await post({action:'libraryRemove',orgId:org,answerId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});
+  assert.equal(removed.statusCode,200);
+  assert.deepEqual(JSON.parse(removed.body),{removed:true});
+  assert.deepEqual(h.state.rpcs.find(r=>r.name==='kb_library_remove').body,{p_org:org,p_user:'11111111-1111-4111-8111-111111111111',p_answer_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});
+  // A bad category, a bad review date and an unexpected field are
+  // rejected before any library RPC runs.
+  const rpcsBefore=h.state.rpcs.length;
+  const badCat=await post({action:'librarySave',orgId:org,id:null,revision:0,question:'Q',answer:'A',category:'Finance',reviewAt:null});
+  assert.equal(badCat.statusCode,400);
+  const badDate=await post({action:'librarySave',orgId:org,id:null,revision:0,question:'Q',answer:'A',category:'Other',reviewAt:'2027-02-30'});
+  assert.equal(badDate.statusCode,400);
+  const extra=await post({action:'library',orgId:org,query:'mission',projectId:'33333333-3333-4333-8333-333333333333'});
+  assert.equal(extra.statusCode,400);
+  assert.equal(h.state.rpcs.length,rpcsBefore);
+ });
+});
+
+test('feature 6: insertLibraryAnswer inserts a suggested mapping and rejects anything not approved in this org',async()=>{
+ const env={...process.env};
+ for(const n of ['WORKSPACE','EVIDENCE','BUILDER','COLLABORATION','BID'])process.env['PROPOSAL_'+n+'_ENABLED']='true';
+ const S=require('../netlify/functions/lib/proposal-service');
+ const originalConfig=S.kb.configuration,originalAuth=S.kb.authenticate,originalKbRpc=S.kb.rpc,originalDatabase=S.kb.database,originalWorkspace=S.workspace,originalRecordTrace=S.recordTrace;
+ S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'});
+ const USER='11111111-1111-4111-8111-111111111111',ORG='22222222-2222-4222-8222-222222222222',PROJECT='33333333-3333-4333-8333-333333333333',ANSWER='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',CHUNK='cccccccc-cccc-4ccc-8ccc-cccccccccccc',DOC='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+ const grantState=core.initial('Grant X','Org',true);
+ grantState.requirements=[{id:'req-1',stableId:'R-1',text:'Describe your organization mission and youth housing program',category:'Mission',mandatory:'Yes',status:'Needs Review',reviewReason:'',support:'needs review'}];
+ const projectRow={id:PROJECT,org_id:ORG,revision:1,evidence_epoch:0,created_by:USER,updated_at:'2026-12-07T00:00:00.000Z',state:grantState};
+ const answerRow={id:ANSWER,question:'Describe your mission',answer:'We house young adults across Minnesota.',revision:2,approved_revision:2,kb_answer_citations:[{chunk_id:CHUNK}]};
+ const chunkRow={id:CHUNK,content:'We house young adults across Minnesota.',page:1,section:null,document_id:DOC};
+ const docRow={id:DOC,file_name:'mission.txt',sha256:'a'.repeat(64)};
+ let answerOverride=null,commits=[];
+ // The service's project/member/commit calls go through kb.rpc and
+ // kb.database internally, so both are mocked here: kb.rpc closes over
+ // the local database function, so mocking kb.database alone cannot
+ // intercept the RPCs.
+ S.kb.rpc=async(c,name,args)=>{
+  if(name==='pw_admit')return null;
+  if(name==='pw_require')return structuredClone(projectRow);
+  if(name==='pw_people')return [];
+  if(name==='pw_commit'){commits.push(args);return {...projectRow,state:args.p_state,revision:projectRow.revision+1};}
+  throw Error('Unexpected RPC '+name);
+ };
+ S.kb.database=async(c,path,options={})=>{
+  if(path.startsWith('pw_members?'))return [{user_id:USER,role:'manager',email_opt_in:true}];
+  if(path.startsWith('kb_memberships?'))return [{user_id:USER,role:'owner'}];
+  if(path.startsWith('kb_answers?'))return answerOverride!==null?answerOverride:[answerRow];
+  if(path.startsWith('kb_chunks?'))return [chunkRow];
+  if(path.startsWith('kb_documents?'))return [docRow];
+  throw Error('Unexpected db path '+path);
+ };
+ S.workspace=async(c,user,p)=>({project:p});
+ S.recordTrace=async()=>{};
+ const createHandler=require('../netlify/functions/proposals').createHandler;
+ const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ const base={action:'insertLibraryAnswer',projectId:PROJECT,revision:1,evidenceEpoch:0,requirementId:'req-1',answerId:ANSWER};
+ try{
+  const ok=await post(base);
+  assert.equal(ok.statusCode,200);
+  assert.equal(commits.length,1);
+  assert.equal(commits[0].p_operation,'evidence.suggested');
+  assert.deepEqual(commits[0].p_details,{requirementId:'req-1'});
+  const mapping=commits[0].p_state.evidence[0];
+  assert.equal(mapping.decision,'suggested');
+  assert.equal(mapping.answerId,ANSWER);
+  assert.equal(mapping.revision,2);
+  assert.equal(mapping.text,'We house young adults across Minnesota.');
+  assert.equal(mapping.citations.length,1);
+  assert.equal(mapping.citations[0].fileName,'mission.txt');
+  // A citation-free library entry inserts with no citations.
+  answerOverride=[{...answerRow,kb_answer_citations:[]}];
+  commits=[];
+  const free=await post(base);
+  assert.equal(free.statusCode,200);
+  assert.deepEqual(commits[0].p_state.evidence[0].citations,[]);
+  answerOverride=null;
+  // An unapproved answer, an answer from another organization and a
+  // missing requirement are all unavailable, never inserted.
+  answerOverride=[{...answerRow,approved_revision:1}];
+  assert.equal((await post(base)).statusCode,404);
+  answerOverride=[];
+  assert.equal((await post(base)).statusCode,404);
+  answerOverride=null;
+  assert.equal((await post({...base,requirementId:'req-9'})).statusCode,404);
+  // A bad answer id and an unexpected field are rejected before any
+  // library lookup runs.
+  assert.equal((await post({...base,answerId:'not-a-uuid'})).statusCode,400);
+  assert.equal((await post({...base,surprise:true})).statusCode,400);
+  // The same revision twice is a duplicate, not a second suggestion.
+  grantState.evidence=[{id:'e1',requirementId:'req-1',answerId:ANSWER,revision:2,question:'Describe your mission',text:'We house young adults across Minnesota.',citations:[],decision:'suggested',reason:'',stale:false}];
+  assert.equal((await post(base)).statusCode,409);
+  assert.equal(commits.length,1);
+ }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.kb.rpc=originalKbRpc;S.kb.database=originalDatabase;S.workspace=originalWorkspace;S.recordTrace=originalRecordTrace;process.env=env;}
+});
+
+test('feature 6: workspace dashboard lists My answers with create, edit and remove, and the Evidence tab picks and saves',()=>{
+ const wsHtml=readFileSync(new URL('../workspace.html',import.meta.url),'utf8');
+ assert.ok(wsHtml.includes('id="answers-library"'));
+ assert.ok(wsHtml.includes('id="answers-library-status"'));
+ assert.ok(wsHtml.includes('id="answers-library-list"'));
+ assert.ok(wsHtml.includes('At most 200 entries per organization'));
+ assert.ok(wsHtml.includes('included in every Grant plan'));
+ const librarySection=wsHtml.slice(wsHtml.indexOf('id="answers-library"'),wsHtml.indexOf('<h2>Your projects</h2>'));
+ assert.ok(!librarySection.includes('—'));
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes('async function loadAnswersLibrary()'));
+ assert.ok(ws.includes("knowledge({action:'library',orgId})"));
+ assert.ok(ws.includes("knowledge({action:'librarySave',orgId:org.org_id,id:entry.id,revision:entry.revision,question,answer,category:catSel.value,reviewAt:revInput.value||null})"));
+ assert.ok(ws.includes("knowledge({action:'libraryRemove',orgId:org.org_id,answerId:entry.id})"));
+ assert.ok(ws.includes("knowledge({action:'library',orgId:view.project.org_id,query:r.text})"));
+ assert.ok(ws.includes("mutate('insertLibraryAnswer',{requirementId:r.id,answerId:m.id})"));
+ assert.ok(ws.includes("knowledge({action:'libraryPromote',orgId:view.project.org_id,answerId:e.answerId,category:catSel.value,reviewAt:null})"));
+ assert.ok(ws.includes('A newer revision exists in My answers'));
+ assert.ok(ws.includes("button('Reusable answers'"));
+ assert.ok(ws.includes("button(savedEntry?'Update in My answers':'Save to My answers'"));
+ assert.ok(ws.includes('void loadAnswersLibrary();'));
+ assert.ok(ws.includes('loadAnswersLibrary().catch(e=>message(e.message,true))'));
+ // The picker only runs on grant projects, and the insert message says
+ // the mapping still needs review.
+ assert.ok(ws.includes('if(s.grant&&canWrite())'));
+ assert.ok(ws.includes('Reusable answer inserted as a suggestion. Review it below before accepting.'));
+ // New copy carries no em dash.
+ for(const snippet of ['Reusable answers could not be loaded','No reusable answers match this requirement yet','A newer revision exists in My answers','Answer saved as a new revision']){
+  const at=ws.indexOf(snippet);
+  assert.ok(at>=0,snippet);
+  assert.ok(!ws.slice(at,at+snippet.length+200).includes('—'),snippet);
+ }
+ const helpers=readFileSync(new URL('../assets/ui-helpers.mjs',import.meta.url),'utf8');
+ assert.ok(helpers.includes('export const ANSWER_CATEGORIES = ["Mission","Programs","Budget","Team","Outcomes","Compliance","Other"];'));
+ const kbPage=readFileSync(new URL('../knowledge.html',import.meta.url),'utf8');
+ assert.ok(kbPage.includes('My answers on the proposal workspace'));
+ assert.ok(kbPage.includes('href="/workspace.html"'));
+ const kbJs=readFileSync(new URL('../assets/knowledge.mjs',import.meta.url),'utf8');
+ assert.ok(kbJs.includes("api({action:'libraryPromote',orgId:org,answerId:a.id,category:null,reviewAt:null})"));
+ assert.ok(kbJs.includes("button('Save to My answers'"));
+ const pricing=readFileSync(new URL('../pricing.html',import.meta.url),'utf8');
+ const grants=pricing.slice(pricing.indexOf('<section id="grants">'),pricing.indexOf('<section id="grant-starter">'));
+ assert.ok(grants.includes('The reusable answers library is included in every Grant plan.'));
+ assert.ok(!grants.includes('—'));
+});

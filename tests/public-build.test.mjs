@@ -225,6 +225,10 @@ test("grant mode: pricing grants section, homepage grant search, compare pages, 
   assert.match(pricing, /A payment card is required at Stripe checkout/);
   assert.match(pricing, /Do you train AI on my documents\?/);
   assert.match(pricing, /Can I get an invoice or pay by purchase order\?/);
+  // Feature 6 (Dec 8, 2026): the reusable answers library is included
+  // in every Grant plan, in one line on the line the plans already
+  // share. No price change: the plan amounts above are untouched.
+  assert.match(pricing, /Every plan includes the same capabilities; only the volume changes\. The reusable answers library is included in every Grant plan\./);
 
   const homepage = await readFile(new URL("dist/index.html", root), "utf8");
   assert.match(homepage, /<form class="grant-search" action="\/opportunities\/grants" method="get" role="search">/);

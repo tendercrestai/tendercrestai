@@ -276,6 +276,14 @@ export const PIPELINE_TASK_TYPES = ["Full Proposal","LOI","Report","Cultivation"
 export function pipelineTaskType(stored) {
   return PIPELINE_TASK_TYPES.includes(stored) ? stored : "General";
 }
+// Reusable answers library categories (Feature 6, Dec 8, 2026): the same
+// fixed seven as the server in lib/grant-answers.js and the kb_answers
+// category check. An entry saved without a category reads back as Other,
+// as does a damaged value.
+export const ANSWER_CATEGORIES = ["Mission","Programs","Budget","Team","Outcomes","Compliance","Other"];
+export function answerCategory(stored) {
+  return ANSWER_CATEGORIES.includes(stored) ? stored : "Other";
+}
 // Next open task, same rule as the server summary in proposal-core.js:
 // earliest due date first, no due date last, then creation order (the
 // stored task order; Array sort is stable, so equal keys keep it). Done

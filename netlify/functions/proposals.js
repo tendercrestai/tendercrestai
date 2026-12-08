@@ -216,6 +216,34 @@ function createHandler(adapters={}){return async event=>{
    const flagged=core.candidateFlags(found,values);const state=core.apply(p.state,'linkEvidence',{requirementId:r.id,evidence:{answerId:flagged.answerId,revision:flagged.revision,question:flagged.question,text:flagged.text,citations:flagged.citations||[]}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
    const saved=await S.commit(config,user,p,state,'evidence.reviewed',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,await S.workspace(config,user,saved));
   }
+  if(action==='insertLibraryAnswer'){
+   // Reusable answers library (Feature 6): insert one library entry as
+   // a suggested evidence mapping for a requirement. The lookup is
+   // permission-enforced the same way linkEvidence is: only an approved
+   // library entry from this project's organization can be inserted,
+   // whatever the caller sends, and a citation-free entry (written
+   // directly in My answers) inserts with no citations. The mapping
+   // goes in as 'suggested' through the existing linkEvidence core
+   // action, so a reviewer must still accept or reject it in the
+   // Evidence tab; nothing is auto-inserted and nothing bypasses
+   // review. It commits as 'evidence.suggested', already allowlisted
+   // by pw_commit, so no new commit operation exists. pw_commit
+   // re-validates the exact approved revision and text at commit time.
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','requirementId','answerId']);S.enabled('evidence');const r=p.state.requirements.find(r=>r.id===data.requirementId);if(!r)kb.fail(404,'Requirement unavailable.');
+   const rows=await S.db(config,'kb_answers?id=eq.'+kb.uuid(data.answerId)+'&org_id=eq.'+p.org_id+'&in_library=eq.true&select=id,question,answer,revision,approved_revision,kb_answer_citations(chunk_id)');
+   const found=rows[0];
+   if(!found||found.approved_revision!==found.revision)kb.fail(404,'Library answer is not available to this project.');
+   const chunkIds=(found.kb_answer_citations||[]).map(c=>c.chunk_id).filter(Boolean);
+   let citations=[];
+   if(chunkIds.length){
+    const chunks=await S.db(config,'kb_chunks?id=in.('+chunkIds.map(encodeURIComponent).join(',')+')&org_id=eq.'+p.org_id+'&select=id,content,page,section,document_id');
+    const docIds=[...new Set(chunks.map(c=>c.document_id).filter(Boolean))];
+    const docs=docIds.length?await S.db(config,'kb_documents?id=in.('+docIds.map(encodeURIComponent).join(',')+')&org_id=eq.'+p.org_id+'&select=id,file_name,sha256'):[];
+    citations=chunks.map(c=>{const d=docs.find(d=>d.id===c.document_id);return {id:c.id,documentId:c.document_id||null,fileName:d?d.file_name:'',page:c.page??null,section:c.section?String(c.section).slice(0,200):null,quote:String(c.content||'').slice(0,1000),sha256:d?d.sha256:null};});
+   }
+   const state=core.apply(p.state,'linkEvidence',{requirementId:r.id,evidence:{answerId:found.id,revision:found.revision,question:found.question,text:found.answer,citations}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
+   const saved=await S.commit(config,user,p,state,'evidence.suggested',{requirementId:r.id});await S.recordTrace(config,saved,user.id,r.id);return kb.reply(200,await S.workspace(config,user,saved));
+  }
   if(action==='generate'||action==='export'||action==='retryJob'){
    kb.exact(data,['action','projectId','revision','evidenceEpoch','sectionId','requestKey','draft','jobId','mode','consent']);S.enabled('builder');let job;
    if(action==='retryJob'){const rows=await S.db(config,'pw_jobs?id=eq.'+kb.uuid(data.jobId)+'&project_id=eq.'+p.id+'&requested_by=eq.'+user.id+'&select=*');job=rows[0];if(!job||!['Failed','Pending','Processing'].includes(job.status))kb.fail(409,'No retryable job found.');if(job.attempts>=3)kb.fail(409,'No attempts remaining (3 of 3). Generate a new job instead.');}
