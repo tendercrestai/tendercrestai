@@ -48,6 +48,11 @@ function createHandler(adapters={}){return async event=>{
    kb.exact(data,['action','orgId','title','company','grant']);const state=core.initial(data.title,data.company,data.grant===true);const id=await S.rpc(config,'create',{p_org:kb.uuid(data.orgId),p_user:user.id,p_title:state.title,p_state:state});return kb.reply(200,{id});
   }
   if(action==='clientUsage'){kb.exact(data,['action']);return kb.reply(200,await require('./lib/client-usage').clientUsage(config,user,token));}
+  // Grant deadline reminders (Feature 4): the org-level on/off toggle,
+  // default on. Org-scoped, so it runs before the project load below; the
+  // SQL function enforces organization owner/editor. No new commit
+  // operation, so pw_commit needs no change for this toggle.
+  if(action==='grantReminders'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid grant reminder setting.');await S.rpc(config,'grant_reminders',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
   const readActions=['browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport'];const p=await S.project(config,user,data.projectId,(readActions.includes(action)||upgrade.READ.has(action))?undefined:writable);const memberRows=await S.members(config,p,user),me=memberRows.find(m=>m.user_id===user.id);if(!me)kb.fail(403,'Project access was removed.');const reviewer=['manager','reviewer'].includes(me.role)&&['owner','reviewer'].includes(me.orgRole);
   const enhanced=await upgrade.handle(data,{config,user,p,me,reviewer,expected});if(enhanced)return enhanced;
   if(action==='referenceGuidance'){

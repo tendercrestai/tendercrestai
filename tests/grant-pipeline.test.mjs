@@ -57,7 +57,8 @@ test('pipeline save validates the deadline and the task list',()=>{
  assert.throws(()=>core.apply(s,'pipeline',{status:'Application In Progress',deadline:null,tasks:[{title:'  '}]},'u'),e=>e.status===400);
  assert.throws(()=>core.apply(s,'pipeline',{status:'Application In Progress',deadline:null,tasks:[{title:'Ok',due:'2026-13-01'}]},'u'),e=>e.status===400);
  const kept=core.apply(s,'pipeline',{status:'Application In Progress',deadline:null,tasks:[{title:'Confirm eligibility',done:true},{title:'Get budget signed off',due:'2026-12-01'}]},'u').pipeline.tasks;
- assert.deepEqual(kept,[{title:'Confirm eligibility',done:true,due:null},{title:'Get budget signed off',done:false,due:'2026-12-01'}]);
+ // Feature 4: a task saved without a type reads back as General.
+ assert.deepEqual(kept,[{title:'Confirm eligibility',done:true,due:null,type:'General'},{title:'Get budget signed off',done:false,due:'2026-12-01',type:'General'}]);
 });
 
 test('turning a project into a grant starts its pipeline and records the funding agency',()=>{
@@ -73,7 +74,7 @@ test('pipeline summary counts done tasks and defaults missing state',()=>{
  assert.deepEqual(core.pipelineSummary(core.initial('RFP','Org')),{status:'Considering',deadline:null,done:0,total:0,amount:null,nextTask:null});
  const s=core.initial('Grant X','Org',true);
  s.pipeline={status:'In review',deadline:'2026-12-15',tasks:[{title:'A',done:true},{title:'B',done:false},{title:'C',done:true}]};
- assert.deepEqual(core.pipelineSummary(s),{status:'In review',deadline:'2026-12-15',done:2,total:3,amount:null,nextTask:{title:'B',due:null}});
+ assert.deepEqual(core.pipelineSummary(s),{status:'In review',deadline:'2026-12-15',done:2,total:3,amount:null,nextTask:{title:'B',due:null,type:'General'}});
  // A damaged pipeline object never breaks the board: unknown stage and
  // non-list tasks fall back, and an unreadable deadline is passed through
  // for the client countdown to state as no close date.
@@ -124,7 +125,7 @@ test('list returns a pipeline summary for grant projects only',async()=>{
   const [grant,rfp]=v.projects;
   assert.equal(grant.grant,true);
   // The stored old stage Drafting reads back as its mapped new stage.
-  assert.deepEqual(grant.pipeline,{status:'Application In Progress',deadline:'2026-12-15',done:1,total:2,amount:200000,nextTask:{title:'B',due:null}});
+  assert.deepEqual(grant.pipeline,{status:'Application In Progress',deadline:'2026-12-15',done:1,total:2,amount:200000,nextTask:{title:'B',due:null,type:'General'}});
   assert.equal(grant.grantNotice,'123456');
   assert.equal(grant.agency,'Fictional Agency Name');
   assert.equal(grant.bidDecision,'pursue');

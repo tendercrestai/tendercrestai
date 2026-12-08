@@ -269,10 +269,17 @@ export function pipelineCountdown(deadline) {
   return pluralDays(left) + " left";
 }
 // --- My Grants board: next task and CSV export (Feature 3, Dec 8, 2026) --
+// Task types (Feature 4, Dec 8, 2026): the same fixed twelve as the
+// server in proposal-core.js. A task saved before this feature carries no
+// type and reads back as General, as does a damaged value.
+export const PIPELINE_TASK_TYPES = ["Full Proposal","LOI","Report","Cultivation","Application","Payment Request","Contract/Agreement","Site Visit","Communications","Event","General","Other"];
+export function pipelineTaskType(stored) {
+  return PIPELINE_TASK_TYPES.includes(stored) ? stored : "General";
+}
 // Next open task, same rule as the server summary in proposal-core.js:
 // earliest due date first, no due date last, then creation order (the
 // stored task order; Array sort is stable, so equal keys keep it). Done
-// tasks are skipped. Returns {title, due} or null when nothing is open.
+// tasks are skipped. Returns {title, due, type} or null when nothing is open.
 export function nextPipelineTask(tasks) {
   const open = (Array.isArray(tasks) ? tasks : []).filter((t) => t && typeof t === "object" && t.done !== true);
   if (!open.length) return null;
@@ -285,7 +292,7 @@ export function nextPipelineTask(tasks) {
     return 0;
   });
   const t = sorted[0];
-  return {title: String(t.title || ""), due: typeof t.due === "string" && t.due ? t.due : null};
+  return {title: String(t.title || ""), due: typeof t.due === "string" && t.due ? t.due : null, type: pipelineTaskType(t.type)};
 }
 export function nextTaskCell(nextTask) {
   if (!nextTask) return "";

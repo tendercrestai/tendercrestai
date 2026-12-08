@@ -339,7 +339,7 @@ test('feature 2: My Grants board card offers the funder dossier for the linked g
 });
 
 // --- Feature 3: My Grants pipeline, ten stages, amount, next task, CSV ---
-import {nextPipelineTask,buildGrantsCsv,csvCell,daysLeft} from '../assets/ui-helpers.mjs';
+import {nextPipelineTask,PIPELINE_TASK_TYPES,pipelineTaskType,buildGrantsCsv,csvCell,daysLeft} from '../assets/ui-helpers.mjs';
 
 test('feature 3: the ten stages are accepted on save and the old six map on read',()=>{
  const s=core.initial('Grant X','Org',true);
@@ -373,14 +373,14 @@ test('feature 3: nextTask is the earliest open task by due date, then creation o
  assert.equal(summary([]),null);
  assert.equal(summary([{title:'A',done:true},{title:'B',done:true}]),null);
  // Earliest due date first; done tasks are skipped.
- assert.deepEqual(summary([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'},{title:'Done early',done:true,due:'2026-11-01'}]),{title:'Early',due:'2026-12-01'});
+ assert.deepEqual(summary([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'},{title:'Done early',done:true,due:'2026-11-01'}]),{title:'Early',due:'2026-12-01',type:'General'});
  // No due date sorts last, in creation order.
- assert.deepEqual(summary([{title:'No date first'},{title:'Dated',due:'2026-12-01'},{title:'No date second'}]),{title:'Dated',due:'2026-12-01'});
- assert.deepEqual(summary([{title:'First undated'},{title:'Second undated'}]),{title:'First undated',due:null});
+ assert.deepEqual(summary([{title:'No date first'},{title:'Dated',due:'2026-12-01'},{title:'No date second'}]),{title:'Dated',due:'2026-12-01',type:'General'});
+ assert.deepEqual(summary([{title:'First undated'},{title:'Second undated'}]),{title:'First undated',due:null,type:'General'});
  // Same due date keeps creation order.
- assert.deepEqual(summary([{title:'First',due:'2026-12-01'},{title:'Second',due:'2026-12-01'}]),{title:'First',due:'2026-12-01'});
+ assert.deepEqual(summary([{title:'First',due:'2026-12-01'},{title:'Second',due:'2026-12-01'}]),{title:'First',due:'2026-12-01',type:'General'});
  // The client helper follows the same rule as the server summary.
- assert.deepEqual(nextPipelineTask([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'}]),{title:'Early',due:'2026-12-01'});
+ assert.deepEqual(nextPipelineTask([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'}]),{title:'Early',due:'2026-12-01',type:'General'});
  assert.equal(nextPipelineTask([{title:'A',done:true}]),null);
  assert.equal(nextPipelineTask(null),null);
 });
@@ -457,7 +457,7 @@ test('feature 3: board and Pipeline card show amount and next task, and the stag
  assert.ok(ws.includes("const PIPELINE_STATUSES=['Considering','Planned','LOI In Progress','LOI Submitted','Application In Progress','Application Submitted','Declined','Abandoned','Awarded-Active','Awarded-Closed']"));
  assert.ok(ws.includes("PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'}"));
  assert.ok(ws.includes("if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)))"));
- assert.ok(ws.includes("if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.title"));
+ assert.ok(ws.includes("if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.type+' · '+pl.nextTask.title"));
  assert.ok(ws.includes("Award ceiling (USD)"));
  assert.ok(ws.includes("grantAwardCeiling:value"));
  assert.ok(ws.includes("nextPipelineTask(pl.tasks)"));
@@ -481,4 +481,163 @@ test('feature 3: no migration is needed for the stage change',()=>{
  const sql=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
  const allowlist=sql.match(/if p_operation not in \(([^)]*)\)/)[1];
  for(const stage of [...core.PIPELINE_STATUSES,'Drafting','In review','Submitted','Awarded','Not awarded'])assert.ok(!allowlist.includes("'"+stage+"'"),stage);
+});
+
+// --- Feature 4: typed tasks and deadline reminders (7/3/1 days) ---
+
+test('feature 4: the twelve task types are the scope list, in order, on server and client',()=>{
+ assert.deepEqual(core.PIPELINE_TASK_TYPES,['Full Proposal','LOI','Report','Cultivation','Application','Payment Request','Contract/Agreement','Site Visit','Communications','Event','General','Other']);
+ assert.deepEqual(PIPELINE_TASK_TYPES,core.PIPELINE_TASK_TYPES);
+ assert.equal(core.pipelineTaskType('LOI'),'LOI');
+ assert.equal(core.pipelineTaskType('Contract/Agreement'),'Contract/Agreement');
+ assert.equal(pipelineTaskType('Site Visit'),'Site Visit');
+ // A missing or damaged type reads back as General, never as blank.
+ assert.equal(core.pipelineTaskType(undefined),'General');
+ assert.equal(core.pipelineTaskType(null),'General');
+ assert.equal(core.pipelineTaskType('Urgent'),'General');
+ assert.equal(pipelineTaskType('Urgent'),'General');
+});
+
+test('feature 4: pipeline save accepts all twelve types, defaults a missing type to General, rejects an unknown type',()=>{
+ const s=core.initial('Grant X','Org',true);
+ for(const type of core.PIPELINE_TASK_TYPES){
+  const saved=core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Do it',type}]},'u');
+  assert.equal(saved.pipeline.tasks[0].type,type);
+ }
+ const missing=core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Old task'}]},'u');
+ assert.equal(missing.pipeline.tasks[0].type,'General');
+ const nulled=core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Old task',type:null}]},'u');
+ assert.equal(nulled.pipeline.tasks[0].type,'General');
+ for(const bad of ['Urgent','full proposal','LOI ',123,{}])assert.throws(()=>core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Do it',type:bad}]},'u'),e=>e.status===400);
+ // A task saved before this PR (no type) reads back as General through
+ // the state normalizer and the summary, without rewriting the stored task.
+ const stored=core.initial('Grant X','Org',true);
+ stored.pipeline={status:'Considering',deadline:null,tasks:[{title:'Old task',done:false,due:null}]};
+ assert.equal(core.pipelineState(stored).tasks[0].type,'General');
+ assert.equal(core.pipelineSummary(stored).nextTask.type,'General');
+ assert.equal('type' in stored.pipeline.tasks[0],false);
+ stored.pipeline.tasks[0].type='Bogus';
+ assert.equal(core.pipelineState(stored).tasks[0].type,'General');
+});
+
+test('feature 4: the next task carries its type, still ordered by due date then creation order',()=>{
+ const summary=tasks=>core.pipelineSummary({pipeline:{status:'Considering',deadline:null,tasks}}).nextTask;
+ assert.deepEqual(summary([{title:'Late',type:'Report',due:'2026-12-20'},{title:'Early',type:'LOI',due:'2026-12-01'}]),{title:'Early',due:'2026-12-01',type:'LOI'});
+ assert.deepEqual(summary([{title:'Undated',type:'Cultivation'}]),{title:'Undated',due:null,type:'Cultivation'});
+ // The client helper follows the same rule as the server summary.
+ assert.deepEqual(nextPipelineTask([{title:'Late',type:'Report',due:'2026-12-20'},{title:'Early',type:'LOI',due:'2026-12-01'}]),{title:'Early',due:'2026-12-01',type:'LOI'});
+ assert.equal(nextPipelineTask([{title:'Done',type:'LOI',done:true}]),null);
+});
+
+test('feature 4: board and Pipeline card show and set the type, and the notifications list labels grant reminders',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // The Pipeline card shows each task type, offers a per-task type select,
+ // and offers a type select on the add-task form (default General).
+ assert.ok(ws.includes("const label=node('span',t.type+' · '+t.title"));
+ assert.ok(ws.includes("typeSel.setAttribute('aria-label','Task type for '+t.title)"));
+ assert.ok(ws.includes("for(const ty of PIPELINE_TASK_TYPES)typeSel.append(new Option(ty,ty))"));
+ assert.ok(ws.includes("{...x,type:typeSel.value}"));
+ assert.ok(ws.includes("select(addTask,'Task type',PIPELINE_TASK_TYPES,'General')"));
+ assert.ok(ws.includes("const type=f.querySelector('select')?.value||'General'"));
+ assert.ok(ws.includes("{title,type,done:false,due:null}"));
+ // The board Next Task line and the card Next Task line show the type.
+ assert.ok(ws.includes("'Next task: '+pl.nextTask.type+' · '+pl.nextTask.title"));
+ assert.ok(ws.includes("'Next task: '+nextTask.type+' · '+nextTask.title"));
+ // A grant close-date reminder is labelled as one in the notifications list.
+ assert.ok(ws.includes("n.kind==='grant-due'?'Grant close date reminder'"));
+ // The org-level toggle sits beside the per-project email preference,
+ // calls the grantReminders action, and is editable only for org
+ // owners/editors; other members see the current setting as text.
+ assert.ok(ws.includes("form(parent,'Grant deadline reminders'"));
+ assert.ok(ws.includes("api({action:'grantReminders',orgId:view.project.org_id,enabled:grantOpt.checked})"));
+ assert.ok(ws.includes("Send grant close date reminders for this organization (7, 3 and 1 days before the close date, plus a close date passed notice)"));
+ assert.ok(ws.includes("if(['owner','editor'].includes(orgEntry.role))"));
+ assert.ok(ws.includes("Grant deadline reminders for this organization are '+(grantOn?'on':'off')"));
+ assert.ok(ws.includes("orgEntry.kb_organizations.grant_reminders_enabled"));
+});
+
+test('feature 4: migration adds the org toggle column, default on, and the toggle function',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208020000_pw_reminders_grant_deadlines.sql',import.meta.url),'utf8');
+ assert.match(sql,/alter table public\.kb_organizations add column grant_reminders_enabled boolean not null default true;/);
+ assert.match(sql,/create function public\.pw_grant_reminders\(p_org uuid,p_user uuid,p_enabled boolean\) returns void/);
+ assert.match(sql,/perform public\.kb_require\(p_org,p_user,array\['owner','editor'\]\);/);
+ assert.match(sql,/update public\.kb_organizations set grant_reminders_enabled=p_enabled where id=p_org;/);
+ assert.match(sql,/revoke all on function public\.pw_grant_reminders\(uuid,uuid,boolean\) from public,anon,authenticated;/);
+ assert.match(sql,/grant execute on function public\.pw_grant_reminders\(uuid,uuid,boolean\) to service_role;/);
+});
+
+test('feature 4: migration extends pw_reminders with 7/3/1-day and passed grant reminders, keeping the old due-date insert',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208020000_pw_reminders_grant_deadlines.sql',import.meta.url),'utf8');
+ const old=readFileSync(new URL('../supabase/migrations/20261023160000_integrated_proposal_workspace.sql',import.meta.url),'utf8');
+ // The original due-date insert is preserved verbatim.
+ assert.ok(sql.includes("select p.id,m.user_id,'due:'||(x.item->>'id')||':'||day,'reminder'"));
+ assert.ok(sql.includes("where p.archived_at is null and x.item->>'dueAt'<=day and x.item->>'status' not in ('approved','Compliant')"));
+ assert.ok(sql.includes("order by p.id,x.item->>'id',m.user_id limit 500 on conflict(project_id,user_id,event_key) do nothing;"));
+ // The old function returned only the due-date count; the new one sums all three inserts.
+ assert.ok(!sql.includes("get diagnostics affected=row_count;return affected;"));
+ assert.equal((sql.match(/get diagnostics inserted=row_count;affected:=affected\+inserted;/g)||[]).length,3);
+ assert.ok(sql.includes("return affected;"));
+ // Grant inserts: one row per threshold per grant per member, gated on
+ // the org toggle, grant projects only, close date only.
+ assert.ok(sql.includes("'grant-due:'||p.id||':'||t.days,'grant-due'"));
+ assert.ok(sql.includes("cross join (values (7),(3),(1)) t(days)"));
+ assert.ok(sql.includes("((p.state->'pipeline'->>'deadline')::date - day::date)=t.days"));
+ assert.ok(sql.includes("'grant-due:'||p.id||':passed','grant-due'"));
+ assert.ok(sql.includes("((p.state->'pipeline'->>'deadline')::date - day::date)<0"));
+ assert.ok(sql.includes("(p.state->>'grant')::boolean is true"));
+ assert.ok(sql.includes("coalesce(o.grant_reminders_enabled,true)"));
+ // Dedupe: the same threshold is never inserted twice for a grant, even
+ // if the close date is edited after it was sent.
+ assert.ok(sql.includes("and not exists(select 1 from public.pw_notifications n where n.project_id=p.id and n.user_id=m.user_id and n.event_key='grant-due:'||p.id||':'||t.days)"));
+ assert.ok(sql.includes("and not exists(select 1 from public.pw_notifications n where n.project_id=p.id and n.user_id=m.user_id and n.event_key='grant-due:'||p.id||':passed')"));
+ assert.ok(sql.includes("order by p.id,m.user_id,t.days limit 500 on conflict(project_id,user_id,event_key) do nothing;"));
+ assert.ok(sql.includes("order by p.id,m.user_id limit 500 on conflict(project_id,user_id,event_key) do nothing;"));
+ // A damaged stored close date cannot fail the whole reminder run.
+ assert.ok(sql.includes("(p.state->'pipeline'->>'deadline') ~ '^\\d{4}-\\d{2}-\\d{2}$'"));
+ // Reminders are created by the scheduled function, not by a workspace
+ // save: the migration does not redefine pw_commit or its allowlist.
+ assert.ok(!sql.includes('create or replace function public.pw_commit'));
+ assert.ok(!sql.includes("p_operation not in")); 
+ // The function is redefined, not newly granted: create or replace keeps
+ // the service-role-only grant from the original migration.
+ assert.ok(sql.includes("create or replace function public.pw_reminders() returns integer"));
+ assert.ok(old.includes("create function public.pw_reminders() returns integer"));
+});
+
+test('feature 4: grantReminders action saves the org toggle without loading a project',async()=>{
+ const env={...process.env};
+ process.env.PROPOSAL_WORKSPACE_ENABLED='true';
+ const S=require('../netlify/functions/lib/proposal-service');
+ const originalConfig=S.kb.configuration,originalAuth=S.kb.authenticate,originalRpc=S.rpc;
+ S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'});
+ const calls=[];
+ S.rpc=async(c,name,args)=>{calls.push({name,args});return null;};
+ const createHandler=require('../netlify/functions/proposals').createHandler;
+ try{
+  const on=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true})});
+  assert.equal(on.statusCode,200);
+  assert.deepEqual(JSON.parse(on.body),{saved:true,enabled:true});
+  const off=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:false})});
+  assert.equal(off.statusCode,200);
+  assert.deepEqual(JSON.parse(off.body),{saved:true,enabled:false});
+  // Only the admit check and the toggle RPC ran: no project was loaded.
+  assert.deepEqual(calls.map(c=>c.name),['admit','grant_reminders','admit','grant_reminders']);
+  assert.deepEqual(calls[1].args,{p_org:'22222222-2222-4222-8222-222222222222',p_user:'11111111-1111-4111-8111-111111111111',p_enabled:true});
+  assert.equal(calls[3].args.p_enabled,false);
+  // A non-boolean toggle value and an unexpected field are rejected.
+  const bad=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:'yes'})});
+  assert.equal(bad.statusCode,400);
+  const extra=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true,projectId:'33333333-3333-4333-8333-333333333333'})});
+  assert.equal(extra.statusCode,400);
+ }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.rpc=originalRpc;process.env=env;}
+});
+
+test('feature 4: organizations list carries the grant reminders toggle, and no new cron schedule is added',()=>{
+ const src=readFileSync(new URL('../netlify/functions/knowledge.js',import.meta.url),'utf8');
+ assert.ok(src.includes("kb_organizations(id,name,grant_reminders_enabled)"));
+ const toml=readFileSync(new URL('../netlify.toml',import.meta.url),'utf8');
+ // The hourly workspace-reminders schedule is the only reminder schedule;
+ // no new scheduled function is added for grant reminders.
+ assert.ok(toml.includes('[functions."workspace-reminders-scheduled"]'));
+ assert.ok(!toml.includes('grant-reminders-scheduled'));
 });
