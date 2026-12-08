@@ -107,6 +107,42 @@ const PIPELINE_STATUSES=['Considering','Drafting','In review','Submitted','Award
 function defaultPipeline(){return {status:'Considering',deadline:null,tasks:[]};}
 function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:PIPELINE_STATUSES.includes(p.status)?p.status:'Considering',deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object'):[]};}
 function pipelineSummary(state){const p=pipelineState(state);return {status:p.status,deadline:p.deadline,done:p.tasks.filter(t=>t.done===true).length,total:p.tasks.length};}
+// Prospecting assistant run (Feature 1, Dec 8, 2026): stored on the
+// project state JSON as state.grantAssistant, no new table. The run holds
+// the description, the clarifying answers and the matched opportunity ids.
+// A re-run replaces the whole object; the pipeline object is never touched
+// here, so re-running never changes pipeline stages or tasks. The commit
+// operation is 'assistant.updated'; the pw_commit allowlist entry for it
+// is a separate migration, not this feature.
+const ASSISTANT_FUNDING_USES=['Project/Program','General Operating','Capital','Other'];
+const ASSISTANT_ORG_TYPES=['Nonprofit','Government','Education','Other'];
+const ASSISTANT_SIZE_BANDS=['none','under-25k','25k-100k','100k+'];
+const ASSISTANT_GEOGRAPHY_KINDS=['nationwide','state','county'];
+const ASSISTANT_MAX_MATCHES=25;
+function normalizeAssistantRun(p,user){
+ if(!p||typeof p!=='object')kb.fail(400,'Save an assistant run with a description, answers, matches and a project name.');
+ const description=text(p.description,2000);
+ const projectName=text(p.projectName,200);
+ const answers=p.answers===undefined?{}:p.answers;
+ if(!answers||typeof answers!=='object'||Array.isArray(answers))kb.fail(400,'Answer the clarifying questions or skip them.');
+ for(const k of Object.keys(answers))if(!['fundingUse','orgType','size','geography'].includes(k))kb.fail(400,'Unexpected assistant answer.');
+ const blank=v=>v===undefined||v===null||v==='';
+ const fundingUse=blank(answers.fundingUse)?null:answers.fundingUse;
+ if(fundingUse!==null&&!ASSISTANT_FUNDING_USES.includes(fundingUse))kb.fail(400,'Choose a funding use: Project/Program, General Operating, Capital or Other.');
+ const orgType=blank(answers.orgType)?null:answers.orgType;
+ if(orgType!==null&&!ASSISTANT_ORG_TYPES.includes(orgType))kb.fail(400,'Choose an organization type: Nonprofit, Government, Education or Other.');
+ let size=blank(answers.size)?null:answers.size;
+ if(size==='no-minimum'||size==='no-maximum')size='none';
+ if(size!==null&&!ASSISTANT_SIZE_BANDS.includes(size))kb.fail(400,'Choose a grant size band or skip the question.');
+ let geography=null;const g=answers.geography;
+ if(g!==undefined&&g!==null&&g!==''){
+  if(typeof g==='string'){if(!ASSISTANT_GEOGRAPHY_KINDS.includes(g))kb.fail(400,'Choose nationwide, one state or one county.');geography={kind:g,place:null};}
+  else if(typeof g==='object'&&!Array.isArray(g)){if(!ASSISTANT_GEOGRAPHY_KINDS.includes(g.kind))kb.fail(400,'Choose nationwide, one state or one county.');const place=g.place===undefined||g.place===null?null:g.place;if(place!==null&&(typeof place!=='string'||place.length>200||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(place)))kb.fail(400,'State or county names are up to 200 characters.');geography={kind:g.kind,place:place&&place.trim()?place.trim():null};}
+  else kb.fail(400,'Choose nationwide, one state or one county.');
+ }
+ if(!Array.isArray(p.matches)||p.matches.length>ASSISTANT_MAX_MATCHES||p.matches.some(m=>typeof m!=='string'||!/^\d{1,12}$/.test(m)))kb.fail(400,'Keep at most 25 matched grants, each a Grants.gov opportunity id.');
+ return {description,answers:{fundingUse,orgType,size,geography},matches:[...p.matches],projectName,updatedAt:new Date().toISOString(),updatedBy:user};
+}
 function readinessState(s){const r=(s&&s.readiness&&typeof s.readiness==='object'&&!Array.isArray(s.readiness))?s.readiness:{};return {items:(r.items&&typeof r.items==='object'&&!Array.isArray(r.items))?r.items:{},corrections:(r.corrections&&typeof r.corrections==='object'&&!Array.isArray(r.corrections))?r.corrections:{},manual:Array.isArray(r.manual)?r.manual:[]};}
 function readinessKindFor(r){if(r.category==='Attachment')return 'document';if(r.category==='Submission')return /\bform\b/i.test(r.text||'')?'form':'instruction';return 'requirement';}
 function readinessSources(r){return (r.sources||[]).map(src=>({document:src.document||src.document_name||'Source unavailable',section:src.section||null,page:src.page??null,quote:src.quote||''}));}
@@ -494,7 +530,7 @@ function applyAmendmentChange(s,amendment,change,actor){
   const t=ensureTrace(r);traceHistoryPush(t,{action:'amendment-removal-confirmed',actor,reason:'Removal confirmed in amendment version '+version+'. The requirement and its history are kept in this project.',requirementRevision:r.revision});
  }
 }
-function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,pipeline:grant===true?defaultPipeline():null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
+function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
 // A Submission/Attachment/Evaluation requirement is procedural (satisfied
 // by describing how the instruction is met, not by Knowledge Library
 // evidence) only when its text names no substantive company content. The
@@ -901,6 +937,9 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   const tasks=p.tasks.map(t=>{if(!t||typeof t!=='object'||Array.isArray(t))kb.fail(400,'Each pipeline task needs a title.');return {title:text(t.title,200),done:t.done===true,due:t.due===undefined||t.due===null||t.due==='' ? null : date(t.due)};});
   s.pipeline={status:p.status,deadline,tasks,updatedBy:user,updatedAt:new Date().toISOString()};
  }
+ // Prospecting assistant run save: the whole run is replaced, so a re-run
+ // replaces the match list and never touches the pipeline object above.
+ else if(action==='assistantRun'){s.grantAssistant=normalizeAssistantRun(p,user);}
  // Simple budget table + narrative (Grant Mode N1, capped): line items and a
  // justification narrative only. No indirect-cost rates, modular budgets,
  // multi-year schedules or sub-awards. Stored on the project state JSON.
@@ -913,4 +952,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,defaultPipeline,pipelineState,pipelineSummary};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,defaultPipeline,pipelineState,pipelineSummary,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};

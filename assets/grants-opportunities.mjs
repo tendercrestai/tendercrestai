@@ -57,7 +57,7 @@ function render(){
   if(item.status==='forecasted')card.append(node('p','Forecasted: announced, not yet open. The full NOFO may not be published yet.'));
   card.append(node('p','Eligibility and award amounts are on the original grant page. Check them before drafting.'));
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const shred=node('a','Shred this');shred.className='button secondary';shred.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
-  const start=node('a','Start a grant proposal');start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';start.href=signedIn===true?workspaceGrantUrl(item):shred.href;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred.href;});};
+  const start=grantStartLink(item,'Start a grant proposal');
   const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
   const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
@@ -69,3 +69,62 @@ $('grants-form').onsubmit=e=>{e.preventDefault();page=0;void search();};$('grant
 // search box links here with a GET form.
 const initialKeyword=new URLSearchParams(location.search).get('keyword');if(initialKeyword)$('grants-keyword').value=initialKeyword.slice(0,100);
 void search();
+
+// --- Plain-language prospecting assistant (Feature 1) ---
+// Step 1 is the free-text description; step 2 is four optional questions.
+// Matches come from the server-side assistant action, ranked with a cited
+// reason per match. Saving a match reuses the same Start-a-grant-proposal
+// link as the feed, so signed-out users land on the shredder as today and
+// a saved match starts at Considering on the My Grants board.
+function grantStartLink(item,label){
+ const shred='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
+ const start=node('a',label);start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';start.href=signedIn===true?workspaceGrantUrl(item):shred;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred;});};
+ return start;
+}
+let assistantRun=null;
+function assistantAnswers(){
+ const geo=$('assistant-geography').value||null;
+ const place=$('assistant-place').value.trim()||null;
+ return {fundingUse:$('assistant-funding-use').value||null,orgType:$('assistant-org-type').value||null,size:$('assistant-size').value||null,geography:geo?{kind:geo,place:geo==='nationwide'?null:place}:null};
+}
+function renderAssistantResults(d){
+ const box=$('assistant-results');box.replaceChildren();
+ if(!d.matches.length){box.append(node('p',d.message||'No grants in the live feed matched. Try broader wording or skip more questions.'));return;}
+ box.append(node('p',d.matches.length+' matching grant'+(d.matches.length===1?'':'s')+', best match first. Verify the deadline, eligibility and attachments on the original grant before you apply.'));
+ for(const match of d.matches){
+  const item=match.item,card=node('article');card.className='notice-card';
+  card.append(node('p','Federal Grants · Grants.gov'),node('h2',item.title),node('p',item.agency),node('p','Opportunity number: '+item.number),node('p','Status: '+(item.status==='forecasted'?'Forecasted: announced, not yet open':'Posted: open now')),node('p','Posted: '+sourceDate(item.posted)),node('p',closeLine(item)));
+  const left=daysLeft(item.deadline);
+  if(left!==null)card.append(node('p',left<0?'Close date passed. Verify the current status on Grants.gov.':left===0?'Closes today.':left<=14?('Closing soon: '+left+(left===1?' day':' days')+' left.'):left+' days left.'));
+  card.append(node('p','Why we matched this grant to you:'));
+  const reasons=node('ul');for(const reason of match.reasons)reasons.append(node('li',reason));card.append(reasons);
+  const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';
+  const actions=node('div');actions.className='actions';actions.append(original,grantStartLink(item,'Save to My Grants'));card.append(actions);box.append(card);
+ }
+}
+$('assistant-description').oninput=()=>{$('assistant-count').textContent=$('assistant-description').value.length+' of 2,000 characters';};
+$('assistant-form').onsubmit=async e=>{
+ e.preventDefault();
+ const description=$('assistant-description').value.trim();
+ if(!description){$('assistant-status').textContent='Describe your program first.';return;}
+ const button=e.target.querySelector('button[type=submit]');button.disabled=true;$('assistant-status').textContent='Finding matching grants…';$('assistant-results').replaceChildren();$('assistant-project').hidden=true;
+ try{
+  const answers=assistantAnswers();
+  const d=await api({action:'assistant',description,answers},'grants-opportunities');
+  assistantRun={description,answers,matches:d.matches.map(m=>m.item.id),projectName:d.suggestedName};
+  $('assistant-project-name').value=d.suggestedName||'';
+  $('assistant-project').hidden=false;
+  $('assistant-status').textContent=d.matches.length?('Found '+d.matches.length+' matching grant'+(d.matches.length===1?'':'s')+'.'):(d.message||'No matches found.');
+  renderAssistantResults(d);
+ }catch(error){assistantRun=null;$('assistant-status').textContent=error.message;}
+ finally{button.disabled=false;}
+};
+$('assistant-save-project').onclick=()=>{
+ if(!assistantRun)return;
+ const name=$('assistant-project-name').value.trim();
+ if(!name){$('assistant-status').textContent='Enter a project name first.';return;}
+ assistantRun.projectName=name;
+ if(signedIn!==true){location.href='/tools/shredder';return;}
+ try{sessionStorage.setItem('tendercrest.grantAssistantRun',JSON.stringify(assistantRun));}catch{/* Private mode: the workspace opens without the saved run. */}
+ location.href='/workspace.html?grant=1&title='+encodeURIComponent(name.slice(0,200))+'&assistant=1';
+};
