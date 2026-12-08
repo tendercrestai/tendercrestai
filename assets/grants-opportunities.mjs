@@ -62,14 +62,19 @@ function workspaceGrantUrl(item) {
  // show the agency on the My Grants board. A grant with no close date
  // passes an empty deadline and the user fills it in on the project. The
  // feed placeholder 'Agency not supplied' is not a real agency and is
- // left out instead of being stored.
+ // left out instead of being stored. The award ceiling is known only
+ // after the user opens the award amounts on the card: the detail fetch
+ // stashes it on the feed item, and the link carries it only then. A
+ // grant with no stated ceiling passes nothing, and the ceiling is never
+ // guessed.
  const agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';
- return '/workspace.html?grant=1&notice=' + encodeURIComponent(item.id) + '&title=' + encodeURIComponent(item.title.slice(0, 200)) + '&deadline=' + encodeURIComponent(item.deadline||'') + '&agency=' + encodeURIComponent(agency);
+ const ceiling=typeof item.awardCeiling==='number'&&Number.isFinite(item.awardCeiling)&&item.awardCeiling>=0?String(item.awardCeiling):'';
+ return '/workspace.html?grant=1&notice=' + encodeURIComponent(item.id) + '&title=' + encodeURIComponent(item.title.slice(0, 200)) + '&deadline=' + encodeURIComponent(item.deadline||'') + '&agency=' + encodeURIComponent(agency) + (ceiling?'&ceiling='+encodeURIComponent(ceiling):'');
 }
 function applyGrantStartHrefs() {
  if (signedIn !== true) return;
  for (const a of document.querySelectorAll('.grant-start')) {
-  a.href = '/workspace.html?grant=1&notice=' + encodeURIComponent(a.dataset.notice || '') + '&title=' + encodeURIComponent(a.dataset.title || '') + '&deadline=' + encodeURIComponent(a.dataset.deadline || '') + '&agency=' + encodeURIComponent(a.dataset.agency || '');
+  a.href = workspaceGrantUrl({id:a.dataset.notice||'',title:a.dataset.title||'',deadline:a.dataset.deadline||'',agency:a.dataset.agency||'',awardCeiling:a.dataset.ceiling!==undefined&&a.dataset.ceiling!==''?Number(a.dataset.ceiling):null});
  }
 }
 void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); });
@@ -89,7 +94,13 @@ function render(){
   card.append(node('p','Eligibility and award amounts are on the original grant page. Check them before drafting.'));
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const shred=node('a','Shred this');shred.className='button secondary';shred.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
   const start=grantStartLink(item,'Start a grant proposal');
-  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
+  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
+  // Stash the feed-stated ceiling on the feed item so the Start link can
+  // carry it to the workspace, where project creation saves it as the
+  // pipeline amount. The link href and the click route agree: both read
+  // workspaceGrantUrl(item), so update the href here too.
+  if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
+  const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
   const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await api({action:'dossier',notice:item.id},'grants-opportunities');renderDossier(card,d);funder.remove();}catch(error){funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}};
   const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts,funder);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
@@ -110,7 +121,7 @@ void search();
 // a saved match starts at Considering on the My Grants board.
 function grantStartLink(item,label){
  const shred='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
- const start=node('a',label);start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';start.href=signedIn===true?workspaceGrantUrl(item):shred;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred;});};
+ const start=node('a',label);start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';if(typeof item.awardCeiling==='number')start.dataset.ceiling=String(item.awardCeiling);start.href=signedIn===true?workspaceGrantUrl(item):shred;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred;});};
  return start;
 }
 let assistantRun=null;

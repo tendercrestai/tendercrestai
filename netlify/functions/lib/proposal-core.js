@@ -97,16 +97,39 @@ const READINESS_STATUSES=['not-started','in-progress','needs-review','done','not
 const READINESS_KINDS=['requirement','document','form','instruction','other'];
 const READINESS_MANUAL_LIMIT=200;
 const READINESS_SCOPE_NOTE='Readiness covers only the supplied and successfully processed materials. It does not certify compliance and does not guarantee readiness.';
-// My Grants board stages (Dec 7, 2026): one pipeline object inside the
-// project state JSON, no new table. A grant project starts at Considering
-// with no close date and no tasks; the board reads the summary below, and
-// the per-project Pipeline card replaces the whole object through the
-// pipeline save action. Older or non-grant projects carry no pipeline
-// object and read back as the same default, never as an error.
-const PIPELINE_STATUSES=['Considering','Drafting','In review','Submitted','Awarded','Not awarded'];
+// My Grants board stages (Dec 7, 2026; extended to 10 on Dec 8, 2026):
+// one pipeline object inside the project state JSON, no new table. A grant
+// project starts at Considering with no close date and no tasks; the board
+// reads the summary below, and the per-project Pipeline card replaces the
+// whole object through the pipeline save action. Older or non-grant
+// projects carry no pipeline object and read back as the same default,
+// never as an error.
+// Stage mapping, old 6 to new 10 (Dec 8, 2026): Considering stays;
+// Drafting becomes Application In Progress; Submitted becomes Application
+// Submitted; Awarded becomes Awarded-Active; Not awarded becomes Declined.
+// "In review" is NOT in the new 10: it stays as a display-only legacy
+// alias, so a project stored as In review keeps showing "In review" until
+// the user re-stages it. The stage select and the save validation offer
+// and accept only the 10; a stored old stage is mapped on read (below),
+// never rewritten in place, so no project silently changes meaning: the
+// stored value only changes when the user saves the pipeline again.
+const PIPELINE_STATUSES=['Considering','Planned','LOI In Progress','LOI Submitted','Application In Progress','Application Submitted','Declined','Abandoned','Awarded-Active','Awarded-Closed'];
+const PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'};
+const PIPELINE_LEGACY_DISPLAY_STATUSES=['In review'];
+function pipelineStage(stored){if(PIPELINE_STATUSES.includes(stored))return stored;if(PIPELINE_LEGACY_DISPLAY_STATUSES.includes(stored))return stored;if(Object.hasOwn(PIPELINE_STAGE_MAP,stored))return PIPELINE_STAGE_MAP[stored];return 'Considering';}
 function defaultPipeline(){return {status:'Considering',deadline:null,tasks:[]};}
-function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:PIPELINE_STATUSES.includes(p.status)?p.status:'Considering',deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object'):[]};}
-function pipelineSummary(state){const p=pipelineState(state);return {status:p.status,deadline:p.deadline,done:p.tasks.filter(t=>t.done===true).length,total:p.tasks.length};}
+function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:pipelineStage(p.status),deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object'):[]};}
+// Next open task: earliest due date first, tasks with no due date last,
+// then creation order (the stored task order; Array sort is stable, so
+// equal keys keep it). Done tasks are skipped. Returns {title, due} or
+// null when nothing is open. The board and the Pipeline card show it.
+function nextPipelineTask(tasks){const open=(Array.isArray(tasks)?tasks:[]).filter(t=>t&&typeof t==='object'&&t.done!==true);if(!open.length)return null;const sorted=[...open].sort((a,b)=>{const da=typeof a.due==='string'&&a.due?a.due:null,db=typeof b.due==='string'&&b.due?b.due:null;if(da&&db)return da.localeCompare(db);if(da)return -1;if(db)return 1;return 0;});const t=sorted[0];return {title:String(t.title||''),due:typeof t.due==='string'&&t.due?t.due:null};}
+// Award ceiling (Dec 8, 2026): the feed-stated ceiling where the feed
+// states one, else null, never guessed. Stored on the project state JSON
+// as state.grantAwardCeiling, set through the settings action, so no
+// migration is needed.
+function grantAwardCeiling(state){const v=state&&state.grantAwardCeiling;return typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;}
+function pipelineSummary(state){const p=pipelineState(state);return {status:p.status,deadline:p.deadline,done:p.tasks.filter(t=>t.done===true).length,total:p.tasks.length,amount:grantAwardCeiling(state),nextTask:nextPipelineTask(p.tasks)};}
 // Prospecting assistant run (Feature 1, Dec 8, 2026): stored on the
 // project state JSON as state.grantAssistant, no new table. The run holds
 // the description, the clarifying answers and the matched opportunity ids.
@@ -530,7 +553,7 @@ function applyAmendmentChange(s,amendment,change,actor){
   const t=ensureTrace(r);traceHistoryPush(t,{action:'amendment-removal-confirmed',actor,reason:'Removal confirmed in amendment version '+version+'. The requirement and its history are kept in this project.',requirementRevision:r.revision});
  }
 }
-function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
+function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,grantAwardCeiling:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
 // A Submission/Attachment/Evaluation requirement is procedural (satisfied
 // by describing how the instruction is met, not by Knowledge Library
 // evidence) only when its text names no substantive company content. The
@@ -925,13 +948,15 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   traceHistoryPush(ensureTrace(dup),{action:'duplicate-merged',actor:user,keeperStableId:keeperStable,reason,requirementRevision:dup.revision});
   traceHistoryPush(ensureTrace(keeper),{action:'duplicate-merged-into',actor:user,duplicateStableId:dup.stableId||stableRequirementId(dup),reason,requirementRevision:keeper.revision});
  }
- else if(action==='settings'){s.title=text(p.title,200);s.company={name:text(p.company,200),accent:/^#[a-f0-9]{6}$/i.test(p.accent)?p.accent:'#1d4ed8'};if(p.draftLanguage!==undefined)s.draftLanguage=normalizeDraftLanguage(p.draftLanguage);if(p.grant!==undefined){if(typeof p.grant!=='boolean')kb.fail(400,'Grant must be true or false.');s.grant=p.grant;if(p.grant===false)s.grantNotice=null;if(p.grant===true&&!s.pipeline)s.pipeline=defaultPipeline();}if(p.grantNotice!==undefined){if(p.grantNotice!==null&&!/^\d{1,12}$/.test(p.grantNotice))kb.fail(400,'Grant opportunity number must be 1 to 12 digits.');s.grantNotice=p.grantNotice;}if(p.grantAgency!==undefined){if(p.grantAgency!==null&&typeof p.grantAgency!=='string')kb.fail(400,'Grant agency must be text.');s.grantAgency=p.grantAgency===null?null:text(p.grantAgency,200,true);}}
+ else if(action==='settings'){s.title=text(p.title,200);s.company={name:text(p.company,200),accent:/^#[a-f0-9]{6}$/i.test(p.accent)?p.accent:'#1d4ed8'};if(p.draftLanguage!==undefined)s.draftLanguage=normalizeDraftLanguage(p.draftLanguage);if(p.grant!==undefined){if(typeof p.grant!=='boolean')kb.fail(400,'Grant must be true or false.');s.grant=p.grant;if(p.grant===false){s.grantNotice=null;s.grantAwardCeiling=null;}if(p.grant===true&&!s.pipeline)s.pipeline=defaultPipeline();}if(p.grantNotice!==undefined){if(p.grantNotice!==null&&!/^\d{1,12}$/.test(p.grantNotice))kb.fail(400,'Grant opportunity number must be 1 to 12 digits.');s.grantNotice=p.grantNotice;}if(p.grantAgency!==undefined){if(p.grantAgency!==null&&typeof p.grantAgency!=='string')kb.fail(400,'Grant agency must be text.');s.grantAgency=p.grantAgency===null?null:text(p.grantAgency,200,true);}if(p.grantAwardCeiling!==undefined){if(p.grantAwardCeiling!==null&&(typeof p.grantAwardCeiling!=='number'||!Number.isFinite(p.grantAwardCeiling)||p.grantAwardCeiling<0))kb.fail(400,'Grant award ceiling must be a number from 0 up, or empty to clear it.');s.grantAwardCeiling=p.grantAwardCeiling;}}
  else if(action==='pipeline'){
   // My Grants board save: the whole pipeline object is replaced, so the
   // Pipeline card always sends the current stage, deadline and tasks
-  // together. Validated like settings: the stage must be one of the six,
+  // together. Validated like settings: the stage must be one of the ten
+  // (the legacy display alias "In review" is never accepted on save; a
+  // project stored as In review must be re-staged to one of the ten),
   // the deadline a real date or empty, task titles capped, at most 50 tasks.
-  if(!PIPELINE_STATUSES.includes(p.status))kb.fail(400,'Choose a pipeline stage: Considering, Drafting, In review, Submitted, Awarded or Not awarded.');
+  if(!PIPELINE_STATUSES.includes(p.status))kb.fail(400,'Choose a pipeline stage: Considering, Planned, LOI In Progress, LOI Submitted, Application In Progress, Application Submitted, Declined, Abandoned, Awarded-Active or Awarded-Closed.');
   const deadline=p.deadline===undefined||p.deadline===null||p.deadline==='' ? null : date(p.deadline);
   if(!Array.isArray(p.tasks)||p.tasks.length>50)kb.fail(400,'Keep at most 50 pipeline tasks per grant.');
   const tasks=p.tasks.map(t=>{if(!t||typeof t!=='object'||Array.isArray(t))kb.fail(400,'Each pipeline task needs a title.');return {title:text(t.title,200),done:t.done===true,due:t.due===undefined||t.due===null||t.due==='' ? null : date(t.due)};});
@@ -952,4 +977,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,defaultPipeline,pipelineState,pipelineSummary,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};

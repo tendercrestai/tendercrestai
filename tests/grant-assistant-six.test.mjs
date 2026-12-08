@@ -125,10 +125,10 @@ test('feature 1: assistant run is saved on the project and a re-run never touche
  assert.equal(withRun.grantAssistant.description,'Youth housing in Minnesota');
  assert.deepEqual(withRun.grantAssistant.matches,['1234567']);
  assert.deepEqual(withRun.pipeline,{status:'Considering',deadline:null,tasks:[]});
- const staged=core.apply(withRun,'pipeline',{status:'Drafting',deadline:'2026-12-15',tasks:[{title:'Confirm eligibility'}]},'user-1');
+ const staged=core.apply(withRun,'pipeline',{status:'Application In Progress',deadline:'2026-12-15',tasks:[{title:'Confirm eligibility'}]},'user-1');
  const rerun=core.apply(staged,'assistantRun',{description:'Youth housing in Minnesota, updated',answers:{},matches:['1234568'],projectName:'Youth housing'},'user-1');
  assert.deepEqual(rerun.grantAssistant.matches,['1234568']);
- assert.equal(rerun.pipeline.status,'Drafting');
+ assert.equal(rerun.pipeline.status,'Application In Progress');
  assert.equal(rerun.pipeline.deadline,'2026-12-15');
  assert.equal(rerun.pipeline.tasks.length,1);
  assert.throws(()=>core.apply(fresh,'assistantRun',{description:'x',answers:{},matches:['not-a-number'],projectName:'X'},'u'),e=>e.status===400);
@@ -336,4 +336,149 @@ test('feature 2: My Grants board card offers the funder dossier for the linked g
  assert.ok(src.includes("call('grants-opportunities',{action:'dossier',notice:p.grantNotice})"));
  assert.ok(src.includes('renderBoardDossier'));
  assert.ok(src.includes('Funder history could not be loaded'));
+});
+
+// --- Feature 3: My Grants pipeline, ten stages, amount, next task, CSV ---
+import {nextPipelineTask,buildGrantsCsv,csvCell,daysLeft} from '../assets/ui-helpers.mjs';
+
+test('feature 3: the ten stages are accepted on save and the old six map on read',()=>{
+ const s=core.initial('Grant X','Org',true);
+ // Each old stage reads back as its mapped new stage, except In review,
+ // which displays as-is until the user re-stages it.
+ const mapped={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined','In review':'In review'};
+ for(const [oldStage,mappedStage] of Object.entries(mapped)){
+  const stored=core.initial('Grant X','Org',true);
+  stored.pipeline={status:oldStage,deadline:null,tasks:[]};
+  assert.equal(core.pipelineState(stored).status,mappedStage);
+  assert.equal(core.pipelineSummary(stored).status,mappedStage);
+  // Reading never rewrites the stored value: it only changes when the
+  // user saves the pipeline again.
+  assert.equal(stored.pipeline.status,oldStage);
+ }
+ // The mapping is spelled out in the core, not just in the test.
+ assert.deepEqual(core.PIPELINE_STAGE_MAP,{Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'});
+ assert.deepEqual(core.PIPELINE_LEGACY_DISPLAY_STATUSES,['In review']);
+ // Saving an old stage is rejected; the legacy display alias is rejected
+ // too. Saving a mapped new stage works.
+ for(const oldStage of Object.keys(mapped)){
+  if(oldStage==='Considering')continue;
+  assert.throws(()=>core.apply(s,'pipeline',{status:oldStage,deadline:null,tasks:[]},'u'),e=>e.status===400);
+ }
+ const saved=core.apply(s,'pipeline',{status:'LOI In Progress',deadline:null,tasks:[]},'u');
+ assert.equal(saved.pipeline.status,'LOI In Progress');
+});
+
+test('feature 3: nextTask is the earliest open task by due date, then creation order',()=>{
+ const summary=tasks=>core.pipelineSummary({pipeline:{status:'Considering',deadline:null,tasks}}).nextTask;
+ assert.equal(summary([]),null);
+ assert.equal(summary([{title:'A',done:true},{title:'B',done:true}]),null);
+ // Earliest due date first; done tasks are skipped.
+ assert.deepEqual(summary([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'},{title:'Done early',done:true,due:'2026-11-01'}]),{title:'Early',due:'2026-12-01'});
+ // No due date sorts last, in creation order.
+ assert.deepEqual(summary([{title:'No date first'},{title:'Dated',due:'2026-12-01'},{title:'No date second'}]),{title:'Dated',due:'2026-12-01'});
+ assert.deepEqual(summary([{title:'First undated'},{title:'Second undated'}]),{title:'First undated',due:null});
+ // Same due date keeps creation order.
+ assert.deepEqual(summary([{title:'First',due:'2026-12-01'},{title:'Second',due:'2026-12-01'}]),{title:'First',due:'2026-12-01'});
+ // The client helper follows the same rule as the server summary.
+ assert.deepEqual(nextPipelineTask([{title:'Late',due:'2026-12-20'},{title:'Early',due:'2026-12-01'}]),{title:'Early',due:'2026-12-01'});
+ assert.equal(nextPipelineTask([{title:'A',done:true}]),null);
+ assert.equal(nextPipelineTask(null),null);
+});
+
+test('feature 3: pipelineSummary amount is the ceiling or null, never guessed',()=>{
+ const s=core.initial('Grant X','Org',true);
+ assert.equal(core.pipelineSummary(s).amount,null);
+ s.grantAwardCeiling=200000;
+ assert.equal(core.pipelineSummary(s).amount,200000);
+ s.grantAwardCeiling=0;
+ assert.equal(core.pipelineSummary(s).amount,0);
+ // A damaged stored value reads back as null, never as a number.
+ s.grantAwardCeiling='200000';
+ assert.equal(core.pipelineSummary(s).amount,null);
+ s.grantAwardCeiling=-5;
+ assert.equal(core.pipelineSummary(s).amount,null);
+});
+
+test('feature 3: grantAwardCeiling validation in settings',()=>{
+ const base={title:'Grant X',company:'Org',accent:'#1d4ed8'};
+ const s=core.initial('Grant X','Org',true);
+ assert.equal(core.apply(s,'settings',{...base,grantAwardCeiling:250000},'u').grantAwardCeiling,250000);
+ assert.equal(core.apply(s,'settings',{...base,grantAwardCeiling:0},'u').grantAwardCeiling,0);
+ assert.equal(core.apply(s,'settings',{...base,grantAwardCeiling:250000.5},'u').grantAwardCeiling,250000.5);
+ // Null clears it; leaving it out leaves it alone.
+ assert.equal(core.apply(s,'settings',{...base,grantAwardCeiling:null},'u').grantAwardCeiling,null);
+ const kept=core.apply(core.apply(s,'settings',{...base,grantAwardCeiling:250000},'u'),'settings',{...base},'u');
+ assert.equal(kept.grantAwardCeiling,250000);
+ for(const bad of [-1,'250000',NaN,Infinity,{},[]])assert.throws(()=>core.apply(s,'settings',{...base,grantAwardCeiling:bad},'u'),e=>e.status===400);
+ // Turning a project back into an RFP clears the ceiling with the notice.
+ const cleared=core.apply(core.apply(s,'settings',{...base,grantAwardCeiling:250000},'u'),'settings',{...base,grant:false},'u');
+ assert.equal(cleared.grantAwardCeiling,null);
+ assert.equal(cleared.grantNotice,null);
+});
+
+test('feature 3: settings endpoint accepts grantAwardCeiling',()=>{
+ const src=readFileSync(new URL('../netlify/functions/proposals.js',import.meta.url),'utf8');
+ assert.ok(src.includes("'grantAwardCeiling'"));
+});
+
+test('feature 3: CSV cells escape quotes, commas and newlines',()=>{
+ assert.equal(csvCell('plain'),'plain');
+ assert.equal(csvCell('with, comma'),'"with, comma"');
+ assert.equal(csvCell('with "quote"'),'"with ""quote"""');
+ assert.equal(csvCell('line one\nline two'),'"line one\nline two"');
+ assert.equal(csvCell(null),'');
+ assert.equal(csvCell(undefined),'');
+ assert.equal(csvCell(200000),'200000');
+ assert.equal(csvCell(0),'0');
+});
+
+test('feature 3: CSV builder exports exactly the filtered rows with nine columns',()=>{
+ const left=daysLeft('2026-12-15');
+ const rows=[
+  {title:'Grant X',agency:'Fictional Agency Name',grantNotice:'123456',pipeline:{status:'Application In Progress',deadline:'2026-12-15',done:1,total:2,amount:200000,nextTask:{title:'Write LOI, draft 2',due:'2026-12-01'}}},
+  {title:'Grant Y, "quoted"',agency:'',grantNotice:'',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount:null,nextTask:null}},
+ ];
+ const csv=buildGrantsCsv(rows);
+ assert.ok(csv.endsWith('\r\n'));
+ const lines=csv.slice(0,-2).split('\r\n');
+ assert.equal(lines.length,3);
+ assert.equal(lines[0],'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total');
+ assert.equal(lines[1],'Grant X,Fictional Agency Name,123456,Application In Progress,2026-12-15,'+left+',200000,"Write LOI, draft 2 (due 2026-12-01)",1/2');
+ assert.equal(lines[2],'"Grant Y, ""quoted""",,,Considering,,,,,0/0');
+ // An empty board exports the header only, and a missing pipeline reads
+ // as a blank row, never as an error.
+ assert.equal(buildGrantsCsv([]),'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
+ const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(0,-2).split('\r\n');
+ assert.equal(blank[1],'Grant Z,,,,,,,,0/0');
+});
+
+test('feature 3: board and Pipeline card show amount and next task, and the stage filter offers the ten',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes("const PIPELINE_STATUSES=['Considering','Planned','LOI In Progress','LOI Submitted','Application In Progress','Application Submitted','Declined','Abandoned','Awarded-Active','Awarded-Closed']"));
+ assert.ok(ws.includes("PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'}"));
+ assert.ok(ws.includes("if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)))"));
+ assert.ok(ws.includes("if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.title"));
+ assert.ok(ws.includes("Award ceiling (USD)"));
+ assert.ok(ws.includes("grantAwardCeiling:value"));
+ assert.ok(ws.includes("nextPipelineTask(pl.tasks)"));
+ assert.ok(ws.includes("buildGrantsCsv(boardFiltered)"));
+ assert.ok(ws.includes("params.get('ceiling')"));
+ assert.ok(ws.includes('settingsFields.grantAwardCeiling=value'));
+ const html=readFileSync(new URL('../workspace.html',import.meta.url),'utf8');
+ for(const stage of core.PIPELINE_STATUSES)assert.ok(html.includes('<option>'+stage+'</option>'),stage);
+ assert.ok(!html.includes('<option>Drafting</option>'));
+ assert.ok(!html.includes('<option>In review</option>'));
+ assert.ok(!html.includes('<option>Submitted</option>'));
+ assert.ok(!html.includes('<option>Awarded</option>'));
+ assert.ok(!html.includes('<option>Not awarded</option>'));
+ assert.ok(html.includes('id="grants-csv"'));
+ assert.ok(html.includes('Download CSV'));
+});
+
+test('feature 3: no migration is needed for the stage change',()=>{
+ // pw_commit allowlists save operations, never stage values: the latest
+ // definition carries no stage name, and stages live in state JSON.
+ const sql=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
+ const allowlist=sql.match(/if p_operation not in \(([^)]*)\)/)[1];
+ for(const stage of [...core.PIPELINE_STATUSES,'Drafting','In review','Submitted','Awarded','Not awarded'])assert.ok(!allowlist.includes("'"+stage+"'"),stage);
 });

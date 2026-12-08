@@ -268,6 +268,63 @@ export function pipelineCountdown(deadline) {
   if (left <= 7) return "Closing soon: " + pluralDays(left) + " left";
   return pluralDays(left) + " left";
 }
+// --- My Grants board: next task and CSV export (Feature 3, Dec 8, 2026) --
+// Next open task, same rule as the server summary in proposal-core.js:
+// earliest due date first, no due date last, then creation order (the
+// stored task order; Array sort is stable, so equal keys keep it). Done
+// tasks are skipped. Returns {title, due} or null when nothing is open.
+export function nextPipelineTask(tasks) {
+  const open = (Array.isArray(tasks) ? tasks : []).filter((t) => t && typeof t === "object" && t.done !== true);
+  if (!open.length) return null;
+  const sorted = [...open].sort((a, b) => {
+    const da = typeof a.due === "string" && a.due ? a.due : null;
+    const db = typeof b.due === "string" && b.due ? b.due : null;
+    if (da && db) return da.localeCompare(db);
+    if (da) return -1;
+    if (db) return 1;
+    return 0;
+  });
+  const t = sorted[0];
+  return {title: String(t.title || ""), due: typeof t.due === "string" && t.due ? t.due : null};
+}
+export function nextTaskCell(nextTask) {
+  if (!nextTask) return "";
+  return nextTask.due ? nextTask.title + " (due " + nextTask.due + ")" : nextTask.title;
+}
+// One CSV cell: quote when the value holds a comma, quote or newline, and
+// double any quotes inside. Numbers pass through as plain text.
+export function csvCell(value) {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+export const GRANTS_CSV_COLUMNS = ["Title", "Agency", "Opportunity number", "Stage", "Close date", "Days left", "Amount", "Next task", "Tasks done/total"];
+// Pure builder for the My Grants board export: exactly the filtered rows
+// the caller passes, in the order given, with the nine columns above.
+// Amount is the award ceiling where the feed states one, else blank,
+// never guessed. Days left is whole days from today, blank with no close
+// date. The download itself is a plain client-side Blob, never an emailed
+// file. Lines end CRLF, the CSV convention.
+export function buildGrantsCsv(rows) {
+  const lines = [GRANTS_CSV_COLUMNS.map(csvCell).join(",")];
+  for (const p of Array.isArray(rows) ? rows : []) {
+    const pl = p.pipeline || {};
+    const left = daysLeft(pl.deadline || null);
+    const amount = typeof pl.amount === "number" && Number.isFinite(pl.amount) ? pl.amount : "";
+    lines.push([
+      p.title || "",
+      p.agency || "",
+      p.grantNotice || "",
+      pl.status || "",
+      pl.deadline || "",
+      left === null ? "" : left,
+      amount,
+      nextTaskCell(pl.nextTask || null),
+      (pl.done ?? 0) + "/" + (pl.total ?? 0),
+    ].map(csvCell).join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
 export const BID_FACTOR_LABELS = {
   eligibility: "Eligibility",
   technical: "Technical alignment",
