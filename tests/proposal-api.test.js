@@ -75,6 +75,21 @@ test('settings saves a Grants.gov notice number and clears it with null',async()
  r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grantNotice:'abc'});
  assert.equal(r.statusCode,400);
 });
+test('settings saves a funding agency for a grant project and clears it with null',async()=>{
+ let r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grant:true,grantAgency:'Fictional Agency Name'});
+ assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).project.state.grantAgency,'Fictional Agency Name');
+ r=await run({action:'settings',revision:4,evidenceEpoch:0,title:'Grant X',company:'Org',accent:'#1d4ed8',grantAgency:null});
+ assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).project.state.grantAgency,null);
+});
+test('pipeline action commits as pipeline.updated and validates the stage',async()=>{
+ p.state.grant=true;
+ let r=await run({action:'pipeline',revision:4,evidenceEpoch:0,status:'Drafting',deadline:'2026-12-15',tasks:[{title:'Confirm eligibility',done:true},{title:'Get budget signed off',done:false}]});
+ assert.equal(r.statusCode,200);assert.equal(calls.filter(c=>c==='pipeline.updated').length,1);
+ const saved=JSON.parse(r.body).project.state;
+ assert.equal(saved.pipeline.status,'Drafting');assert.equal(saved.pipeline.deadline,'2026-12-15');assert.equal(saved.pipeline.tasks.length,2);assert.equal(saved.pipeline.tasks[0].done,true);
+ r=await run({action:'pipeline',revision:4,evidenceEpoch:0,status:'Done',deadline:null,tasks:[]});
+ assert.equal(r.statusCode,400);assert.equal(calls.filter(c=>c==='pipeline.updated').length,1);
+});
 test('saved job records and single job lookup return requested_by',async()=>{
  let path;S.db=async(c,p)=>{path=decodeURIComponent(p);return [{id,kind:'draft',revision:4,status:'Failed',attempts:3,requested_by:id,result:null,error_code:'x',created_at:'2026-12-05T00:00:00.000Z'}];};
  let response=await run({action:'browse',kind:'jobs',page:0});

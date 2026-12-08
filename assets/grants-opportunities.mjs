@@ -1,10 +1,9 @@
 import {api,node}from './free-tools.mjs';
-import {truncateWord, nextPageDisabled} from './ui-helpers.mjs';
+import {truncateWord, nextPageDisabled, daysLeft} from './ui-helpers.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
 function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
 function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadline)+' · Verify the exact closing time on the source.'):'Close date not stated.';}
-function daysLeft(deadline){if(!deadline)return null;const today=new Date();const start=Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),today.getUTCDate());const end=Date.parse(deadline+'T00:00:00Z');if(!Number.isFinite(end))return null;return Math.round((end-start)/86400000);}
 function money(value){return typeof value==='number'?('$'+value.toLocaleString('en-US')):null;}
 // "Start a grant proposal" routes by session: signed in goes to a new grant
 // project in the workspace (grant preselected, title filled in); signed out
@@ -27,12 +26,19 @@ async function checkSignedIn() {
  } catch { return false; }
 }
 function workspaceGrantUrl(item) {
- return '/workspace.html?grant=1&notice=' + encodeURIComponent(item.id) + '&title=' + encodeURIComponent(item.title.slice(0, 200));
+ // The workspace link carries the close date and the funding agency, so
+ // project creation can save the close date as the pipeline deadline and
+ // show the agency on the My Grants board. A grant with no close date
+ // passes an empty deadline and the user fills it in on the project. The
+ // feed placeholder 'Agency not supplied' is not a real agency and is
+ // left out instead of being stored.
+ const agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';
+ return '/workspace.html?grant=1&notice=' + encodeURIComponent(item.id) + '&title=' + encodeURIComponent(item.title.slice(0, 200)) + '&deadline=' + encodeURIComponent(item.deadline||'') + '&agency=' + encodeURIComponent(agency);
 }
 function applyGrantStartHrefs() {
  if (signedIn !== true) return;
  for (const a of document.querySelectorAll('.grant-start')) {
-  a.href = '/workspace.html?grant=1&notice=' + encodeURIComponent(a.dataset.notice || '') + '&title=' + encodeURIComponent(a.dataset.title || '');
+  a.href = '/workspace.html?grant=1&notice=' + encodeURIComponent(a.dataset.notice || '') + '&title=' + encodeURIComponent(a.dataset.title || '') + '&deadline=' + encodeURIComponent(a.dataset.deadline || '') + '&agency=' + encodeURIComponent(a.dataset.agency || '');
  }
 }
 void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); });
@@ -51,7 +57,7 @@ function render(){
   if(item.status==='forecasted')card.append(node('p','Forecasted: announced, not yet open. The full NOFO may not be published yet.'));
   card.append(node('p','Eligibility and award amounts are on the original grant page. Check them before drafting.'));
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const shred=node('a','Shred this');shred.className='button secondary';shred.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
-  const start=node('a','Start a grant proposal');start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.href=signedIn===true?workspaceGrantUrl(item):shred.href;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred.href;});};
+  const start=node('a','Start a grant proposal');start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';start.href=signedIn===true?workspaceGrantUrl(item):shred.href;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred.href;});};
   const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
   const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
