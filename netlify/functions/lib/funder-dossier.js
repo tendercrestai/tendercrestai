@@ -1,0 +1,216 @@
+// Funder dossier (Feature 2, Dec 8, 2026): past federal awards from the
+// agency behind a Grants.gov match, via the public USAspending API
+// (no key, no auth). Grants.gov funders are federal agencies, not private
+// foundations, so no IRS 990 lookup applies here and none is built.
+//
+// Verified API facts (Dec 8, 2026): POST
+// https://api.usaspending.gov/api/v2/search/spending_by_award/ with
+// filters {time_period, award_type_codes, agencies} and fields
+// ['Award ID','Recipient Name','Award Amount']; sort 'Award Amount',
+// order 'desc', page 1, limit 100. The grants award-type group is
+// 02 Block Grant, 03 Formula Grant, 04 Project Grant, 05 Cooperative
+// Agreement, F001 Grant, F002 Cooperative Agreement (per the API's own
+// group list); contract and grant codes must never be mixed in one
+// request. A wrong agency name returns HTTP 200 with an empty results
+// array, not an error, so the agency name must match USAspending's
+// exact name string and an empty result is reported honestly, never
+// as a fabricated match or a zero that looks like a fact.
+//
+// Totals are exact when the agency has at most DOSSIER_MAX_PAGES * 100
+// awards in the window (the search is paged until hasNext is false).
+// Above that the totals cover the largest 500 awards and the response
+// says so (partial: true). The award count comes from the companion
+// spending_by_award_count endpoint, and the median comes from the page
+// holding the middle award when sorted ascending, so both stay exact
+// even for large agencies. Every USAspending failure throws a plain
+// Error; the caller turns it into an available:false history, never a
+// failed dossier.
+const USASPENDING_URL = 'https://api.usaspending.gov/api/v2/search/spending_by_award/';
+const USASPENDING_COUNT_URL = 'https://api.usaspending.gov/api/v2/search/spending_by_award_count/';
+const GRANT_AWARD_TYPE_CODES = ['02', '03', '04', '05', 'F001', 'F002'];
+const DOSSIER_FIELDS = ['Award ID', 'Recipient Name', 'Award Amount'];
+const DOSSIER_SOURCE = 'USAspending API';
+const DOSSIER_PAGE_SIZE = 100;
+const DOSSIER_MAX_PAGES = 5;
+const DOSSIER_TIMEOUT_MS = 10000;
+const DOSSIER_MAX_RESPONSE = 2 * 1024 * 1024;
+// US federal fiscal year: October 1 to September 30. The window covers
+// the last three fiscal years ending at the request date: it starts on
+// October 1 two fiscal years back and ends today, so the current fiscal
+// year is included to date rather than only completed years.
+function fiscalWindow(now) {
+ const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+ const year = d.getUTCFullYear(), month = d.getUTCMonth();
+ const fy = month >= 9 ? year + 1 : year;
+ return {startDate: (fy - 3) + '-10-01', endDate: d.toISOString().slice(0, 10), fiscalYears: [fy - 2, fy - 1, fy]};
+}
+function fiscalLabel(window) {
+ return 'fiscal years ' + window.fiscalYears.join(', ');
+}
+function buildFilters(agency, window) {
+ return {
+  time_period: [{start_date: window.startDate, end_date: window.endDate}],
+  award_type_codes: [...GRANT_AWARD_TYPE_CODES],
+  agencies: [{type: 'awarding', tier: 'toptier', name: agency}],
+ };
+}
+function buildUsaspendingBody(agency, window, page, order) {
+ return {filters: buildFilters(agency, window), fields: [...DOSSIER_FIELDS], sort: 'Award Amount', order: order || 'desc', page: page || 1, limit: DOSSIER_PAGE_SIZE};
+}
+function buildUsaspendingCountBody(agency, window) {
+ return {filters: buildFilters(agency, window)};
+}
+function round2(value) {
+ return Math.round(value * 100) / 100;
+}
+function normalizeUsaspendingRow(row) {
+ if (!row || typeof row !== 'object') return null;
+ const amount = row['Award Amount'];
+ if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+ const awardId = row['Award ID'];
+ const recipient = row['Recipient Name'];
+ return {
+  awardId: awardId === undefined || awardId === null ? null : String(awardId).slice(0, 200),
+  recipient: typeof recipient === 'string' && recipient.trim() ? recipient.trim().slice(0, 500) : 'Recipient not named',
+  amount,
+ };
+}
+function medianOf(values) {
+ const sorted = [...values].sort((a, b) => a - b);
+ const n = sorted.length;
+ if (!n) return null;
+ const mid = Math.floor(n / 2);
+ return n % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+// Pure aggregation over normalized rows (any order; the top 5 are picked
+// after sorting by amount descending). Empty input is not a zero: it is
+// an available:false shape, so the panel says so instead of showing a
+// zero that looks like a fact.
+function aggregateAwards(rows) {
+ const awards = (Array.isArray(rows) ? rows : []).filter(r => r && typeof r.amount === 'number' && Number.isFinite(r.amount));
+ if (!awards.length) return {available: false, reason: 'No grant awards from this agency were found in the period.'};
+ const sorted = [...awards].sort((a, b) => b.amount - a.amount);
+ const total = awards.reduce((sum, a) => sum + a.amount, 0);
+ return {
+  available: true,
+  totalObligations: round2(total),
+  awardCount: awards.length,
+  medianAward: round2(medianOf(awards.map(a => a.amount))),
+  topAwards: sorted.slice(0, 5).map(a => ({awardId: a.awardId, recipient: a.recipient, amount: a.amount})),
+ };
+}
+async function usaspendingPost(url, body, timeoutMs) {
+ let response;
+ try {
+  response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs || DOSSIER_TIMEOUT_MS)});
+ } catch { throw new Error('USAspending could not be reached.'); }
+ if (!response.ok) throw new Error('USAspending returned HTTP ' + response.status + '.');
+ if (Number(response.headers.get('content-length')) > DOSSIER_MAX_RESPONSE) throw new Error('USAspending returned an unsupported response.');
+ let text;
+ try { text = await response.text(); } catch { throw new Error('USAspending response was interrupted.'); }
+ if (Buffer.byteLength(text) > DOSSIER_MAX_RESPONSE) throw new Error('USAspending returned an unsupported response.');
+ let parsed;
+ try { parsed = JSON.parse(text); } catch { throw new Error('USAspending returned an unsupported response.'); }
+ if (!parsed || typeof parsed !== 'object') throw new Error('USAspending returned an unsupported response.');
+ return parsed;
+}
+function hasNext(parsed) {
+ return !!(parsed && parsed.page_metadata && parsed.page_metadata.hasNext);
+}
+function normalizeResults(parsed) {
+ if (!parsed || !Array.isArray(parsed.results)) throw new Error('USAspending returned an unsupported response.');
+ return parsed.results.map(normalizeUsaspendingRow).filter(Boolean);
+}
+// 1-based median positions in ascending order; lo and hi are equal for
+// an odd count, adjacent for an even one.
+function medianPositions(count) {
+ return {lo: Math.floor((count + 1) / 2), hi: Math.ceil((count + 1) / 2)};
+}
+function medianPageRequests(count) {
+ const {lo, hi} = medianPositions(count);
+ const pages = [...new Set([Math.ceil(lo / DOSSIER_PAGE_SIZE), Math.ceil(hi / DOSSIER_PAGE_SIZE)])];
+ return {pages, lo, hi};
+}
+async function fetchFunderHistory(agency, window) {
+ if (typeof agency !== 'string' || !agency.trim()) throw new Error('An agency name is required to look up past awards.');
+ const label = fiscalLabel(window);
+ const settled = await Promise.allSettled([
+  usaspendingPost(USASPENDING_COUNT_URL, buildUsaspendingCountBody(agency, window)),
+  usaspendingPost(USASPENDING_URL, buildUsaspendingBody(agency, window, 1, 'desc')),
+ ]);
+ const countRes = settled[0].status === 'fulfilled' ? settled[0].value : null;
+ const firstRes = settled[1].status === 'fulfilled' ? settled[1].value : null;
+ // The count is best effort: if the count endpoint fails, the count and
+ // the median fall back to what the award pages show, and the panel
+ // labels them as partial rather than failing.
+ let count = null;
+ if (countRes && countRes.results && typeof countRes.results === 'object') {
+  const n = countRes.results.grants;
+  if (typeof n === 'number' && Number.isFinite(n) && n >= 0) count = Math.floor(n);
+ }
+ if (!firstRes) throw new Error('USAspending award search failed.');
+ const firstRows = normalizeResults(firstRes);
+ if (count === 0 && firstRows.length) count = null; // inconsistent count: trust the awards
+ if (!firstRows.length) {
+  return {available: false, reason: 'No grant awards from this agency were found in ' + label + '. The agency name may not match USAspending records exactly.'};
+ }
+ let rows = firstRows;
+ let complete = !hasNext(firstRes);
+ // Round 2 runs in parallel: the remaining descending pages for the
+ // totals, plus the ascending page(s) holding the median award when the
+ // exact count is known and the totals will be partial.
+ const extraPages = [];
+ if (!complete) for (let p = 2; p <= DOSSIER_MAX_PAGES; p++) extraPages.push(p);
+ let medianPages = [], lo = 0, hi = 0;
+ if (!complete && count !== null && count > rows.length) { const m = medianPageRequests(count); medianPages = m.pages; lo = m.lo; hi = m.hi; }
+ const batch2 = await Promise.allSettled([
+  ...extraPages.map(p => usaspendingPost(USASPENDING_URL, buildUsaspendingBody(agency, window, p, 'desc'))),
+  ...medianPages.map(p => usaspendingPost(USASPENDING_URL, buildUsaspendingBody(agency, window, p, 'asc'))),
+ ]);
+ for (let i = 0; i < extraPages.length; i++) {
+  const s = batch2[i];
+  if (s.status !== 'fulfilled') break;
+  let pageRows;
+  try { pageRows = normalizeResults(s.value); } catch { break; }
+  if (!pageRows.length) break;
+  rows = rows.concat(pageRows);
+  if (!hasNext(s.value)) { complete = true; break; }
+ }
+ let medianAward = null;
+ if (complete) {
+  medianAward = aggregateAwards(rows).medianAward;
+ } else if (medianPages.length) {
+  // The median page(s) are ascending and page-aligned: the row for a
+  // 1-based position sits at (pos - 1) % 100 inside its page.
+  const ascByPage = [];
+  for (let i = 0; i < medianPages.length; i++) {
+   const s = batch2[extraPages.length + i];
+   if (s.status !== 'fulfilled') { ascByPage.length = 0; break; }
+   try { ascByPage.push(normalizeResults(s.value)); } catch { ascByPage.length = 0; break; }
+  }
+  if (ascByPage.length === medianPages.length) {
+   const valueAt = pos => {
+    const idx = medianPages.indexOf(Math.ceil(pos / DOSSIER_PAGE_SIZE));
+    if (idx < 0) return null;
+    const row = ascByPage[idx][(pos - 1) % DOSSIER_PAGE_SIZE];
+    return row ? row.amount : null;
+   };
+   const vLo = valueAt(lo), vHi = valueAt(hi);
+   if (vLo !== null && vHi !== null) medianAward = round2((vLo + vHi) / 2);
+  }
+ }
+ const agg = aggregateAwards(rows);
+ const history = {
+  available: true,
+  source: DOSSIER_SOURCE,
+  fiscalYears: [...window.fiscalYears],
+  totalObligations: agg.totalObligations,
+  awardCount: count !== null ? count : (complete ? agg.awardCount : null),
+  medianAward,
+  topAwards: agg.topAwards,
+  partial: !complete,
+ };
+ if (!complete) history.awardsIncluded = rows.length;
+ return history;
+}
+module.exports = {USASPENDING_URL, USASPENDING_COUNT_URL, GRANT_AWARD_TYPE_CODES, DOSSIER_FIELDS, DOSSIER_SOURCE, DOSSIER_PAGE_SIZE, DOSSIER_MAX_PAGES, DOSSIER_TIMEOUT_MS, fiscalWindow, fiscalLabel, buildUsaspendingBody, buildUsaspendingCountBody, normalizeUsaspendingRow, medianOf, aggregateAwards, medianPositions, fetchFunderHistory};

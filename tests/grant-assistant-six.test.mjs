@@ -135,3 +135,205 @@ test('feature 1: assistant run is saved on the project and a re-run never touche
  assert.throws(()=>core.apply(fresh,'assistantRun',{description:'x',answers:{},matches:Array.from({length:26},()=> '1234567'),projectName:'X'},'u'),e=>e.status===400);
  assert.throws(()=>core.apply(fresh,'assistantRun',{description:'',answers:{},matches:[],projectName:'X'},'u'),e=>e.status===400);
 });
+
+// --- Feature 2: funder dossier ---
+
+const D=require('../netlify/functions/lib/funder-dossier');
+
+test('feature 2: fiscal window covers the last three fiscal years ending today, never hardcoded years',()=>{
+ assert.deepEqual(D.fiscalWindow(new Date('2026-12-08T00:00:00Z')),{startDate:'2024-10-01',endDate:'2026-12-08',fiscalYears:[2025,2026,2027]});
+ assert.deepEqual(D.fiscalWindow(new Date('2026-03-15T00:00:00Z')),{startDate:'2023-10-01',endDate:'2026-03-15',fiscalYears:[2024,2025,2026]});
+ assert.deepEqual(D.fiscalWindow(new Date('2026-10-01T00:00:00Z')),{startDate:'2024-10-01',endDate:'2026-10-01',fiscalYears:[2025,2026,2027]});
+ assert.deepEqual(D.fiscalWindow(new Date('2026-09-30T00:00:00Z')),{startDate:'2023-10-01',endDate:'2026-09-30',fiscalYears:[2024,2025,2026]});
+ assert.equal(D.fiscalLabel({fiscalYears:[2025,2026,2027]}),'fiscal years 2025, 2026, 2027');
+});
+
+test('feature 2: USAspending request body uses the grants award-type group, the exact agency name and the fiscal window',()=>{
+ const body=D.buildUsaspendingBody('Department of Energy',D.fiscalWindow(new Date('2026-12-08T00:00:00Z')));
+ assert.deepEqual(body,{
+  filters:{
+   time_period:[{start_date:'2024-10-01',end_date:'2026-12-08'}],
+   award_type_codes:['02','03','04','05','F001','F002'],
+   agencies:[{type:'awarding',tier:'toptier',name:'Department of Energy'}],
+  },
+  fields:['Award ID','Recipient Name','Award Amount'],
+  sort:'Award Amount',order:'desc',page:1,limit:100,
+ });
+ assert.deepEqual(D.buildUsaspendingCountBody('Department of Energy',D.fiscalWindow(new Date('2026-12-08T00:00:00Z'))),{
+  filters:{
+   time_period:[{start_date:'2024-10-01',end_date:'2026-12-08'}],
+   award_type_codes:['02','03','04','05','F001','F002'],
+   agencies:[{type:'awarding',tier:'toptier',name:'Department of Energy'}],
+  },
+ });
+ assert.equal(D.buildUsaspendingBody('Agency',D.fiscalWindow(new Date('2026-12-08T00:00:00Z')),3,'asc').page,3);
+ assert.equal(D.buildUsaspendingBody('Agency',D.fiscalWindow(new Date('2026-12-08T00:00:00Z')),3,'asc').order,'asc');
+});
+
+test('feature 2: aggregation totals, counts, medians odd and even, and the top five by amount',()=>{
+ const rows=(amounts)=>amounts.map((a,i)=>({awardId:'AWD-'+(i+1),recipient:'Recipient '+(i+1),amount:a}));
+ const odd=D.aggregateAwards(rows([100,300,200]));
+ assert.equal(odd.available,true);assert.equal(odd.totalObligations,600);assert.equal(odd.awardCount,3);assert.equal(odd.medianAward,200);
+ assert.deepEqual(odd.topAwards.map(a=>a.amount),[300,200,100]);
+ const even=D.aggregateAwards(rows([100,400,200,300]));
+ assert.equal(even.totalObligations,1000);assert.equal(even.medianAward,250);
+ const seven=D.aggregateAwards(rows([700,100,600,200,500,300,400]));
+ assert.equal(seven.topAwards.length,5);assert.deepEqual(seven.topAwards.map(a=>a.amount),[700,600,500,400,300]);
+ assert.equal(seven.medianAward,400);
+ const single=D.aggregateAwards(rows([4250.5]));
+ assert.equal(single.medianAward,4250.5);assert.equal(single.totalObligations,4250.5);
+ // Empty input is an available:false shape, never a zero that looks like a fact.
+ assert.deepEqual(D.aggregateAwards([]),{available:false,reason:'No grant awards from this agency were found in the period.'});
+ assert.equal(D.aggregateAwards(null).available,false);
+ assert.equal(D.aggregateAwards([{awardId:'X',recipient:'Y',amount:'not a number'}]).available,false);
+ assert.equal(D.aggregateAwards([{awardId:'X',recipient:'Y',amount:50},{awardId:'Z',recipient:'W',amount:NaN}]).awardCount,1);
+ assert.deepEqual(D.medianPositions(3),{lo:2,hi:2});
+ assert.deepEqual(D.medianPositions(250),{lo:125,hi:126});
+ assert.deepEqual(D.medianPositions(1200),{lo:600,hi:601});
+ assert.equal(D.normalizeUsaspendingRow({'Award ID':'A-1','Recipient Name':'  Some Org ','Award Amount':1234.5}).recipient,'Some Org');
+ assert.equal(D.normalizeUsaspendingRow({'Award ID':'A-1','Recipient Name':'','Award Amount':1234}).recipient,'Recipient not named');
+ assert.equal(D.normalizeUsaspendingRow({'Award ID':'A-1','Recipient Name':'Org','Award Amount':'1234'}),null);
+});
+
+function dossierDetailFixture(over={}){return {id:1234567,opportunityNumber:'TEST-26-001',opportunityTitle:'Fictional grant opportunity',owningAgencyCode:'FA',docType:'synopsis',synopsis:{synopsisDesc:'<p>Fictional grant synopsis.</p>',agencyName:'Fictional Agency Name',postingDateStr:'2026-11-01-00-00-00',responseDate:'12/15/2099',awardCeiling:'$200,000',awardFloor:'$5,000',applicantEligibilityDesc:'Eligible applicants: nonprofits.'},...over};}
+function dossierHarness(){
+ const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
+ const saved={fetch:global.fetch,rpc:kb.rpc,db:F.db};
+ const state={cache:{},ttlPuts:[],admissions:[],calls:[],usaTotal:3,usaCount:3,usaFail:false,detail:null};
+ F.db=async(c,path)=>{const m=path.match(/key=eq\.([^&]+)/);return m&&state.cache[m[1]]?[{body:state.cache[m[1]]}]:[];};
+ kb.rpc=async(c,name,p)=>{if(name==='ft_admit'){state.admissions.push(p);return null;}if(name==='ft_cache_put'){state.cache[p.p_key]=p.p_body;return null;}if(name==='ft_cache_put_ttl'){state.ttlPuts.push(p);state.cache[p.p_key]=p.p_body;return null;}throw Error('Unexpected RPC '+name);};
+ global.fetch=async(url,o)=>{const body=JSON.parse(o.body);state.calls.push({url,body});
+  if(url===G.DETAIL_URL)return new Response(JSON.stringify({errorcode:0,data:state.detail||dossierDetailFixture()}));
+  if(url===D.USASPENDING_COUNT_URL){
+   if(state.usaFail)return new Response(JSON.stringify({detail:'boom'}),{status:500});
+   return new Response(JSON.stringify({results:{contracts:0,direct_payments:0,grants:state.usaCount,idvs:0,loans:0,other:0}}));
+  }
+  if(url===D.USASPENDING_URL){
+   if(state.usaFail)return new Response(JSON.stringify({detail:'boom'}),{status:500});
+   // One self-consistent award set: ascending position k holds k*100, so
+   // descending page 1 starts at usaTotal*100 and each page holds 100.
+   const page=body.page||1,order=body.order||'desc',start=(page-1)*100,rows=[];
+   for(let i=start;i<Math.min(start+100,state.usaTotal);i++)rows.push({'Award ID':'AWD-'+(i+1),'Recipient Name':'Recipient '+(i+1),'Award Amount':order==='desc'?(state.usaTotal-i)*100:(i+1)*100});
+   return new Response(JSON.stringify({results:rows,page_metadata:{page,hasNext:start+100<state.usaTotal}}));
+  }
+  throw Error('Unexpected URL '+url);};
+ return {state,c:{},e:{headers:{'x-nf-client-connection-ip':'192.0.2.1'}},restore(){global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}};
+}
+const DOSSIER_NOW=new Date('2026-12-08T00:00:00Z');
+
+test('feature 2: dossier returns ceiling, floor, eligibility and USAspending history with source and fiscal years',async()=>{
+ const h=dossierHarness(),s=h.state;
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Fictional Agency Name');
+  assert.equal(d.awardCeiling,200000);assert.equal(d.awardFloor,5000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
+  const hist=d.history;
+  assert.equal(hist.available,true);assert.equal(hist.source,'USAspending API');assert.deepEqual(hist.fiscalYears,[2025,2026,2027]);
+  assert.equal(hist.totalObligations,600);assert.equal(hist.awardCount,3);assert.equal(hist.medianAward,200);assert.equal(hist.partial,false);
+  assert.deepEqual(hist.topAwards.map(a=>a.amount),[300,200,100]);
+  assert.equal(hist.topAwards[0].recipient,'Recipient 1');
+  assert.equal(hist.cached,false);
+  // USAspending was asked once for the count and once for page 1.
+  assert.equal(s.calls.filter(c=>c.url===D.USASPENDING_URL).length,1);
+  assert.equal(s.calls.filter(c=>c.url===D.USASPENDING_COUNT_URL).length,1);
+  assert.equal(s.calls.filter(c=>c.url===G.DETAIL_URL).length,1);
+  // The 24-hour cache write went through ft_cache_put_ttl, not the 1-hour put.
+  assert.equal(s.ttlPuts.length,1);assert.equal(s.ttlPuts[0].p_hours,24);
+  assert.ok(s.admissions.every(p=>p.p_kind==='grants'));
+  // A repeat open serves the cached history and re-queries nothing.
+  const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(again.history.cached,true);assert.equal(again.history.totalObligations,600);
+  assert.equal(s.calls.length,3);
+  assert.equal(s.ttlPuts.length,1);
+ }finally{h.restore();}
+});
+
+test('feature 2: a large agency gets exact count and median with partial totals labelled, not invented',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.usaTotal=1200;s.usaCount=1200;
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  const hist=d.history;
+  assert.equal(hist.available,true);assert.equal(hist.partial,true);assert.equal(hist.awardsIncluded,500);
+  assert.equal(hist.awardCount,1200);
+  // Descending pages 1-5 hold amounts 120000 down to 70100; the median
+  // positions 600 and 601 sit on ascending pages 6 and 7 (60000, 60100).
+  assert.equal(hist.totalObligations,47525000);
+  assert.equal(hist.medianAward,60050);
+  assert.deepEqual(hist.topAwards.map(a=>a.amount),[120000,119900,119800,119700,119600]);
+  // Pages 2-5 plus the two median pages were fetched; no page 6 desc.
+  const awardCalls=s.calls.filter(c=>c.url===D.USASPENDING_URL);
+  assert.deepEqual(awardCalls.map(c=>c.body.page+':'+c.body.order),['1:desc','2:desc','3:desc','4:desc','5:desc','6:asc','7:asc']);
+ }finally{h.restore();}
+});
+
+test('feature 2: USAspending failure degrades to available:false and the detail still renders',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.usaFail=true;
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.awardCeiling,200000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
+  assert.equal(d.history.available,false);
+  assert.match(d.history.reason,/Funder history unavailable right now/);
+  assert.ok(!('totalObligations' in d.history));
+  // An outage is never cached: the next open re-queries USAspending.
+  assert.equal(s.ttlPuts.length,0);
+  const callsAfterFirst=s.calls.length;
+  await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.ok(s.calls.length>callsAfterFirst);
+ }finally{h.restore();}
+});
+
+test('feature 2: an unknown agency returns available:false, never zeros',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.usaTotal=0;s.usaCount=0;
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.history.available,false);
+  assert.match(d.history.reason,/No grant awards from this agency were found in fiscal years 2025, 2026, 2027/);
+  assert.ok(!('totalObligations' in d.history));assert.ok(!('awardCount' in d.history));assert.ok(!('medianAward' in d.history));
+  // A genuine no-awards result is a stable fact for the window, so it is cached.
+  assert.equal(s.ttlPuts.length,1);
+ }finally{h.restore();}
+});
+
+test('feature 2: a record with no agency never queries USAspending',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.detail=dossierDetailFixture({synopsis:{...dossierDetailFixture().synopsis,agencyName:''}});
+ s.detail.owningAgencyCode='';
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Agency not supplied');
+  assert.equal(d.history.available,false);
+  assert.match(d.history.reason,/does not name an agency/);
+  assert.equal(s.calls.filter(c=>c.url===D.USASPENDING_URL||c.url===D.USASPENDING_COUNT_URL).length,0);
+ }finally{h.restore();}
+});
+
+test('feature 2: handler routes dossier and rejects unexpected fields',async()=>{
+ const h=dossierHarness(),kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools'),handler=require('../netlify/functions/grants-opportunities').handler;
+ const saved={enabled:F.enabled,configuration:kb.configuration};F.enabled=()=>true;kb.configuration=()=>h.c;
+ try{
+  const res=await handler({httpMethod:'POST',headers:{'x-nf-client-connection-ip':'192.0.2.1'},body:JSON.stringify({action:'dossier',notice:'1234567'})});
+  assert.equal(res.statusCode,200);
+  assert.equal(JSON.parse(res.body).history.available,true);
+  const bad=await handler({httpMethod:'POST',headers:{},body:JSON.stringify({action:'dossier',notice:'1234567',extra:1})});
+  assert.equal(bad.statusCode,400);
+ }finally{F.enabled=saved.enabled;kb.configuration=saved.configuration;h.restore();}
+});
+
+test('feature 2: migration adds ft_cache_put_ttl with an hours-bounded TTL and a service-role-only grant',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208010000_ft_cache_put_ttl.sql',import.meta.url),'utf8');
+ assert.match(sql,/create or replace function public\.ft_cache_put_ttl\(p_key text,p_body jsonb,p_hours integer\)/);
+ assert.match(sql,/make_interval\(hours=>p_hours\)/);
+ assert.match(sql,/p_hours<1 or p_hours>168/);
+ assert.match(sql,/revoke all on function public\.ft_cache_put_ttl\(text,jsonb,integer\) from public,anon,authenticated/);
+ assert.match(sql,/grant execute on function public\.ft_cache_put_ttl\(text,jsonb,integer\) to service_role/);
+});
+
+test('feature 2: My Grants board card offers the funder dossier for the linked grant',()=>{
+ const src=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(src.includes("call('grants-opportunities',{action:'dossier',notice:p.grantNotice})"));
+ assert.ok(src.includes('renderBoardDossier'));
+ assert.ok(src.includes('Funder history could not be loaded'));
+});

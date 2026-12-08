@@ -106,7 +106,33 @@ async function projects(page=0){const data=await api({action:'list',page,query:p
 // Contract (RFP) projects never appear here.
 let boardGrants=[],boardStage='';
 async function loadGrantsBoard(){try{const grants=[];let page=0,more=true;while(more&&page<10){const data=await api({action:'list',page,...(orgFilter?{orgId:orgFilter}:{})});grants.push(...data.projects.filter(p=>p.grant));more=data.hasMore;page++;}boardGrants=grants;renderGrantsBoard();}catch(e){message('My Grants could not be loaded: '+e.message,true);}}
-function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.replaceChildren();const rows=boardGrants.filter(p=>!boardStage||p.pipeline?.status===boardStage).sort((a,b)=>{const da=a.pipeline?.deadline||'',db=b.pipeline?.deadline||'';if(!da&&!db)return a.title.localeCompare(b.title);if(!da)return 1;if(!db)return -1;return da.localeCompare(db)||a.title.localeCompare(b.title);});const empty=$('grants-empty'),emptyFilter=$('grants-empty-filter');if(empty)empty.hidden=boardGrants.length>0;if(emptyFilter)emptyFilter.hidden=!(boardGrants.length>0&&!rows.length);for(const p of rows){const c=card(host,p.title);const pl=p.pipeline||{status:'Considering',deadline:null,done:0,total:0};const stageLine=node('p','Stage: '),stage=node('span',pl.status);stage.className='pill';stageLine.append(stage);c.append(stageLine);if(p.agency)c.append(node('p','Agency: '+p.agency));if(p.grantNotice){const gl=node('p','Funding opportunity number: '+p.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+p.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);c.append(gl);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}}
+// Funder dossier on a pipeline grant (Feature 2): the same dossier shape
+// as the feed card panel, rendered compactly on the My Grants board card.
+// Figures are labelled with their source and fiscal years; an empty or
+// failed USAspending lookup is shown as an honest message, never as a zero.
+function boardMoney(value){return typeof value==='number'?('$'+value.toLocaleString('en-US')):null;}
+function renderBoardDossier(card,d){
+ const panel=node('div');panel.className='dossier-panel';
+ panel.append(node('h3','Funder'));
+ panel.append(node('p','Agency: '+(d.agency||'Agency not supplied')));
+ const ceiling=boardMoney(d.awardCeiling),floor=boardMoney(d.awardFloor);
+ if(ceiling||floor)panel.append(node('p','Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.'));
+ else panel.append(node('p','No award ceiling or floor in the Grants.gov record.'));
+ if(d.eligibility)panel.append(node('p','Eligibility: '+d.eligibility.slice(0,300)));
+ const h=d.history||{};
+ if(!h.available){panel.append(node('p',h.reason||'Funder history unavailable right now. Try again later.'));}
+ else{
+  panel.append(node('p','Past federal awards from this agency, fiscal years '+h.fiscalYears.join(', ')+'. Source: '+(h.source||'USAspending API')+'.'));
+  if(h.partial)panel.append(node('p','Totals below cover the '+h.awardsIncluded+' largest awards in this period, not every award.'));
+  panel.append(node('p','Total obligations: '+(boardMoney(h.totalObligations)||'not available')+'.'));
+  panel.append(node('p',typeof h.awardCount==='number'?('Awards: '+h.awardCount.toLocaleString('en-US')+'.'):'Award count is not available for this agency in this period.'));
+  panel.append(node('p',typeof h.medianAward==='number'?('Median award: '+boardMoney(h.medianAward)+'.'):'Median award size is not available for this agency in this period.'));
+  if(Array.isArray(h.topAwards)&&h.topAwards.length){panel.append(node('p','Largest awards:'));const list=node('ul');for(const a of h.topAwards)list.append(node('li',a.recipient+': '+(boardMoney(a.amount)||'amount not stated')+(a.awardId?(' (Award '+a.awardId+')'):'')));panel.append(list);}
+  if(h.cached)panel.append(node('p','Cached funder history.'));
+ }
+ card.append(panel);
+}
+function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.replaceChildren();const rows=boardGrants.filter(p=>!boardStage||p.pipeline?.status===boardStage).sort((a,b)=>{const da=a.pipeline?.deadline||'',db=b.pipeline?.deadline||'';if(!da&&!db)return a.title.localeCompare(b.title);if(!da)return 1;if(!db)return -1;return da.localeCompare(db)||a.title.localeCompare(b.title);});const empty=$('grants-empty'),emptyFilter=$('grants-empty-filter');if(empty)empty.hidden=boardGrants.length>0;if(emptyFilter)emptyFilter.hidden=!(boardGrants.length>0&&!rows.length);for(const p of rows){const c=card(host,p.title);const pl=p.pipeline||{status:'Considering',deadline:null,done:0,total:0};const stageLine=node('p','Stage: '),stage=node('span',pl.status);stage.className='pill';stageLine.append(stage);c.append(stageLine);if(p.agency)c.append(node('p','Agency: '+p.agency));if(p.grantNotice){const gl=node('p','Funding opportunity number: '+p.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+p.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);c.append(gl);const fb=button('Funder',async()=>{fb.disabled=true;fb.textContent='Loading funder history…';try{const d=await call('grants-opportunities',{action:'dossier',notice:p.grantNotice});renderBoardDossier(c,d);fb.remove();}catch(e){fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}}
 async function loadClientUsage(){
  const host=$('client-usage'),status=$('client-usage-status'),list=$('client-usage-list');
  if(!host||!status||!list)return;

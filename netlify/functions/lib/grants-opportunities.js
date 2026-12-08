@@ -1,5 +1,6 @@
 const kb = require('./knowledge-base');
 const F = require('./free-tools');
+const D = require('./funder-dossier');
 const SEARCH_URL = 'https://api.grants.gov/v1/api/search2';
 const DETAIL_URL = 'https://api.grants.gov/v1/api/fetchOpportunity';
 const DETAIL_PAGE = 'https://www.grants.gov/search-results-detail/';
@@ -168,6 +169,44 @@ async function detail(c, event, value) {
  });
  return data;
 }
+// --- Funder dossier (Feature 2, Dec 8, 2026) ---
+// Agency name, award ceiling/floor and eligibility come from the feed
+// detail action; past federal awards come from USAspending. The
+// USAspending history is cached per agency for 24 hours in ft_cache via
+// ft_cache_put_ttl (the shared cached() helper is bound to ft_cache_put
+// and its hardcoded 1-hour expiry, and it always caches, while an
+// outage must never pin an "unavailable" message for a day, so the
+// dossier keeps its own cache path). Only a genuine USAspending result
+// is cached: a failed lookup returns available:false without writing,
+// and the cache write itself is best effort, so the dossier keeps
+// working with fresh lookups until the ft_cache_put_ttl migration is
+// applied. The cache key carries the fiscal years, so a new fiscal
+// window never reuses last year's history.
+const DOSSIER_CACHE_HOURS = 24;
+async function dossierHistory(c, event, agency, window) {
+ const key = F.mac('grants:dossier:' + agency + ':' + window.fiscalYears.join('-'));
+ const rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ if (rows[0]) return {...rows[0].body, cached: true};
+ await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: 'grants', p_limit: 10, p_global: 50});
+ let history;
+ try {
+  history = await D.fetchFunderHistory(agency, window);
+ } catch {
+  return {available: false, reason: 'Funder history unavailable right now. USAspending could not be reached; try again later.', cached: false};
+ }
+ try { await kb.rpc(c, 'ft_cache_put_ttl', {p_key: key, p_body: history, p_hours: DOSSIER_CACHE_HOURS}); } catch { /* Best-effort cache: a fresh result is still returned. */ }
+ return {...history, cached: false};
+}
+async function dossier(c, event, value, now) {
+ const d = await detail(c, event, value);
+ const item = d.item;
+ if (!item.agency || item.agency === 'Agency not supplied') {
+  return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history: {available: false, reason: 'The Grants.gov record does not name an agency, so past awards cannot be looked up.'}};
+ }
+ const window = D.fiscalWindow(now);
+ const history = await dossierHistory(c, event, item.agency, window);
+ return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history};
+}
 // --- Plain-language prospecting assistant (Feature 1, Dec 8, 2026) ---
 // Rules-based, explainable matching over the live Grants.gov feed: no
 // semantic index, no new AI vendor. Every reason cites the feed field it
@@ -311,4 +350,4 @@ async function assistant(c, event, input) {
  const matches = matchAssistant(items, norm, detailsById);
  return {matches, suggestedName: suggestProjectName(norm.description), keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
 }
-module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};
+module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, dossier, dossierHistory, DOSSIER_CACHE_HOURS, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};

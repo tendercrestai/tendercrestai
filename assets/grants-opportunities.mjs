@@ -2,6 +2,37 @@ import {api,node}from './free-tools.mjs';
 import {truncateWord, nextPageDisabled, daysLeft} from './ui-helpers.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
+// Funder dossier (Feature 2): agency, award ceiling/floor and eligibility
+// from the feed, plus past federal awards from USAspending. Figures are
+// labelled with their source and fiscal years; an empty or failed
+// USAspending lookup is shown as an honest message, never as a zero.
+// No em dashes in user-facing copy.
+function renderDossier(card,d){
+ const panel=node('div');panel.className='dossier-panel';
+ panel.append(node('h3','Funder'));
+ panel.append(node('p','Agency: '+(d.agency||'Agency not supplied')));
+ const ceiling=money(d.awardCeiling),floor=money(d.awardFloor);
+ if(ceiling||floor)panel.append(node('p','Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.'));
+ else panel.append(node('p','No award ceiling or floor in the Grants.gov record.'));
+ if(d.eligibility)panel.append(node('p','Eligibility: '+truncateWord(d.eligibility,300)));
+ const h=d.history||{};
+ if(!h.available){panel.append(node('p',h.reason||'Funder history unavailable right now. Try again later.'));}
+ else{
+  panel.append(node('p','Past federal awards from this agency, fiscal years '+h.fiscalYears.join(', ')+'. Source: '+(h.source||'USAspending API')+'.'));
+  if(h.partial)panel.append(node('p','Totals below cover the '+h.awardsIncluded+' largest awards in this period, not every award.'));
+  panel.append(node('p','Total obligations: '+(money(h.totalObligations)||'not available')+'.'));
+  panel.append(node('p',typeof h.awardCount==='number'?('Awards: '+h.awardCount.toLocaleString('en-US')+'.'):'Award count is not available for this agency in this period.'));
+  panel.append(node('p',typeof h.medianAward==='number'?('Median award: '+money(h.medianAward)+'.'):'Median award size is not available for this agency in this period.'));
+  if(Array.isArray(h.topAwards)&&h.topAwards.length){
+   panel.append(node('p','Largest awards:'));
+   const list=node('ul');
+   for(const a of h.topAwards)list.append(node('li',a.recipient+': '+(money(a.amount)||'amount not stated')+(a.awardId?(' (Award '+a.awardId+')'):'')));
+   panel.append(list);
+  }
+  if(h.cached)panel.append(node('p','Cached funder history.'));
+ }
+ card.append(panel);
+}
 function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
 function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadline)+' · Verify the exact closing time on the source.'):'Close date not stated.';}
 function money(value){return typeof value==='number'?('$'+value.toLocaleString('en-US')):null;}
@@ -59,7 +90,8 @@ function render(){
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const shred=node('a','Shred this');shred.className='button secondary';shred.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
   const start=grantStartLink(item,'Start a grant proposal');
   const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
-  const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts);card.append(actions);box.append(card);}
+  const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await api({action:'dossier',notice:item.id},'grants-opportunities');renderDossier(card,d);funder.remove();}catch(error){funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}};
+  const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts,funder);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities on this page · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
 }
