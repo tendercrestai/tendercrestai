@@ -1,4 +1,5 @@
 import {api,node}from './free-tools.mjs';
+import {askConfirm}from './in-page-confirm.mjs';
 import {truncateWord, nextPageDisabled, daysLeft} from './ui-helpers.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
@@ -77,7 +78,7 @@ function applyGrantStartHrefs() {
   a.href = workspaceGrantUrl({id:a.dataset.notice||'',title:a.dataset.title||'',deadline:a.dataset.deadline||'',agency:a.dataset.agency||'',awardCeiling:a.dataset.ceiling!==undefined&&a.dataset.ceiling!==''?Number(a.dataset.ceiling):null});
  }
 }
-void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); });
+void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); if(value)void loadSavedSearchOrgs(); });
 async function grantDestination(item) {
  const shred = '/tools/shredder?provider=grants&notice=' + encodeURIComponent(item.id);
  if (await checkSignedIn()) return workspaceGrantUrl(item);
@@ -170,4 +171,94 @@ $('assistant-save-project').onclick=()=>{
  if(signedIn!==true){location.href='/tools/shredder';return;}
  try{sessionStorage.setItem('tendercrest.grantAssistantRun',JSON.stringify(assistantRun));}catch{/* Private mode: the workspace opens without the saved run. */}
  location.href='/workspace.html?grant=1&title='+encodeURIComponent(name.slice(0,200))+'&assistant=1';
+};
+
+// --- Saved searches and daily alerts (Feature 5) ---
+// Save stores the current keyword plus the page filters (sort order and
+// geography). Geography is saved but never filters, because the feed
+// carries no state or county per grant. The daily alert email comes
+// from the scheduled runner, never from this page; Run here just runs
+// the search on the feed. Saving, renaming and deleting need a sign-in:
+// the proposals actions check the session token, and the organization
+// list comes from the knowledge function the same way.
+let supabaseClientPromise=null;
+async function supabaseClient(){
+ if(supabaseClientPromise)return supabaseClientPromise;
+ supabaseClientPromise=(async()=>{
+  const {loadAuthConfig}=await import('./auth-journey.mjs');
+  const config=await loadAuthConfig();
+  const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
+  return createClient(config.url,config.key);
+ })();
+ return supabaseClientPromise;
+}
+async function authedCall(name,body){
+ const client=await supabaseClient();
+ const {data}=await client.auth.getSession();
+ const token=data?.session?.access_token;
+ if(!token)throw Error('Sign in to save searches.');
+ const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+ let d;try{d=await r.json();}catch{throw Error('The service did not respond. Try again.');}
+ if(!r.ok)throw Error(d.error||'Request failed.');
+ return d;
+}
+function savedSearchFilters(){
+ const geo=$('saved-search-geography').value||null;
+ const place=$('saved-search-place').value.trim()||null;
+ return {sort:$('grants-sort').value||'posted',geography:geo?{kind:geo,place:geo==='nationwide'?null:place}:null};
+}
+function savedSearchLabel(s){
+ const parts=[];
+ if(s.keyword)parts.push('Keyword: '+s.keyword);else parts.push('All grants');
+ parts.push(s.filters?.sort==='deadline'?'Close date first':'Newest posted first');
+ const geo=s.filters?.geography;
+ if(geo)parts.push(geo.kind==='nationwide'?'Nationwide':(geo.kind==='state'?'State: ':'County: ')+(geo.place||''));
+ return parts.join(' · ');
+}
+function renderSavedSearches(searches){
+ const list=$('saved-search-list');list.replaceChildren();
+ if(!searches.length){list.append(node('p','No saved searches for this organization yet.'));return;}
+ for(const s of searches){
+  const row=node('div');row.className='notice-card';
+  row.append(node('h3',s.name),node('p',savedSearchLabel(s)),node('p','Saved '+new Date(s.created_at).toLocaleDateString()+(s.last_run_at?' · Last checked '+new Date(s.last_run_at).toLocaleDateString():'')));
+  const runBtn=node('button','Run');runBtn.type='button';runBtn.className='secondary';
+  runBtn.onclick=()=>{$('grants-keyword').value=s.keyword||'';$('grants-sort').value=s.filters?.sort==='deadline'?'deadline':'posted';page=0;void search();$('grants-notices').scrollIntoView();};
+  const nameInput=node('input');nameInput.value=s.name;nameInput.maxLength=200;nameInput.setAttribute('aria-label','Name for '+s.name);
+  const renameBtn=node('button','Save name');renameBtn.type='button';renameBtn.className='secondary';
+  renameBtn.onclick=async()=>{const name=nameInput.value.trim();if(!name){$('saved-search-status').textContent='Enter a name first.';return;}try{await authedCall('proposals',{action:'savedSearchRename',orgId:$('saved-search-org').value,searchId:s.id,name});$('saved-search-status').textContent='Saved search renamed.';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}};
+  const delBtn=node('button','Delete');delBtn.type='button';delBtn.className='secondary';
+  delBtn.onclick=async()=>{if(!await askConfirm('Delete saved search "'+s.name+'"? Future alert emails for this search stop.'))return;try{await authedCall('proposals',{action:'savedSearchDelete',orgId:$('saved-search-org').value,searchId:s.id});$('saved-search-status').textContent='Saved search deleted.';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}};
+  const actions=node('div');actions.className='actions';actions.append(runBtn,nameInput,renameBtn,delBtn);row.append(actions);list.append(row);
+ }
+}
+async function loadSavedSearches(){
+ const list=$('saved-search-list');if(!list)return;
+ const orgId=$('saved-search-org').value;
+ if(!orgId){list.replaceChildren();return;}
+ try{const d=await authedCall('proposals',{action:'savedSearchList',orgId});renderSavedSearches(d.searches||[]);}
+ catch(error){$('saved-search-status').textContent=error.message;}
+}
+async function loadSavedSearchOrgs(){
+ try{
+  const d=await authedCall('knowledge',{action:'organizations'});
+  const orgs=d.organizations||[];
+  const sel=$('saved-search-org');sel.replaceChildren();
+  for(const o of orgs)sel.append(new Option(o.kb_organizations.name,o.org_id));
+  if(orgs.length)void loadSavedSearches();
+  else $('saved-search-status').textContent='Create an organization in Knowledge base first to save searches.';
+ }catch(error){$('saved-search-status').textContent=error.message;}
+}
+$('saved-search-org').onchange=()=>{void loadSavedSearches();};
+$('saved-search-save').onclick=async()=>{
+ const keyword=$('grants-keyword').value.trim();
+ const name=$('saved-search-name').value.trim()||keyword||'All grants';
+ const orgId=$('saved-search-org').value;
+ if(!orgId){$('saved-search-status').textContent='Sign in and choose an organization first.';return;}
+ $('saved-search-status').textContent='Saving this search…';
+ try{
+  await authedCall('proposals',{action:'savedSearchCreate',orgId,name,keyword,filters:savedSearchFilters()});
+  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
+  $('saved-search-name').value='';
+  await loadSavedSearches();
+ }catch(error){$('saved-search-status').textContent=error.message;}
 };

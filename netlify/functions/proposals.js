@@ -1,5 +1,8 @@
 const S=require('./lib/proposal-service');
 const upgrade=require('./lib/customer-upgrade');
+const A=require('./lib/grant-alerts');
+const G=require('./lib/grants-opportunities');
+const F=require('./lib/free-tools');
 const {randomUUID}=require('node:crypto');
 const {kb,core}=S;
 const writable=['manager','author','reviewer'];
@@ -53,6 +56,19 @@ function createHandler(adapters={}){return async event=>{
   // SQL function enforces organization owner/editor. No new commit
   // operation, so pw_commit needs no change for this toggle.
   if(action==='grantReminders'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid grant reminder setting.');await S.rpc(config,'grant_reminders',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
+  // Saved searches (Feature 5): org-level Grants.gov searches with a
+  // daily alert email for new matches. Org-scoped, so they run before
+  // the project load below, like grantReminders. No pw_commit change:
+  // searches live in grant_saved_searches, not in project state, so no
+  // new save operation is allowlisted. Renaming never resets the alert
+  // history; running a search shows the live feed without emailing and
+  // without recording the run, so a manual run never consumes the one
+  // daily alert for that search.
+  if(action==='savedSearchList'){kb.exact(data,['action','orgId']);const rows=await S.rpc(config,'grant_saved_search_list',{p_org:kb.uuid(data.orgId),p_user:user.id});return kb.reply(200,{searches:Array.isArray(rows)?rows:[]});}
+  if(action==='savedSearchCreate'){kb.exact(data,['action','orgId','name','keyword','filters']);const saved=A.normalizeSavedSearch({name:data.name,keyword:data.keyword,filters:data.filters});const row=await S.rpc(config,'grant_saved_search_create',{p_org:kb.uuid(data.orgId),p_user:user.id,p_name:saved.name,p_keyword:saved.keyword,p_filters:saved.filters});return kb.reply(200,{search:Array.isArray(row)?row[0]:row});}
+  if(action==='savedSearchRename'){kb.exact(data,['action','orgId','searchId','name']);const name=A.normalizeSearchName(data.name);const row=await S.rpc(config,'grant_saved_search_rename',{p_id:kb.uuid(data.searchId),p_org:kb.uuid(data.orgId),p_user:user.id,p_name:name});return kb.reply(200,{search:Array.isArray(row)?row[0]:row});}
+  if(action==='savedSearchDelete'){kb.exact(data,['action','orgId','searchId']);await S.rpc(config,'grant_saved_search_delete',{p_id:kb.uuid(data.searchId),p_org:kb.uuid(data.orgId),p_user:user.id});return kb.reply(200,{deleted:true});}
+  if(action==='savedSearchRun'){kb.exact(data,['action','orgId','searchId']);if(!F.enabled())kb.fail(503,'The opportunity feed is not active on this deployment.');const rows=await S.rpc(config,'grant_saved_search_list',{p_org:kb.uuid(data.orgId),p_user:user.id});const saved=(Array.isArray(rows)?rows:[]).find(x=>x.id===kb.uuid(data.searchId));if(!saved)kb.fail(404,'Saved search not found.');const result=await G.search(config,event,{keyword:saved.keyword||'',page:0});return kb.reply(200,{search:saved,items:result.items,total:result.total,checkedAt:result.checkedAt});}
   const readActions=['browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport'];const p=await S.project(config,user,data.projectId,(readActions.includes(action)||upgrade.READ.has(action))?undefined:writable);const memberRows=await S.members(config,p,user),me=memberRows.find(m=>m.user_id===user.id);if(!me)kb.fail(403,'Project access was removed.');const reviewer=['manager','reviewer'].includes(me.role)&&['owner','reviewer'].includes(me.orgRole);
   const enhanced=await upgrade.handle(data,{config,user,p,me,reviewer,expected});if(enhanced)return enhanced;
   if(action==='referenceGuidance'){

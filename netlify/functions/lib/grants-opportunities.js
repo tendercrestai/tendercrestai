@@ -135,7 +135,13 @@ async function search(c, event, p) {
  if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
  const key = F.mac('grants:' + JSON.stringify([keyword, page]));
  const data = await cached(c, key, async () => {
-  await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: 'grants', p_limit: 10, p_global: 50});
+  // grantAlertsScheduled is set only by the daily alert runner, never
+  // from HTTP input: the scheduled caller admits under its own stable
+  // identity (the NYC scheduled refresh does the same), so the alert
+  // run counts against the grants ft_admit budget instead of bypassing
+  // it, and a cache hit admits nothing at all.
+  const caller = event && event.grantAlertsScheduled === true ? F.mac(new Date().toISOString().slice(0, 10) + ':grant-alerts-scheduled') : F.ip(event);
+  await kb.rpc(c, 'ft_admit', {p_ip: caller, p_kind: 'grants', p_limit: 10, p_global: 50});
   const body = {oppStatuses: STATUSES, rows: 25, startRecordNum: page * 25};
   if (keyword.trim()) body.keyword = keyword.trim();
   const d = await post(c, event, SEARCH_URL, body, 12000);

@@ -74,18 +74,21 @@ async function loadHarness() {
     // itself is not under test here, only that returning to the dashboard
     // asks for a refresh.
     loadGrantsBoard: async () => { calls.push({action: 'board'}); },
+    // Same for the saved-searches list (Feature 5): showProjects refreshes
+    // it alongside the board, and the loader itself is not under test.
+    loadSavedSearches: async () => { calls.push({action: 'savedSearches'}); },
     message: (t) => { messages.push(t); },
     render: () => {},
     history: {replaceState() {}},
     location: {pathname: "/workspace.html"},
     window: {scrollTo() {}},
   };
-  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "message",
+  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "message",
     "render", "history", "location", "window",
     "let view=null,lastOpenedId=null,projectQuery='',orgFilter='',myOrgs=[],analysis=null;\n"
     + projectsLine + "\n" + openLine + "\n" + showProjectsLine + "\n" + deleteLine + "\n"
     + "return {projects,open,showProjects,deleteProject,getView:()=>view,getLastOpenedId:()=>lastOpenedId};")(
-    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.message,
+    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.message,
     stubs.render, stubs.history, stubs.location, stubs.window);
   return {
     ...fn, byId, calls, messages,
@@ -116,6 +119,7 @@ test("project list marks the open project after open then back", async () => {
   assert.equal(h.getLastOpenedId(), ALPHA.id);
   await h.showProjects();
   assert.ok(h.calls.some((c) => c.action === "board"), "returning to the dashboard refreshes the board");
+  assert.ok(h.calls.some((c) => c.action === "savedSearches"), "returning to the dashboard refreshes the saved searches");
   assert.equal(h.byId.dashboard.hidden, false, "dashboard is shown again");
   assert.equal(h.byId.project.hidden, true, "project view is hidden again");
   list = cards(h);

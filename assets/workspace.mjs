@@ -114,6 +114,37 @@ async function projects(page=0){const data=await api({action:'list',page,query:p
 // Contract (RFP) projects never appear here.
 let boardGrants=[],boardStage='',boardFiltered=[];
 async function loadGrantsBoard(){try{const grants=[];let page=0,more=true;while(more&&page<10){const data=await api({action:'list',page,...(orgFilter?{orgId:orgFilter}:{})});grants.push(...data.projects.filter(p=>p.grant));more=data.hasMore;page++;}boardGrants=grants;renderGrantsBoard();}catch(e){message('My Grants could not be loaded: '+e.message,true);}}
+// Saved searches (Feature 5): org-level Grants.gov searches, listed on
+// the dashboard with run, rename and delete. Run opens the feed with
+// the saved keyword; the daily alert email is sent by the scheduled
+// runner, never from this page.
+async function loadSavedSearches(){
+ const host=$('saved-searches-list'),status=$('saved-searches-status');
+ if(!host)return;
+ host.replaceChildren();
+ const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
+ if(!orgs.length){if(status)status.textContent='No organizations yet. Create one in Knowledge base first.';return;}
+ try{
+  let total=0;
+  for(const org of orgs){
+   const data=await api({action:'savedSearchList',orgId:org.org_id});
+   const searches=data.searches||[];total+=searches.length;
+   if(!searches.length)continue;
+   for(const s of searches){
+    const c=card(host,s.name);
+    c.append(node('p','Organization: '+org.kb_organizations.name));
+    c.append(node('p',(s.keyword?('Keyword: '+s.keyword):'All grants')+' · '+(s.filters?.sort==='deadline'?'Close date first':'Newest posted first')+(s.filters?.geography?(' · '+(s.filters.geography.kind==='nationwide'?'Nationwide':(s.filters.geography.kind==='state'?'State: ':'County: ')+(s.filters.geography.place||''))):'')));
+    c.append(node('p','Saved '+new Date(s.created_at).toLocaleDateString()+(s.last_run_at?' · Last checked '+new Date(s.last_run_at).toLocaleDateString():'')));
+    const runBtn=button('Run in feed',()=>{location.href='/opportunities/grants?keyword='+encodeURIComponent(s.keyword||'');});
+    const nameInput=node('input');nameInput.value=s.name;nameInput.maxLength=200;nameInput.setAttribute('aria-label','Name for '+s.name);
+    const renameBtn=button('Save name',async()=>{const name=nameInput.value.trim();if(!name){message('Enter a name first.',true);return;}await api({action:'savedSearchRename',orgId:org.org_id,searchId:s.id,name});await loadSavedSearches();message('Saved search renamed.');},true);
+    const delBtn=button('Delete',async()=>{if(!await askConfirm('Delete saved search "'+s.name+'"? Future alert emails for this search stop.'))return;await api({action:'savedSearchDelete',orgId:org.org_id,searchId:s.id});await loadSavedSearches();message('Saved search deleted.');},true);
+    c.append(runBtn,nameInput,renameBtn,delBtn);
+   }
+  }
+  if(status)status.textContent=total?total+' saved search'+(total===1?'':'es')+' across '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.':'No saved searches yet. Save one from the Grants.gov feed.';
+ }catch(e){if(status)status.textContent='Saved searches could not be loaded: '+e.message;}
+}
 // Funder dossier on a pipeline grant (Feature 2): the same dossier shape
 // as the feed card panel, rendered compactly on the My Grants board card.
 // Figures are labelled with their source and fiscal years; an empty or
@@ -157,7 +188,7 @@ async function loadClientUsage(){
  }catch(e){status.textContent='Client usage could not be loaded: '+e.message;}
 }
 async function open(id){view=await api({action:'get',projectId:id});lastOpenedId=id;history.replaceState(null,'','#'+id);analysis=null;const fromList=!$('dashboard').hidden;$('dashboard').hidden=true;render();if(fromList)$('project').scrollIntoView();message('Saved project loaded.');}
-function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
+function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
 function unresolvedCard(parent){const items=view.unresolved||[];if(!items.length)return;const c=card(parent,'Unresolved traceability items ('+items.length+')');c.append(node('p','Unsupported statements stay visible here until evidence coverage is confirmed and the response is approved. Coverage and response approval are separate: a well-supported requirement can still have an unapproved response.'));for(const item of items.slice(0,10))c.append(node('p',item.stableId+' · '+truncate(item.text,120)+' · '+item.reasons.join('; ')));if(items.length>10)c.append(node('p','Showing 10 of '+items.length+'. Open the Requirements tab for the full list.'));}
@@ -526,7 +557,7 @@ if(linked)await mutate('settings',settingsFields);}if(/^\d{4}-\d{2}-\d{2}$/.test
  // come from the person creating the project.
  const grantParams=new URLSearchParams(location.search);
  if(grantParams.get('grant')==='1'){const box=$('create').querySelector('[name=grant]');if(box)box.checked=true;}
- const grantTitle=grantParams.get('title');if(grantTitle){const titleInput=$('create').querySelector('[name=title]');if(titleInput)titleInput.value=grantTitle.slice(0,200);}if($('project-search'))$('project-search').onsubmit=e=>{e.preventDefault();projectQuery=$('project-query').value;message('Searching projects…');run(()=>projects());};const listed=await projects();void loadClientUsage();void loadGrantsBoard();let duplicateTitle=false;if(grantTitle){const wanted=grantTitle.trim().toLowerCase();duplicateTitle=listed.projects.some(p=>p.title.trim().toLowerCase()===wanted);let page=1,more=listed.hasMore;while(!duplicateTitle&&more&&page<=10){const next=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});duplicateTitle=next.projects.some(p=>p.title.trim().toLowerCase()===wanted);more=next.hasMore;page++;}}const prefill=new URLSearchParams(location.search).get('analysis');if(prefill&&/^[a-f0-9-]{36}$/i.test(prefill))prefillAnalysisId=prefill;const id=location.hash.slice(1);if(/^[a-f0-9-]{36}$/i.test(id))await open(id);
+ const grantTitle=grantParams.get('title');if(grantTitle){const titleInput=$('create').querySelector('[name=title]');if(titleInput)titleInput.value=grantTitle.slice(0,200);}if($('project-search'))$('project-search').onsubmit=e=>{e.preventDefault();projectQuery=$('project-query').value;message('Searching projects…');run(()=>projects());};const listed=await projects();void loadClientUsage();void loadGrantsBoard();void loadSavedSearches();let duplicateTitle=false;if(grantTitle){const wanted=grantTitle.trim().toLowerCase();duplicateTitle=listed.projects.some(p=>p.title.trim().toLowerCase()===wanted);let page=1,more=listed.hasMore;while(!duplicateTitle&&more&&page<=10){const next=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});duplicateTitle=next.projects.some(p=>p.title.trim().toLowerCase()===wanted);more=next.hasMore;page++;}}const prefill=new URLSearchParams(location.search).get('analysis');if(prefill&&/^[a-f0-9-]{36}$/i.test(prefill))prefillAnalysisId=prefill;const id=location.hash.slice(1);if(/^[a-f0-9-]{36}$/i.test(id))await open(id);
  // Nov 25 full-site review, logged-in #3: a Grants.gov feed link preselects
  // a grant project title. If a project with that title already exists
  // anywhere (all list pages are checked, up to 550 projects), warn instead

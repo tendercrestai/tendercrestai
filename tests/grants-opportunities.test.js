@@ -86,6 +86,26 @@ test('search sends keyword and paging to Grants.gov, filters past deadlines, cac
   assert.ok(s.admissions.every(p=>p.p_kind==='grants'&&p.p_limit===10&&p.p_global===50));
  }finally{h.restore();}
 });
+test('search with the scheduled caller flag admits under the stable scheduled identity, never a client IP',async()=>{
+ const h=fixtureHarness(),s=h.state;s.hits=[hit()];s.hitCount=1;
+ try{
+  // No client IP header at all: the scheduled path must not call F.ip.
+  const out=await G.search(h.c,{grantAlertsScheduled:true,headers:{}},{keyword:'',page:0});
+  assert.equal(out.items.length,1);
+  assert.equal(s.admissions.length,1);
+  assert.match(s.admissions[0].p_ip,/^[a-f0-9]{64}$/);
+  assert.equal(s.admissions[0].p_kind,'grants');
+  // A second scheduled call the same day reuses the cached feed and
+  // admits nothing further.
+  await G.search(h.c,{grantAlertsScheduled:true,headers:{}},{keyword:'',page:0});
+  assert.equal(s.admissions.length,1);
+  // An ordinary call still admits under the client IP.
+  s.cache={};
+  await G.search(h.c,h.e,{keyword:'other',page:0});
+  assert.equal(s.admissions.length,2);
+  assert.notEqual(s.admissions[1].p_ip,s.admissions[0].p_ip);
+ }finally{h.restore();}
+});
 test('an upstream errorcode is a failure even on HTTP 200, and bad inputs are rejected before any call',async()=>{
  const h=fixtureHarness(),s=h.state;
  try{

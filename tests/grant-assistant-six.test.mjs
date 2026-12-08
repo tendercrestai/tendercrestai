@@ -641,3 +641,321 @@ test('feature 4: organizations list carries the grant reminders toggle, and no n
  assert.ok(toml.includes('[functions."workspace-reminders-scheduled"]'));
  assert.ok(!toml.includes('grant-reminders-scheduled'));
 });
+
+// --- Feature 5: saved searches and email alerts for new matches ---
+
+const A = require('../netlify/functions/lib/grant-alerts');
+
+test('feature 5: saved search validation defaults the sort, keeps geography, rejects bad input',()=>{
+ assert.deepEqual(A.normalizeSavedSearch({name:'  Youth housing  ',keyword:'housing',filters:{}}),{name:'Youth housing',keyword:'housing',filters:{sort:'posted',geography:null}});
+ assert.deepEqual(A.normalizeSavedSearch({name:'X',keyword:'',filters:{sort:'deadline',geography:{kind:'state',place:' Minnesota '}}}),{name:'X',keyword:'',filters:{sort:'deadline',geography:{kind:'state',place:'Minnesota'}}});
+ // Nationwide never keeps a place: the place field is meaningless there.
+ assert.deepEqual(A.normalizeSavedSearchFilters({geography:{kind:'nationwide',place:'Minnesota'}}),{sort:'posted',geography:{kind:'nationwide',place:null}});
+ assert.deepEqual(A.normalizeSavedSearchFilters(),{sort:'posted',geography:null});
+ assert.deepEqual(A.normalizeSavedSearchFilters({geography:'county'}),{sort:'posted',geography:{kind:'county',place:null}});
+ assert.equal(A.normalizeSearchName('  Loose ends  '),'Loose ends');
+ for(const bad of [
+  {name:'',keyword:''},{name:'   ',keyword:''},{name:'x'.repeat(201),keyword:''},{name:123,keyword:''},
+  {name:'X',keyword:'x'.repeat(101)},{name:'X',keyword:'bad\nkeyword'},{name:'X',keyword:'',filters:{sort:'recent'}},
+  {name:'X',keyword:'',filters:{sort:'posted',geography:'planet'}},{name:'X',keyword:'',filters:{sort:'posted',geography:{kind:'state',place:'x'.repeat(201)}}},
+  {name:'X',keyword:'',filters:{surprise:true}},{name:'X',keyword:'',filters:[]},
+ ])assert.throws(()=>A.normalizeSavedSearch(bad),e=>e.status===400);
+ assert.throws(()=>A.normalizeSearchName(''),e=>e.status===400);
+ assert.throws(()=>A.normalizeSearchName('x'.repeat(201)),e=>e.status===400);
+});
+
+test('feature 5: new matches are compared by opportunity number against the previous run',()=>{
+ const items=[
+  {id:'1',number:'OPP-1',title:'A',agency:'Agency',deadline:'2099-01-01',url:'https://www.grants.gov/search-results-detail/1'},
+  {id:'2',number:'OPP-2',title:'B',agency:'Agency',deadline:null,url:'https://www.grants.gov/search-results-detail/2'},
+  {id:'3',number:'OPP-3',title:'C',agency:'Agency',deadline:'2099-02-01',url:'https://www.grants.gov/search-results-detail/3'},
+ ];
+ assert.deepEqual(A.newMatches(items,[]).map(x=>x.number),['OPP-1','OPP-2','OPP-3']);
+ assert.deepEqual(A.newMatches(items,['OPP-1','OPP-3']).map(x=>x.number),['OPP-2']);
+ assert.deepEqual(A.newMatches(items,['OPP-1','OPP-2','OPP-3']),[]);
+ // A damaged stored list reads as empty, never as an error; an item
+ // without a number is never a match.
+ assert.deepEqual(A.newMatches(items,null).map(x=>x.number),['OPP-1','OPP-2','OPP-3']);
+ assert.deepEqual(A.newMatches([...items,{id:'4',title:'No number'}],['OPP-1']).map(x=>x.number),['OPP-2','OPP-3']);
+ assert.deepEqual(A.newMatches(null,[]),[]);
+});
+
+test('feature 5: alert email lists at most ten matches with title, agency, close date and link',()=>{
+ const origin='https://www.tendercrestai.com';
+ const one=[{number:'OPP-1',title:'Youth housing grant',agency:'Housing Department',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/1234567'}];
+ const email=A.buildAlertEmail({name:'Youth housing',keyword:'housing'},one,origin);
+ assert.equal(email.subject,'TenderCrest AI: 1 new grant for "Youth housing"');
+ assert.ok(email.text.includes('1 new grant matched your saved search "Youth housing".'));
+ assert.ok(email.text.includes('Youth housing grant (Housing Department) - Close date: 2099-12-15 - https://www.grants.gov/search-results-detail/1234567'));
+ assert.ok(email.text.includes('See the full results: https://www.tendercrestai.com/opportunities/grants?keyword=housing'));
+ assert.ok(email.text.includes('You can turn off grant email alerts for this organization in the project Overview: https://www.tendercrestai.com/workspace.html'));
+ assert.ok(!email.subject.includes('—')&&!email.text.includes('—'));
+ // No close date is stated as such, never invented.
+ const nodate=A.buildAlertEmail({name:'All',keyword:''},[{number:'OPP-2',title:'Grant B',agency:'Agency',deadline:null,url:'https://example.invalid/b'}],origin);
+ assert.ok(nodate.text.includes('Close date not stated'));
+ assert.ok(nodate.text.includes('See the full results: https://www.tendercrestai.com/opportunities/grants'));
+ // Twelve new matches: ten listed, the rest behind the full-results link.
+ const twelve=Array.from({length:12},(_,i)=>({number:'OPP-'+(i+1),title:'Grant '+(i+1),agency:'Agency',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/'+(1000000+i)}));
+ const big=A.buildAlertEmail({name:'Broad',keyword:'grant'},twelve,origin);
+ assert.equal(big.subject,'TenderCrest AI: 12 new grants for "Broad"');
+ assert.ok(big.text.includes('Grant 10 (Agency)'));
+ assert.ok(!big.text.includes('Grant 11 (Agency)'));
+ assert.ok(big.text.includes('And 2 more new matches. See the full results: https://www.tendercrestai.com/opportunities/grants?keyword=grant'));
+});
+
+test('feature 5: migration creates grant_saved_searches with the scope columns, RLS service-only, and the 20 cap',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208030000_grant_saved_searches.sql',import.meta.url),'utf8');
+ assert.match(sql,/create table public\.grant_saved_searches \(/);
+ for(const col of ['id uuid primary key default gen_random_uuid()','org_id uuid not null references public\\.kb_organizations\\(id\\) on delete cascade','user_id uuid not null references auth\\.users\\(id\\)','name text not null check\\(length\\(btrim\\(name\\)\\) between 1 and 200\\)',"keyword text not null default '' check\\(length\\(keyword\\) <= 100\\)","filters jsonb not null default '\\{\\}' check\\(jsonb_typeof\\(filters\\) = 'object'\\)",'created_at timestamptz not null default now()','last_run_at timestamptz',"last_seen_notice_ids jsonb not null default '\\[\\]' check\\(jsonb_typeof\\(last_seen_notice_ids\\) = 'array'\\)"])assert.match(sql,new RegExp(col));
+ assert.match(sql,/alter table public\.grant_saved_searches enable row level security;/);
+ assert.match(sql,/revoke all on public\.grant_saved_searches from public, anon, authenticated;/);
+ assert.match(sql,/grant all on public\.grant_saved_searches to service_role;/);
+ // The five functions: list, create, rename, delete, alert target.
+ for(const fn of ['pw_grant_saved_search_list\\(p_org uuid, p_user uuid\\)','pw_grant_saved_search_create\\(p_org uuid, p_user uuid, p_name text, p_keyword text, p_filters jsonb\\)','pw_grant_saved_search_rename\\(p_id uuid, p_org uuid, p_user uuid, p_name text\\)','pw_grant_saved_search_delete\\(p_id uuid, p_org uuid, p_user uuid\\)','pw_grant_alert_target\\(p_user uuid\\)'])assert.match(sql,new RegExp('create function public\\.'+fn));
+ // Every mutation function enforces active org membership; the target
+ // function reads only confirmed emails, like pw_notification_targets.
+ assert.equal((sql.match(/perform public\.kb_require\(p_org, p_user, array\['owner', 'reviewer', 'editor', 'viewer'\]\);/g)||[]).length,4);
+ assert.match(sql,/select u\.email into email from auth\.users u where u\.id = p_user and u\.email_confirmed_at is not null;/);
+ assert.match(sql,/create function public\.pw_grant_alert_target\(p_user uuid\)\nreturns text language plpgsql security definer/);
+ // The 20-per-organization cap lives in the create function.
+ assert.match(sql,/if n >= 20 then raise exception 'At most 20 saved searches per organization' using errcode = '22023'; end if;/);
+ // No existing table is repurposed and pw_commit is untouched: saved
+ // searches are not project state, so no new commit operation exists,
+ // and this is the only table the migration creates.
+ assert.equal((sql.match(/create table /g)||[]).length,1);
+ assert.ok(!sql.includes('create or replace function public.pw_commit'));
+ assert.ok(!sql.includes('p_operation not in'));
+ for(const fn of ['pw_grant_saved_search_list','pw_grant_saved_search_create','pw_grant_saved_search_rename','pw_grant_saved_search_delete','pw_grant_alert_target'])assert.match(sql,new RegExp('grant execute on function public\\.'+fn+'\\([^)]*\\) to service_role;'));
+});
+
+test('feature 5: no migration is needed for pw_commit, and the daily schedule is recorded in netlify.toml',()=>{
+ const prior=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
+ const allowlist=s=>s.match(/if p_operation not in \(([^)]*)\)/)[1];
+ // Feature 5 adds no save operation: the allowlist gains nothing.
+ assert.ok(!allowlist(prior).includes('savedSearch'));
+ const toml=readFileSync(new URL('../netlify.toml',import.meta.url),'utf8');
+ assert.ok(toml.includes('[functions."workspace-reminders-scheduled"]'));
+ assert.match(toml,/\[functions\."grant-alerts-scheduled"\]\n  schedule = "0 15 \* \* \*"/);
+});
+
+function alertHarness(over={}){
+ const state={
+  orgs:[{id:'22222222-2222-4222-8222-222222222222',grant_reminders_enabled:true}],
+  searches:[{id:'33333333-3333-4333-8333-333333333333',org_id:'22222222-2222-4222-8222-222222222222',user_id:'11111111-1111-4111-8111-111111111111',name:'Youth housing',keyword:'housing',filters:{sort:'posted',geography:null},created_at:'2026-12-01T00:00:00Z',last_run_at:null,last_seen_notice_ids:[]}],
+  emails:{},feedFail:false,sendFail:false,patches:[],searchCalls:0,sent:[],
+  ...over,
+ };
+ const feedItems=over.feedItems||[
+  {id:'1234567',number:'OPP-1',title:'Youth housing grant',agency:'Housing Department',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/1234567'},
+  {id:'1234568',number:'OPP-2',title:'Community garden grant',agency:'Parks Department',deadline:'2099-11-01',url:'https://www.grants.gov/search-results-detail/1234568'},
+ ];
+ const db=async(c,path,options={})=>{
+  if(path.startsWith('kb_organizations?'))return state.orgs;
+  if(path.startsWith('grant_saved_searches?select='))return state.searches;
+  if(path.startsWith('grant_saved_searches?id=eq.')&&options.method==='PATCH'){
+   const id=path.slice('grant_saved_searches?id=eq.'.length);
+   const row=state.searches.find(x=>x.id===id);
+   if(!row)throw Error('Saved search not found');
+   Object.assign(row,options.body);state.patches.push({id,body:options.body});return [row];
+  }
+  throw Error('Unexpected db path '+path);
+ };
+ const rpc=async(c,name,args)=>{
+  if(name==='grant_alert_target')return Object.hasOwn(state.emails,args.p_user)?state.emails[args.p_user]:'saver@example.invalid';
+  throw Error('Unexpected RPC '+name);
+ };
+ const searchFn=async()=>{
+  state.searchCalls++;
+  if(state.feedFail)throw Object.assign(Error('Grants.gov could not be reached.'),{status:503});
+  return {items:feedItems,total:feedItems.length,checkedAt:'2026-12-08T07:00:00Z'};
+ };
+ const send=async(url,options)=>{
+  if(state.sendFail)return {ok:false,json:async()=>({})};
+  const body=JSON.parse(options.body);state.sent.push({url,headers:options.headers,body});return {ok:true,json:async()=>({id:'resend-1'})};
+ };
+ return {state,deps:{db,rpc,searchFn,send,now:new Date('2026-12-08T15:00:00Z')}};
+}
+async function withAlertEnv(fn){
+ const env={...process.env};
+ Object.assign(process.env,{FREE_TOOLS_ENABLED:'true',RESEND_API_KEY:'test-resend-key',PROPOSAL_PUBLIC_ORIGIN:'https://www.tendercrestai.com'});
+ try{await fn();}finally{process.env=env;}
+}
+
+test('feature 5: alert runner emails new matches once, then stays silent until something new appears',async()=>{
+ await withAlertEnv(async()=>{
+  const h=alertHarness(),s=h.state;
+  const first=await A.run({},h.deps);
+  assert.deepEqual(first,{disabled:false,searched:1,sent:1,skipped:0,failed:0});
+  assert.equal(s.sent.length,1);
+  assert.equal(s.sent[0].headers.Authorization,'Bearer test-resend-key');
+  assert.equal(s.sent[0].headers['Idempotency-Key'],'grant-alert-33333333-3333-4333-8333-333333333333-2026-12-08');
+  assert.deepEqual(s.sent[0].body,{from:'TenderCrest AI <hello@tendercrestai.com>',to:['saver@example.invalid'],subject:'TenderCrest AI: 2 new grants for "Youth housing"',text:s.sent[0].body.text});
+  assert.ok(s.sent[0].body.text.includes('Youth housing grant (Housing Department)'));
+  assert.ok(s.sent[0].body.text.includes('Community garden grant (Parks Department)'));
+  assert.equal(s.patches.length,1);
+  assert.deepEqual(s.patches[0].body.last_seen_notice_ids,['OPP-1','OPP-2']);
+  assert.equal(s.patches[0].body.last_run_at,'2026-12-08T15:00:00.000Z');
+  // A second run the same day is skipped outright: one email per
+  // saved search per day at most, and the feed is not even queried.
+  const callsBefore=s.searchCalls;
+  const again=await A.run({}, {...h.deps,now:new Date('2026-12-08T16:00:00Z')});
+  assert.deepEqual(again,{disabled:false,searched:0,sent:0,skipped:1,failed:0});
+  assert.equal(s.searchCalls,callsBefore);
+  assert.equal(s.sent.length,1);
+  // The next day, nothing new: no email, but the run is recorded.
+  const next=await A.run({}, {...h.deps,now:new Date('2026-12-09T15:00:00Z')});
+  assert.deepEqual(next,{disabled:false,searched:1,sent:0,skipped:0,failed:0});
+  assert.equal(s.sent.length,1);
+  assert.equal(s.patches.length,2);
+  // The day after, one new arrival: only it is listed.
+  const later=await A.run({}, {...h.deps,now:new Date('2026-12-10T15:00:00Z'),searchFn:async()=>{s.searchCalls++;return {items:[
+   {id:'1234567',number:'OPP-1',title:'Youth housing grant',agency:'Housing Department',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/1234567'},
+   {id:'1234569',number:'OPP-3',title:'New shelter grant',agency:'Housing Department',deadline:'2099-10-01',url:'https://www.grants.gov/search-results-detail/1234569'}],total:2,checkedAt:'2026-12-10T07:00:00Z'};}});
+  assert.deepEqual(later,{disabled:false,searched:1,sent:1,skipped:0,failed:0});
+  assert.equal(s.sent.length,2);
+  assert.ok(s.sent[1].body.text.includes('New shelter grant (Housing Department)'));
+  assert.ok(!s.sent[1].body.text.includes('Youth housing grant'));
+ });
+});
+
+test('feature 5: alert runner respects the org toggle, the per-org daily cap, and a missing email',async()=>{
+ await withAlertEnv(async()=>{
+  // Toggle off: the search is never run and nothing is recorded.
+  const off=alertHarness({orgs:[{id:'22222222-2222-4222-8222-222222222222',grant_reminders_enabled:false}]});
+  assert.deepEqual(await A.run({},off.deps),{disabled:false,searched:0,sent:0,skipped:1,failed:0});
+  assert.equal(off.state.searchCalls,0);
+  assert.equal(off.state.patches.length,0);
+  // Six searches in one organization, all with new matches: five
+  // emails go out, the sixth is skipped by the daily cap before its
+  // feed query even runs.
+  const org='22222222-2222-4222-8222-222222222222';
+  const many=alertHarness({searches:Array.from({length:6},(_,i)=>({id:'33333333-3333-4333-8333-33333333333'+i,org_id:org,user_id:'11111111-1111-4111-8111-111111111111',name:'Search '+(i+1),keyword:'housing',filters:{sort:'posted',geography:null},created_at:'2026-12-01T00:00:00Z',last_run_at:null,last_seen_notice_ids:[]}))});
+  assert.deepEqual(await A.run({},many.deps),{disabled:false,searched:5,sent:5,skipped:1,failed:0});
+  assert.equal(many.state.sent.length,5);
+  assert.equal(many.state.patches.length,5);
+  // No confirmed email for the saver: skipped, and the baseline is
+  // left alone so a later run with an email still sees the matches.
+  const noMail=alertHarness({emails:{'11111111-1111-4111-8111-111111111111':null}});
+  assert.deepEqual(await A.run({},noMail.deps),{disabled:false,searched:1,sent:0,skipped:1,failed:0});
+  assert.equal(noMail.state.sent.length,0);
+  assert.equal(noMail.state.patches.length,0);
+ });
+});
+
+test('feature 5: a failed feed or a failed send updates nothing, so the next day retries the same baseline',async()=>{
+ await withAlertEnv(async()=>{
+  const feedDown=alertHarness({feedFail:true});
+  assert.deepEqual(await A.run({},feedDown.deps),{disabled:false,searched:0,sent:0,skipped:0,failed:1});
+  assert.equal(feedDown.state.patches.length,0);
+  assert.equal(feedDown.state.searches[0].last_run_at,null);
+  const sendDown=alertHarness({sendFail:true});
+  assert.deepEqual(await A.run({},sendDown.deps),{disabled:false,searched:1,sent:0,skipped:0,failed:1});
+  assert.equal(sendDown.state.patches.length,0);
+  assert.deepEqual(sendDown.state.searches[0].last_seen_notice_ids,[]);
+  // The runner is disabled when the feed is disabled, and sends nothing.
+  const env={...process.env};
+  process.env.FREE_TOOLS_ENABLED='false';
+  try{
+   const h=alertHarness();
+   assert.deepEqual(await A.run({},h.deps),{disabled:true,searched:0,sent:0,skipped:0,failed:0});
+   assert.equal(h.state.searchCalls,0);
+  }finally{process.env=env;}
+ });
+});
+
+test('feature 5: proposals actions list, create, rename, delete and run saved searches',async()=>{
+ const env={...process.env};
+ Object.assign(process.env,{PROPOSAL_WORKSPACE_ENABLED:'true',FREE_TOOLS_ENABLED:'true'});
+ const S=require('../netlify/functions/lib/proposal-service');
+ const G=require('../netlify/functions/lib/grants-opportunities');
+ const originalConfig=S.kb.configuration,originalAuth=S.kb.authenticate,originalRpc=S.rpc,originalSearch=G.search;
+ S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'});
+ const calls=[];
+ const savedRow={id:'33333333-3333-4333-8333-333333333333',org_id:'22222222-2222-4222-8222-222222222222',user_id:'11111111-1111-4111-8111-111111111111',name:'Youth housing',keyword:'housing',filters:{sort:'posted',geography:null},created_at:'2026-12-01T00:00:00Z',last_run_at:null,last_seen_notice_ids:[]};
+ S.rpc=async(c,name,args)=>{calls.push({name,args});if(name==='admit')return null;if(name==='grant_saved_search_list')return [savedRow];if(name==='grant_saved_search_create')return {...savedRow,name:args.p_name};if(name==='grant_saved_search_rename')return {...savedRow,name:args.p_name};if(name==='grant_saved_search_delete')return null;throw Error('Unexpected RPC '+name);};
+ G.search=async()=>({items:[{id:'1234567',number:'OPP-1',title:'Youth housing grant',agency:'Housing Department',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/1234567'}],total:1,checkedAt:'2026-12-08T07:00:00Z'});
+ const createHandler=require('../netlify/functions/proposals').createHandler;
+ const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify(body)});
+ try{
+  const list=await post({action:'savedSearchList',orgId:'22222222-2222-4222-8222-222222222222'});
+  assert.equal(list.statusCode,200);
+  assert.deepEqual(JSON.parse(list.body),{searches:[savedRow]});
+  const created=await post({action:'savedSearchCreate',orgId:'22222222-2222-4222-8222-222222222222',name:'  Youth housing  ',keyword:'housing',filters:{sort:'deadline',geography:{kind:'state',place:'Minnesota'}}});
+  assert.equal(created.statusCode,200);
+  assert.equal(JSON.parse(created.body).search.name,'Youth housing');
+  assert.deepEqual(calls.find(c=>c.name==='grant_saved_search_create').args,{p_org:'22222222-2222-4222-8222-222222222222',p_user:'11111111-1111-4111-8111-111111111111',p_name:'Youth housing',p_keyword:'housing',p_filters:{sort:'deadline',geography:{kind:'state',place:'Minnesota'}}});
+  const renamed=await post({action:'savedSearchRename',orgId:'22222222-2222-4222-8222-222222222222',searchId:'33333333-3333-4333-8333-333333333333',name:'Renamed'});
+  assert.equal(renamed.statusCode,200);
+  assert.equal(JSON.parse(renamed.body).search.name,'Renamed');
+  const deleted=await post({action:'savedSearchDelete',orgId:'22222222-2222-4222-8222-222222222222',searchId:'33333333-3333-4333-8333-333333333333'});
+  assert.equal(deleted.statusCode,200);
+  assert.deepEqual(JSON.parse(deleted.body),{deleted:true});
+  // Run shows the live feed for the saved keyword without touching
+  // the alert baseline: no create/rename/delete call runs for it.
+  const writesBefore=calls.filter(c=>['grant_saved_search_create','grant_saved_search_rename','grant_saved_search_delete'].includes(c.name)).length;
+  const run=await post({action:'savedSearchRun',orgId:'22222222-2222-4222-8222-222222222222',searchId:'33333333-3333-4333-8333-333333333333'});
+  assert.equal(run.statusCode,200);
+  assert.equal(JSON.parse(run.body).items.length,1);
+  assert.equal(JSON.parse(run.body).items[0].number,'OPP-1');
+  assert.equal(calls.filter(c=>['grant_saved_search_create','grant_saved_search_rename','grant_saved_search_delete'].includes(c.name)).length,writesBefore);
+  // Unknown id, bad name and unexpected fields are rejected; no
+  // project was loaded for any of these org-scoped actions.
+  const missing=await post({action:'savedSearchRun',orgId:'22222222-2222-4222-8222-222222222222',searchId:'44444444-4444-4444-8444-444444444444'});
+  assert.equal(missing.statusCode,404);
+  const badName=await post({action:'savedSearchCreate',orgId:'22222222-2222-4222-8222-222222222222',name:'',keyword:'housing',filters:{}});
+  assert.equal(badName.statusCode,400);
+  const extra=await post({action:'savedSearchList',orgId:'22222222-2222-4222-8222-222222222222',projectId:'55555555-5555-4555-8555-555555555555'});
+  assert.equal(extra.statusCode,400);
+  assert.ok(calls.every(c=>['admit','grant_saved_search_list','grant_saved_search_create','grant_saved_search_rename','grant_saved_search_delete'].includes(c.name)));
+ }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.rpc=originalRpc;G.search=originalSearch;process.env=env;}
+});
+
+test('feature 5: scheduled entry point returns the runner summary, and a runner failure is a 503',async()=>{
+ const A2=require('../netlify/functions/lib/grant-alerts');
+ const kb=require('../netlify/functions/lib/knowledge-base');
+ const scheduled=require('../netlify/functions/grant-alerts-scheduled');
+ const original={run:A2.run,configuration:kb.configuration};
+ kb.configuration=()=>({});
+ try{
+  A2.run=async()=>({disabled:false,searched:2,sent:1,skipped:0,failed:0});
+  const ok=await scheduled.handler();
+  assert.equal(ok.statusCode,200);
+  assert.deepEqual(JSON.parse(ok.body),{disabled:false,searched:2,sent:1,skipped:0,failed:0});
+  A2.run=async()=>{throw Object.assign(Error('Database unavailable'),{status:503});};
+  const down=await scheduled.handler();
+  assert.equal(down.statusCode,503);
+ }finally{A2.run=original.run;kb.configuration=original.configuration;}
+});
+
+test('feature 5: feed page and dashboard list saved searches with run, edit-name and delete',()=>{
+ const html=readFileSync(new URL('../grants-opportunities.html',import.meta.url),'utf8');
+ assert.ok(html.includes('id="saved-searches"'));
+ assert.ok(html.includes('Save this search'));
+ assert.ok(html.includes('id="saved-search-name"'));
+ assert.ok(html.includes('id="saved-search-org"'));
+ assert.ok(html.includes('id="saved-search-geography"'));
+ assert.ok(html.includes('id="saved-search-list"'));
+ assert.ok(html.includes('At most 20 saved searches per organization'));
+ assert.ok(html.includes('geography is saved with the search but does not filter matches'));
+ // The new feed copy carries no em dash.
+ const section=html.slice(html.indexOf('id="saved-searches"'),html.indexOf('id="grants-status"'));
+ assert.ok(!section.includes('—'));
+ const feed=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ assert.ok(feed.includes("authedCall('proposals',{action:'savedSearchList',orgId})"));
+ assert.ok(feed.includes("authedCall('proposals',{action:'savedSearchCreate',orgId,name,keyword,filters:savedSearchFilters()})"));
+ assert.ok(feed.includes("authedCall('proposals',{action:'savedSearchRename',orgId:$('saved-search-org').value,searchId:s.id,name})"));
+ assert.ok(feed.includes("authedCall('proposals',{action:'savedSearchDelete',orgId:$('saved-search-org').value,searchId:s.id})"));
+ assert.ok(feed.includes("askConfirm('Delete saved search"));
+ assert.ok(feed.includes("const runBtn=node('button','Run')"));
+ const wsHtml=readFileSync(new URL('../workspace.html',import.meta.url),'utf8');
+ assert.ok(wsHtml.includes('id="saved-searches"'));
+ assert.ok(wsHtml.includes('id="saved-searches-list"'));
+ assert.ok(wsHtml.includes('at most 5 alert emails per organization per day'));
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes('async function loadSavedSearches()'));
+ assert.ok(ws.includes("api({action:'savedSearchList',orgId:org.org_id})"));
+ assert.ok(ws.includes("api({action:'savedSearchRename',orgId:org.org_id,searchId:s.id,name})"));
+ assert.ok(ws.includes("api({action:'savedSearchDelete',orgId:org.org_id,searchId:s.id})"));
+ assert.ok(ws.includes("location.href='/opportunities/grants?keyword='+encodeURIComponent(s.keyword||'')"));
+ assert.ok(ws.includes('void loadSavedSearches();'));
+});
