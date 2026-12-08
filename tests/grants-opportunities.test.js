@@ -20,6 +20,22 @@ test('normalization rejects closed grants and missing identity, keeps forecasts,
  assert.equal(G.plain('<p>Text &amp; source.</p><script>ignore</script>'), 'Text & source.');
 });
 
+test('search items carry the fields the workspace start link passes through',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ s.hits=[hit()];s.hitCount=1;
+ try{
+  const first=await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(first.items.length,1);
+  const item=first.items[0];
+  assert.equal(item.id,'1234567');
+  assert.equal(item.number,'TEST-26-001');
+  assert.equal(item.title,'Fictional grant opportunity');
+  assert.equal(item.agency,'Fictional Agency Name');
+  assert.equal(item.deadline,'2099-12-15');
+  assert.equal(item.url,'https://www.grants.gov/search-results-detail/1234567');
+ }finally{h.restore();}
+});
+
 test('plain text and titles decode raw HTML entities instead of showing them literally', () => {
  assert.equal(G.plain('A &ndash; B &mdash; C &rsquo;s &ldquo;quote&rdquo; &hellip;'), 'A – B — C ’s “quote” …');
  assert.equal(G.plain('Fish &amp; Chips'), 'Fish & Chips');

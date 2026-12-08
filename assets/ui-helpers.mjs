@@ -244,6 +244,30 @@ export function countText(n, singular, plural) {
 export function pluralDays(n) {
   return countText(n, "day", "days");
 }
+// --- My Grants board countdown -------------------------------------------
+// Whole days from today (UTC) to a YYYY-MM-DD close date, shared by the
+// Grants.gov feed and the workspace board so both read the same count.
+export function daysLeft(deadline) {
+  if (!deadline) return null;
+  const today = new Date();
+  const start = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const end = Date.parse(deadline + "T00:00:00Z");
+  if (!Number.isFinite(end)) return null;
+  return Math.round((end - start) / 86400000);
+}
+// Plain-words countdown for one grant on the My Grants board. No close
+// date, or a date that cannot be read, is stated as such, never guessed.
+export function pipelineCountdown(deadline) {
+  if (!deadline) return "No close date stated";
+  const left = daysLeft(deadline);
+  if (left === null) return "No close date stated";
+  if (left < 0) return "Close date passed";
+  if (left === 0) return "Closes today";
+  // Closing soon covers the final week: a grant 12 days out reads
+  // "12 days left", while one 3 days out reads "Closing soon: 3 days left".
+  if (left <= 7) return "Closing soon: " + pluralDays(left) + " left";
+  return pluralDays(left) + " left";
+}
 export const BID_FACTOR_LABELS = {
   eligibility: "Eligibility",
   technical: "Technical alignment",

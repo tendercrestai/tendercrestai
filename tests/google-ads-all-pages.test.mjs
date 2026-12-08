@@ -33,6 +33,17 @@ test('tag loads on non-homepage landing pages after consent',async()=>{
  }
 });
 
+test('tag loads on the clean /pricing URL after consent (Dec 5 live-check defect)',async()=>{
+ // PUBLIC_PAGES listed '/pricing.html' but not the clean '/pricing' alias
+ // (netlify.toml rewrites /pricing to /pricing.html with status 200, so
+ // the browser sees /pricing and publicPage() returned false). The tag,
+ // the consent option and the footer settings button never loaded there.
+ reset();setLocation('/pricing');grantConsent();await loadModule();await tick();
+ assert.ok(tagLoaded(),'/pricing must load the tag after consent');
+ reset();setLocation('/pricing.html');grantConsent();await loadModule();await tick();
+ assert.ok(tagLoaded(),'/pricing.html must still load the tag after consent');
+});
+
 test('tag does not load on sign-in, account or workspace pages even with consent',async()=>{
  for(const pathname of ['/auth.html','/workspace.html','/knowledge.html','/compliance.html','/rfp-upload.html']){
   reset();setLocation(pathname);grantConsent();await loadModule();await tick();
