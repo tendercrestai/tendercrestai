@@ -1198,6 +1198,12 @@ test('feature 6 fix: the Evidence tab surfaces reusable answers above the requir
  assert.ok(ws.includes("mutate('insertLibraryAnswer',{requirementId:reqSel.value,answerId:e.id})"));
  assert.ok(ws.includes('No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.'));
  assert.ok(ws.includes('No keyword match, shown from My answers'));
+ // A grant project with zero requirements gets an empty-state hint
+ // instead of a silent empty list, and the top-of-tab library browser
+ // does not offer an insert against a requirement that does not exist.
+ assert.ok(ws.includes('No requirements yet. Shred the NOFO to create the checklist; reusable answers insert against a requirement.'));
+ assert.ok(ws.includes("if(!s.requirements.length){libBox.append(node('p','No requirements yet."));
+ assert.ok(ws.includes("if(s.grant&&!s.requirements.length)evList.append(node('p','No requirements yet."));
 });
 
 test('feature 6: library entry view maps the stored row and marks approval',()=>{
