@@ -429,6 +429,37 @@ test('feature 6: follow-up settings save, and re-enabling a capped schedule rese
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).followups.length,1);
 });
+test('feature 6 fix: changing the frequency while the schedule stays on recomputes the next run',async()=>{
+ // The live check's case: a weekly schedule switched to Every day
+ // kept its old next-run date a week out.
+ let current=followRow({enabled:true,sent_count:1,frequency:'weekly',next_run_at:'2026-12-16T12:00:00Z'});
+ let patched=null;
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('proposal_followups?share_id'))return [current];
+  if(typeof q==='string'&&q.startsWith('proposal_followups?project_id'))return [current];
+  if(opts&&opts.method==='PATCH'){patched=opts.body;return [{...current,...opts.body}];}
+  return [];
+ };
+ const before=Date.now();
+ let r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).reEnabled,false);
+ assert.equal(patched.frequency,'daily');
+ assert.ok(Date.parse(patched.next_run_at)>before);
+ assert.ok(Date.parse(patched.next_run_at)<before+2*86400000);
+ assert.equal(patched.sent_count,undefined);
+ // Switching to Never clears the next run.
+ r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'never',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal(patched.next_run_at,null);
+ // Re-saving the same frequency leaves the next run alone, so an
+ // unrelated edit does not reset the cadence.
+ current={...current,frequency:'daily',next_run_at:'2026-12-10T12:00:00Z'};
+ patched=null;
+ r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal('next_run_at' in patched,false);
+});
 test('feature 6: maintenance run includes the follow-ups hook',()=>{
  const maintenance=require('../netlify/functions/proposal-maintenance');
  assert.equal(typeof maintenance.run,'function');
