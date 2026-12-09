@@ -87,7 +87,16 @@ function matchLibraryAnswers(requirementText, entries, limit = MAX_LIBRARY_MATCH
   ranked.push({...e, score: matched.length + questionHits.length, matchedKeywords: matched, questionHits});
  }
  ranked.sort((x, y) => y.score - x.score || y.questionHits.length - x.questionHits.length || String(y.updatedAt || '').localeCompare(String(x.updatedAt || '')) || String(x.question || '').localeCompare(String(y.question || '')));
- return ranked.slice(0, limit);
+ if (ranked.length) return ranked.slice(0, limit);
+ // No keyword hit is a silent picker, not proof the library is empty:
+ // fall back to the most recently updated entries, clearly marked with
+ // no matched keywords, so the writer sees what exists instead of
+ // nothing. Entries with no keywords in the requirement text still get
+ // nothing here; the caller handles the empty library.
+ const fallback = entries.filter(e => e && typeof e === 'object')
+  .sort((x, y) => String(y.updatedAt || '').localeCompare(String(x.updatedAt || '')) || String(x.question || '').localeCompare(String(y.question || '')))
+  .slice(0, limit);
+ return fallback.map(e => ({...e, score: 0, matchedKeywords: [], questionHits: []}));
 }
 function toLibraryEntry(row) {
  if (!row || typeof row !== 'object') return row;

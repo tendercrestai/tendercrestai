@@ -1092,6 +1092,38 @@ test('feature 6: library matching ranks question hits first and never invents a 
  assert.equal(L.matchLibraryAnswers('youth housing program',many).length,10);
 });
 
+test('feature 6 fix: zero keyword hits fall back to the newest entries instead of silence',()=>{
+ const entries=[
+  {id:'a',question:'Describe your budget',answer:'Our annual budget is $500,000.',revision:0,updatedAt:'2026-12-01T00:00:00Z'},
+  {id:'b',question:'Describe your mission',answer:'We run a youth housing program.',revision:0,updatedAt:'2026-12-03T00:00:00Z'},
+  {id:'c',question:'Who leads the team',answer:'Our director has ten years of experience.',revision:0,updatedAt:'2026-12-02T00:00:00Z'},
+ ];
+ // Nothing shares a keyword with "zoning permits": the fallback shows
+ // the library newest first, clearly marked with no matched keywords.
+ const fallback=L.matchLibraryAnswers('zoning permits',entries);
+ assert.deepEqual(fallback.map(e=>e.id),['b','c','a']);
+ assert.ok(fallback.every(e=>e.score===0&&Array.isArray(e.matchedKeywords)&&e.matchedKeywords.length===0));
+ // The fallback is capped at ten, like keyword matches.
+ const many=Array.from({length:12},(_,i)=>({id:'m'+i,question:'Entry '+i,answer:'Unrelated text.',revision:0,updatedAt:'2026-12-0'+((i%9)+1)+'T00:00:00Z'}));
+ assert.equal(L.matchLibraryAnswers('zoning permits',many).length,10);
+ // Keyword hits still win whenever they exist: no fallback entries leak in.
+ const hits=L.matchLibraryAnswers('youth housing program',entries);
+ assert.deepEqual(hits.map(e=>e.id),['b']);
+ // No keywords at all, or no entries, still returns nothing.
+ assert.deepEqual(L.matchLibraryAnswers('the and of',entries),[]);
+ assert.deepEqual(L.matchLibraryAnswers('zoning permits',[]),[]);
+});
+
+test('feature 6 fix: the Evidence tab surfaces reusable answers above the requirements',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes("card(parent,'Reusable answers')"));
+ assert.ok(ws.includes("button('Browse reusable answers'"));
+ assert.ok(ws.includes("reusable answer'+(entries.length===1?'':'s')+' in My answers."));
+ assert.ok(ws.includes("mutate('insertLibraryAnswer',{requirementId:reqSel.value,answerId:e.id})"));
+ assert.ok(ws.includes('No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.'));
+ assert.ok(ws.includes('No keyword match, shown from My answers'));
+});
+
 test('feature 6: library entry view maps the stored row and marks approval',()=>{
  assert.deepEqual(L.toLibraryEntry({id:'a',question:'Q',answer:'A',revision:2,approved_revision:2,approved_by:'u',approved_at:'2026-12-01T00:00:00Z',category:'Team',review_at:'2027-03-01T00:00:00+00:00',in_library:true,updated_at:'2026-12-02T00:00:00Z'}),{id:'a',question:'Q',answer:'A',revision:2,approved:true,approvedBy:'u',approvedAt:'2026-12-01T00:00:00Z',category:'Team',reviewAt:'2027-03-01',inLibrary:true,updatedAt:'2026-12-02T00:00:00Z'});
  // An unapproved row and a damaged category read back honestly.
@@ -1209,14 +1241,17 @@ test('feature 6: knowledge library actions list, rank, save, promote and remove'
   const list=await post({action:'library',orgId:org});
   assert.equal(list.statusCode,200);
   assert.deepEqual(JSON.parse(list.body).entries,[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved:true,approvedBy:'11111111-1111-4111-8111-111111111111',approvedAt:'2026-12-01T00:00:00Z',category:'Mission',reviewAt:null,inLibrary:false,updatedAt:'2026-12-02T00:00:00Z'}]);
-  // A query ranks matches; an unrelated query returns nothing, never
-  // the whole library.
+  // A query ranks matches; an unrelated query falls back to the library
+  // newest first, marked with no matched keywords, so the picker shows
+  // what exists instead of going silent (Fix 4). The entries are never
+  // presented as matches: score 0 and an empty matchedKeywords list.
   const ranked=await post({action:'library',orgId:org,query:'Describe the youth housing mission'});
   assert.equal(ranked.statusCode,200);
   assert.equal(JSON.parse(ranked.body).entries.length,1);
   assert.equal(JSON.parse(ranked.body).entries[0].score,4);
   const nomatch=await post({action:'library',orgId:org,query:'Quantum computing grants'});
-  assert.deepEqual(JSON.parse(nomatch.body).entries,[]);
+  assert.equal(nomatch.statusCode,200);
+  assert.deepEqual(JSON.parse(nomatch.body).entries.map(e=>({id:e.id,score:e.score,matchedKeywords:e.matchedKeywords})),[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',score:0,matchedKeywords:[]}]);
   // Save a directly-written entry: no citations, approved at write.
   const saved=await post({action:'librarySave',orgId:org,id:null,revision:0,question:'  Describe your budget  ',answer:'Our budget is $500,000.',category:'Budget',reviewAt:'2027-01-15'});
   assert.equal(saved.statusCode,200);
@@ -1352,7 +1387,7 @@ test('feature 6: workspace dashboard lists My answers with create, edit and remo
  assert.ok(ws.includes('if(s.grant&&canWrite())'));
  assert.ok(ws.includes('Reusable answer inserted as a suggestion. Review it below before accepting.'));
  // New copy carries no em dash.
- for(const snippet of ['Reusable answers could not be loaded','No reusable answers match this requirement yet','A newer revision exists in My answers','Answer saved as a new revision']){
+ for(const snippet of ['Reusable answers could not be loaded','No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.','A newer revision exists in My answers','Answer saved as a new revision']){
   const at=ws.indexOf(snippet);
   assert.ok(at>=0,snippet);
   assert.ok(!ws.slice(at,at+snippet.length+200).includes('—'),snippet);
