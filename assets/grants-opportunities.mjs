@@ -233,8 +233,10 @@ async function authedCall(name,body){
  const token=data?.session?.access_token;
  if(!token)throw Error('Sign in to save searches.');
  // A hung function used to leave "Saving this search…" on screen
- // indefinitely: bound the call like the 25 s timeout in free-tools api().
- const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)});
+ // indefinitely: bound the call like customerFetch, which defaults to
+ // a 90 s timeout, so a stalled save resolves to a visible error in
+ // #saved-search-status instead of hanging.
+ const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body),signal:AbortSignal.timeout(90000)});
  let d;try{d=await r.json();}catch{throw Error('The service did not respond. Try again.');}
  if(!r.ok)throw Error(d.error||'Request failed.');
  return d;
