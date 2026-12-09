@@ -108,6 +108,24 @@ function createHandler(adapters={}){return async event=>{
   }
   expected(data,p);
   if(['saveSection','acceptDraft','generate','requestReview'].includes(action)){const section=p.state.sections.find(s=>s.id===data.sectionId);if(me.role==='author'&&section?.authorId&&section.authorId!==user.id)kb.fail(403,'This section is assigned to another author.');}
+  if(action==='sentenceShred'){
+   // Sentence-level compliance shred (Feature 3): a classification pass
+   // over the stored RFP analysis. The rows are saved on the project
+   // state, so the Requirements-tab view and the sentence-shred.xlsx in
+   // the export package read the same saved shred. Re-running replaces
+   // the saved shred; the compliance matrix is untouched.
+   kb.exact(data,['action','projectId','revision','evidenceEpoch']);S.enabled('evidence');
+   if(!p.state.analysis||!p.state.analysis.id)kb.fail(409,'Shred an RFP into this project first.');
+   const prior=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(p.state.analysis.id)})});
+   if(prior.statusCode!==200)kb.fail(409,'The stored RFP analysis could not be loaded.');
+   const w=JSON.parse(prior.body);
+   const segments=(w.analysis.documents||[]).flatMap(d=>(d.segments||[]).map(s=>({...s,document:d.name})));
+   const shred=require('./lib/sentence-shred').shredSentences(segments,w.analysis.documents,p.state.requirements);
+   const state=structuredClone(p.state);
+   state.sentenceShred={at:new Date().toISOString(),analysisId:w.analysis.id,by:user.id,rows:shred.rows,truncated:shred.truncated,counts:shred.counts};
+   const saved=await S.commit(config,user,p,state,'sentence.shredded');
+   return kb.reply(200,await S.workspace(config,user,saved));
+  }
   if(action==='import'){
    kb.exact(data,['action','projectId','revision','evidenceEpoch','analysisId','confirmShare','amendment']);S.enabled('evidence');if(data.confirmShare!==true)kb.fail(400,'Confirm sharing this owned RFP snapshot and sources with project members.');if(!['owner','editor'].includes(me.orgRole))kb.fail(403,'Only an organization owner/editor may share source documents.');
    const legacy=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(data.analysisId)})});if(legacy.statusCode!==200)kb.fail(legacy.statusCode,'The owned RFP analysis could not be imported.');const w=JSON.parse(legacy.body);S.verifyAnalysis(w);const state=core.imported(p.state,w,data.amendment===true);state.reviewedEpoch=p.evidence_epoch;

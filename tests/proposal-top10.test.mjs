@@ -220,3 +220,114 @@ test('feature 10: gaps and usage actions read org projects the caller can see',a
 });
 
 
+
+// --- Feature 3: sentence-level compliance shred ---
+
+const shredLib=require('../netlify/functions/lib/sentence-shred');
+test('feature 3: classifier marks obligations as requirements and optionals, blanks and background as non-requirements',()=>{
+ assert.deepEqual(shredLib.classifySentence('The contractor shall provide cloud hosting.'),{isRequirement:true,category:'technical',justification:'States an obligation ("shall").'});
+ assert.equal(shredLib.classifySentence('Bidders must submit three copies.').isRequirement,true);
+ assert.equal(shredLib.classifySentence('Submit proof of insurance of at least $1,000,000.').isRequirement,true);
+ assert.equal(shredLib.classifySentence('All quotes are due December 31, 2026.').isRequirement,true);
+ assert.equal(shredLib.classifySentence('Bidders may submit questions.').isRequirement,false);
+ assert.equal(shredLib.classifySentence('An additional presentation is optional.').isRequirement,false);
+ assert.equal(shredLib.classifySentence('This RFP describes the background of the program.').isRequirement,false);
+ assert.equal(shredLib.classifySentence('TBD').isRequirement,false);
+ assert.equal(shredLib.classifySentence('').isRequirement,false);
+ assert.equal(shredLib.classifySentence('The contract price shall not exceed $500,000.').category,'financial');
+ assert.equal(shredLib.classifySentence('The contractor shall indemnify the government against liability.').category,'legal');
+ assert.equal(shredLib.classifySentence('Provide a project management plan with milestones.').category,'management');
+});
+function shredSegments(){
+ return [
+  {id:'seg1',text:'Proposals are due December 31, 2026. Bidders must submit three copies. This RFP describes the background of the program.',page:1,section:'Instructions',document_id:'doc1'},
+  {id:'seg2',text:'The contractor shall provide cloud hosting. Submit proof of insurance of at least $1,000,000.',page:2,section:'Scope',document_id:'doc1'},
+  {id:'seg3',text:'TBD',page:2,section:'Scope',document_id:'doc1'},
+ ];
+}
+test('feature 3: shred has one row per sentence with page, requirement flag, category, justification and requirement links',()=>{
+ const requirements=[{id:'r1',stableId:'REQ-ABCDEF0123',text:'Submit proof of insurance of at least $1,000,000.',sources:[{quote:'Submit proof of insurance of at least $1,000,000.',page:2,section:'Scope',document_id:'doc1'}]}];
+ const out=shredLib.shredSentences(shredSegments(),[{id:'doc1',name:'RFP.pdf'}],requirements);
+ assert.equal(out.rows.length,6);
+ assert.equal(out.truncated,false);
+ assert.deepEqual(out.rows.map(r=>r.sentence),['Proposals are due December 31, 2026.','Bidders must submit three copies.','This RFP describes the background of the program.','The contractor shall provide cloud hosting.','Submit proof of insurance of at least $1,000,000.','TBD']);
+ assert.deepEqual(out.rows.map(r=>r.page),[1,1,1,2,2,2]);
+ assert.deepEqual(out.rows.map(r=>r.isRequirement),[true,true,false,true,true,false]);
+ assert.ok(out.rows.every(r=>shredLib.SHRED_CATEGORIES.includes(r.category)&&typeof r.justification==='string'&&r.justification.length>0));
+ const linked=out.rows.find(r=>r.sentence.startsWith('Submit proof'));
+ assert.equal(linked.requirementId,'r1');
+ assert.equal(linked.stableId,'REQ-ABCDEF0123');
+ assert.equal(out.rows.filter(r=>r.requirementId).length,1);
+ assert.equal(out.counts.total,6);
+ assert.equal(out.counts.requirements,4);
+ assert.equal(out.counts.nonRequirements,2);
+ assert.equal(out.counts.linked,1);
+});
+test('feature 3: shred XLSX is a real workbook with the matrix headers and rows',async()=>{
+ const {sentenceShredXlsx}=await import('../assets/compliance-export.mjs');
+ const out=shredLib.shredSentences(shredSegments(),[{id:'doc1',name:'RFP.pdf'}],[]);
+ const bytes=sentenceShredXlsx({at:'2026-12-09T00:00:00Z',rows:out.rows,counts:out.counts,truncated:false});
+ assert.ok(Buffer.from(bytes).subarray(0,2).equals(Buffer.from('PK')));
+ const text=new TextDecoder().decode(bytes);
+ for(const h of ['Page','Sentence','Is Requirement','Category','Justification','Linked Requirement'])assert.ok(text.includes(h),h);
+ assert.ok(text.includes('The contractor shall provide cloud hosting.'));
+ assert.ok(text.includes('does not map requirements to proposal answers'));
+});
+test('feature 3: sentenceShred action stores rows on the project and commits sentence.shredded',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const analysisId='55555555-5555-4555-8555-555555555555';
+ const state=core.initial('Fictional','Fictional');
+ state.analysis={id:analysisId};
+ state.requirements=[{id:'r1',stableId:'REQ-ABCDEF0123',text:'Submit proof of insurance of at least $1,000,000.',mandatory:'Yes',category:'Legal',status:'Needs Review',support:'needs review',sources:[{quote:'Submit proof of insurance of at least $1,000,000.',page:2,section:'Scope',document_id:'doc1'}]}];
+ projectRow={...projectFixture(),state,revision:4,evidence_epoch:0};
+ process.env.PROPOSAL_EVIDENCE_ENABLED='true';
+ const savedRpc=S.rpc,savedKbRpc=S.kb.rpc,savedDb=S.db,savedProject=S.project,savedDatabase=S.kb.database;
+ let committed=null;
+ S.rpc=async(c,n,args)=>{if(n==='admit')return;if(n==='people')return [];throw Error('unexpected rpc '+n);};
+ S.kb.rpc=async(c,n,args)=>{if(n==='pw_admit')return;if(n==='pw_people')return [];if(n==='pw_commit'){committed=args;return {...projectRow,revision:5,state:args.p_state,evidence_epoch:0};}throw Error('unexpected kb rpc '+n);};
+ // proposal-service internals call the module-local db, which is
+ // kb.database — not the exported S.db — so the member rows go here.
+ S.kb.database=async(c,path)=>{if(String(path).startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(String(path).startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
+ S.db=async(c,path)=>{if(path.startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(path.startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
+ S.project=async()=>projectRow;
+ try{
+  const handler=P.createHandler({compliance:async()=>({statusCode:200,body:JSON.stringify({analysis:{id:analysisId,documents:[{id:'doc1',name:'RFP.pdf',segments:shredSegments()}]}})})});
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const r=await handler(ev({action:'sentenceShred',projectId:id,revision:4,evidenceEpoch:0}));
+  assert.equal(r.statusCode,200);
+  assert.equal(committed.p_operation,'sentence.shredded');
+  const shred=committed.p_state.sentenceShred;
+  assert.equal(shred.rows.length,6);
+  assert.equal(shred.counts.requirements,4);
+  assert.equal(shred.rows.find(x=>x.sentence.startsWith('Submit proof')).requirementId,'r1');
+  assert.equal(shred.analysisId,analysisId);
+ }finally{S.rpc=savedRpc;S.kb.rpc=savedKbRpc;S.db=savedDb;S.project=savedProject;S.kb.database=savedDatabase;delete process.env.PROPOSAL_EVIDENCE_ENABLED;}
+});
+test('feature 3: sentenceShred without a stored analysis is a 409, not a silent empty shred',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const state=core.initial('Fictional','Fictional');
+ projectRow={...projectFixture(),state,revision:4,evidence_epoch:0};
+ process.env.PROPOSAL_EVIDENCE_ENABLED='true';
+ const savedRpc=S.rpc,savedProject=S.project,savedKbRpc=S.kb.rpc,savedDb=S.db,savedDatabase=S.kb.database;
+ S.rpc=async(c,n)=>{if(n==='admit')return;throw Error('unexpected rpc '+n);};
+ S.kb.rpc=async(c,n)=>{if(n==='pw_people')return [];throw Error('unexpected kb rpc '+n);};
+ S.kb.database=async(c,path)=>{if(String(path).startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(String(path).startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
+ S.db=async(c,path)=>{if(path.startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(path.startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
+ S.project=async()=>projectRow;
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const r=await P.createHandler()(ev({action:'sentenceShred',projectId:id,revision:4,evidenceEpoch:0}));
+  assert.equal(r.statusCode,409);
+ }finally{S.rpc=savedRpc;S.project=savedProject;S.kb.rpc=savedKbRpc;S.db=savedDb;S.kb.database=savedDatabase;delete process.env.PROPOSAL_EVIDENCE_ENABLED;}
+});
+test('feature 3: export package includes sentence-shred.xlsx once a shred is saved',async()=>{
+ const E=require('../netlify/functions/lib/proposal-export');
+ const s=core.initial('Fictional','Fictional');
+ s.sections=[{id:'sec-a',title:'Intro',text:'We will deliver.',revision:0,status:'draft',claims:[],unverified:false}];
+ const out=shredLib.shredSentences(shredSegments(),[{id:'doc1',name:'RFP.pdf'}],[]);
+ s.sentenceShred={at:'2026-12-09T00:00:00Z',analysisId:'55555555-5555-4555-8555-555555555555',rows:out.rows,counts:out.counts,truncated:false};
+ const files=await E.packageFiles({id:'11111111-1111-4111-8111-111111111111',revision:1,evidence_epoch:0,state:s},{draft:true});
+ assert.ok(files.files['sentence-shred.xlsx']);
+ assert.ok(files.files['sentence-shred.xlsx'].subarray(0,2).equals(Buffer.from('PK')));
+ assert.ok(files.manifest.files.some(f=>f.name==='sentence-shred.xlsx'));
+});
