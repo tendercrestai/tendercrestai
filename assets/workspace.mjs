@@ -948,7 +948,7 @@ function sendWizard(parent,s){
  const c=card(parent,'Send proposal');
  c.append(node('p','Email this proposal to named recipients, either as a share link or with the draft-package PDF attached. Recipients can be asked to sign, in order if you number them. Every send is recorded in the Tracking tab.'));
  if(!canWrite()){c.append(node('p','Sending needs a manager or author role.'));return;}
- const wiz={step:1,recipients:[{name:'',email:'',signRequired:false,signOrder:0}],subject:'Proposal: '+s.title,message:'Please find our proposal at the link below.',delivery:'link',expiresAt:'',preview:null,results:null,checker:s.checkerResult||null};
+ const wiz={step:1,recipients:[{name:'',email:'',signRequired:false,signOrder:0}],subject:'Proposal: '+s.title,message:'Please find our proposal at the link below.',delivery:'link',expiresAt:'',preview:null,results:null,checker:s.checkerResult||null,error:''};
  const verified=!!user?.email_confirmed_at;
  const draw=()=>{
   c.replaceChildren();c.append(node('h3','Send proposal'));
@@ -961,26 +961,31 @@ function sendWizard(parent,s){
    return;
   }
   c.append(node('p','Step '+wiz.step+' of 4: '+['Recipients','Email','Delivery','Final review'][wiz.step-1]));
+  // Wizard errors render inside the card, not only in the #message bar
+  // at the top of the page: on a phone the wizard sits far below that
+  // bar, so a validation or preview failure used to look like a dead
+  // button with no error at all.
+  if(wiz.error){const wizErr=node('p',wiz.error);wizErr.className='error';wizErr.setAttribute('role','status');c.append(wizErr);}
   if(wiz.step===1){
    const list=node('div');c.append(list);
    const drawRows=()=>{list.replaceChildren();wiz.recipients.forEach((r,i)=>{const row=node('div');const name=field(row,'Name');name.value=r.name;name.oninput=()=>{r.name=name.value;};const email=field(row,'Email','email');email.value=r.email;email.oninput=()=>{r.email=email.value;};const sign=node('label');const box=node('input');box.type='checkbox';box.checked=r.signRequired;box.onchange=()=>{r.signRequired=box.checked;};sign.append(box,node('span',' Required to sign'));row.append(sign);const order=field(row,'Signing order (0 first)','number');order.value=String(r.signOrder);order.oninput=()=>{r.signOrder=Math.max(0,Math.floor(Number(order.value)||0));};if(wiz.recipients.length>1)row.append(button('Remove',()=>{wiz.recipients.splice(i,1);drawRows();},true));list.append(row);});};
    drawRows();
    c.append(button('Add recipient',()=>{wiz.recipients.push({name:'',email:'',signRequired:false,signOrder:0});drawRows();},true));
-   c.append(button('Next: email',()=>{const bad=wiz.recipients.find(r=>!r.name.trim()||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim()));if(bad){message('Each recipient needs a name and a valid email.');return;}const emails=wiz.recipients.map(r=>r.email.trim().toLowerCase());if(new Set(emails).size!==emails.length){message('Each recipient email may appear only once.');return;}wiz.step=2;draw();}));
+   c.append(button('Next: email',()=>{const badIndex=wiz.recipients.findIndex(r=>!r.name.trim()||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim()));if(badIndex>=0){wiz.error='Recipient '+(badIndex+1)+' needs a name and a valid email.';draw();return;}const emails=wiz.recipients.map(r=>r.email.trim().toLowerCase());if(new Set(emails).size!==emails.length){wiz.error='Each recipient email may appear only once.';draw();return;}wiz.error='';wiz.step=2;draw();}));
   }
   if(wiz.step===2){
    const subject=field(c,'Subject');subject.value=wiz.subject;subject.oninput=()=>{wiz.subject=subject.value;drawPreview();};
    const msg=field(c,'Message','textarea');msg.value=wiz.message;msg.oninput=()=>{wiz.message=msg.value;drawPreview();};
    const prev=card(c,'Live preview');const drawPreview=()=>{prev.replaceChildren();prev.append(node('h3','Live preview'));prev.append(node('p','Subject: '+wiz.subject));prev.append(node('p',wiz.message));prev.append(node('p',wiz.delivery==='link'?'View the proposal: [share link is created when you send]':'The proposal is attached as a PDF.'));};drawPreview();
-   c.append(button('Back',()=>{wiz.step=1;draw();},true));
-   c.append(button('Next: delivery',()=>{if(!wiz.subject.trim()){message('Enter a subject.');return;}if(!wiz.message.trim()){message('Enter a message.');return;}wiz.step=3;draw();}));
+   c.append(button('Back',()=>{wiz.error='';wiz.step=1;draw();},true));
+   c.append(button('Next: delivery',()=>{if(!wiz.subject.trim()){wiz.error='Enter a subject.';draw();return;}if(!wiz.message.trim()){wiz.error='Enter a message.';draw();return;}wiz.error='';wiz.step=3;draw();}));
   }
   if(wiz.step===3){
    const del=node('label');const sel=node('select');sel.append(new Option('Send share link','link'),new Option('Attach draft-package PDF','attachment'));sel.value=wiz.delivery;sel.onchange=()=>{wiz.delivery=sel.value;};del.append(node('span','Delivery: '),sel);c.append(del);
    c.append(node('p','Attachment delivery uses the latest completed export of the current revision. If none exists, export a draft package first (Exports tab), then send.'));
    const expiry=field(c,'Link expiry (optional; blank means no expiry)','date');expiry.value=wiz.expiresAt;expiry.onchange=()=>{wiz.expiresAt=expiry.value;};
-   c.append(button('Back',()=>{wiz.step=2;draw();},true));
-   c.append(button('Next: final review',async()=>{try{wiz.preview=await call('proposal-send',{action:'preview',projectId:view.project.id});}catch(e){message(e.message);return;}wiz.step=4;draw();}));
+   c.append(button('Back',()=>{wiz.error='';wiz.step=2;draw();},true));
+   c.append(button('Next: final review',async()=>{try{wiz.preview=await call('proposal-send',{action:'preview',projectId:view.project.id});}catch(e){wiz.error=e.message||'The preview could not be loaded.';draw();return;}wiz.error='';wiz.step=4;draw();}));
   }
   if(wiz.step===4){
    const pv=wiz.preview;
@@ -994,8 +999,8 @@ function sendWizard(parent,s){
    if(wiz.checker){chk.append(node('p',wiz.checker.counts.good+' GOOD · '+wiz.checker.counts.needsWork+' NEEDS WORK.'));for(const item of wiz.checker.items)if(item.status==='NEEDS WORK')chk.append(node('p','NEEDS WORK · '+item.label+' · Fix: '+item.fix));chk.append(node('p','The checker never blocks sending.'));}
    else chk.append(node('p','Not run yet.'));
    chk.append(button('Run Document Checker',async()=>{const r=await mutate('checkDocument');wiz.checker=r.project.state.checkerResult;draw();message('Document check saved.');},true));
-   c.append(button('Back',()=>{wiz.step=3;draw();},true));
-   const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){message(e.message);sendBtn.disabled=false;}});
+   c.append(button('Back',()=>{wiz.error='';wiz.step=3;draw();},true));
+   const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){wiz.error=e.message||'Send failed.';draw();}});
    if(!verified){sendBtn.disabled=true;c.append(node('p','Verify your email to send. The server rejects sends from an unverified sender.'));}
    c.append(sendBtn);
   }

@@ -59,13 +59,17 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
   const {user}=await kb.authenticate(event,config);
   if(p.action!=='preview'&&p.action!=='send')return kb.reply(400,'Unknown send action.');
   kb.exact(p,['action','projectId',...(p.action==='send'?['recipients','subject','message','delivery','expiresAt']:[])]);
-  if(!process.env.RESEND_API_KEY)return kb.reply(503,'Email sending is not configured.');
   const proj=await S.project(config,{id:user.id},p.projectId,['manager','author']);
   if(p.action==='preview'){
    const totals=core.pricingTotals(core.pricingState(proj.state),null);
    const files=await S.db(config,'pw_files?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
    return kb.reply(200,{pricingTotals:totals,exportAvailable:files.length>0,verified:true});
   }
+  // Preview sends nothing, so it never needs the email provider key:
+  // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
+  // whenever the key was unset, even though the preview is only pricing
+  // totals and export availability. Only the send branch needs the key.
+  if(!process.env.RESEND_API_KEY)return kb.reply(503,{error:'Email sending is not configured.'});
   const recipients=normalizeRecipients(p.recipients);
   const subject=typeof p.subject==='string'?p.subject.trim():'';
   const message=typeof p.message==='string'?p.message.trim():'';

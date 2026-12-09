@@ -185,6 +185,29 @@ test('feature 4: preview returns pricing totals and export availability',async()
  assert.equal(body.exportAvailable,false);
  assert.ok(body.pricingTotals&&'totals' in body.pricingTotals);
 });
+test('feature 4 fix: preview needs no Resend key, but send still does',async()=>{
+ // The preview only computes pricing totals and export availability, so
+ // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
+ // whenever the key was unset, even though nothing is sent yet.
+ delete process.env.RESEND_API_KEY;
+ let r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ assert.equal(r.statusCode,200);
+ r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'link',expiresAt:''}));
+ assert.equal(r.statusCode,503);
+ assert.match(JSON.parse(r.body).error,/Email sending is not configured/);
+ assert.equal(sendEmails.length,0);
+});
+test('feature 4 fix: wizard validation and preview errors show inside the card and name the row',()=>{
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // Errors used to go only to the #message bar at the top of the page,
+ // far above the wizard on a phone, so a blocked Next looked like a
+ // dead button with no error.
+ assert.ok(ws.includes("wizErr.className='error'"));
+ assert.ok(ws.includes("wiz.error='Recipient '+(badIndex+1)+' needs a name and a valid email.'"));
+ assert.ok(ws.includes("wiz.error=e.message||'The preview could not be loaded.'"));
+ assert.ok(ws.includes("wiz.error='Each recipient email may appear only once.'"));
+});
 test('feature 4: signing enforces order, refuses a second signature, and needs a signature request',async()=>{
  const token=share.sign('44444444-4444-4444-8444-444444444444');
  // Case 1: ordered signing, earlier signer has not signed -> 409.
