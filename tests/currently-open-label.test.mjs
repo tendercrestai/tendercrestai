@@ -86,18 +86,22 @@ async function loadHarness() {
     loadTemplates: async () => { calls.push({action: 'templates'}); },
     loadContentLibrary: async () => { calls.push({action: 'contentLibrary'}); },
     loadApprovalInbox: async () => { calls.push({action: 'approvalInbox'}); },
+    // Same for the dashboard checklist (UX first slice, change 4):
+    // showProjects refreshes it alongside the board, and the loader
+    // itself is not under test.
+    loadDashboardChecklist: async () => { calls.push({action: 'dashboardChecklist'}); },
     message: (t) => { messages.push(t); },
     render: () => {},
     history: {replaceState() {}},
     location: {pathname: "/workspace.html"},
     window: {scrollTo() {}},
   };
-  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "loadTemplates", "loadContentLibrary", "loadApprovalInbox", "message",
+  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "loadTemplates", "loadContentLibrary", "loadApprovalInbox", "loadDashboardChecklist", "message",
     "render", "history", "location", "window",
     "let view=null,lastOpenedId=null,projectQuery='',orgFilter='',myOrgs=[],analysis=null;\n"
     + projectsLine + "\n" + openLine + "\n" + showProjectsLine + "\n" + deleteLine + "\n"
     + "return {projects,open,showProjects,deleteProject,getView:()=>view,getLastOpenedId:()=>lastOpenedId};")(
-    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.loadTemplates, stubs.loadContentLibrary, stubs.loadApprovalInbox, stubs.message,
+    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.loadTemplates, stubs.loadContentLibrary, stubs.loadApprovalInbox, stubs.loadDashboardChecklist, stubs.message,
     stubs.render, stubs.history, stubs.location, stubs.window);
   return {
     ...fn, byId, calls, messages,
@@ -129,6 +133,7 @@ test("project list marks the open project after open then back", async () => {
   await h.showProjects();
   assert.ok(h.calls.some((c) => c.action === "board"), "returning to the dashboard refreshes the board");
   assert.ok(h.calls.some((c) => c.action === "savedSearches"), "returning to the dashboard refreshes the saved searches");
+  assert.ok(h.calls.some((c) => c.action === "dashboardChecklist"), "returning to the dashboard refreshes the checklist");
   assert.equal(h.byId.dashboard.hidden, false, "dashboard is shown again");
   assert.equal(h.byId.project.hidden, true, "project view is hidden again");
   list = cards(h);
