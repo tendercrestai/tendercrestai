@@ -556,6 +556,32 @@ test('feature 3: CSV builder exports exactly the filtered rows with nine columns
  assert.equal(blank[1],'Grant Z,,,,,,,,0/0');
 });
 
+test('feature 3 fix: creating a grant project from a feed link fetches the detail once when the ceiling did not travel on the link',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // The creation flow fetches the detail exactly when the link carried no
+ // ceiling, stores only the feed-stated ceiling, and never lets a failed
+ // fetch block creation.
+ assert.ok(ws.includes("settingsFields.grantAwardCeiling===undefined"));
+ assert.ok(ws.includes("call('grants-opportunities',{action:'detail',notice})"));
+ assert.ok(ws.includes("typeof value==='number'&&Number.isFinite(value)&&value>=0"));
+ assert.ok(ws.includes('Ceiling stays blank; see above.'));
+});
+
+test('feature 3 fix: CSV Amount column carries the ceiling once pipelineSummary carries it',()=>{
+ const s=core.initial('Grant X','Org',true);
+ assert.equal(core.pipelineSummary(s).amount,null);
+ const saved=core.apply(s,'settings',{title:'Grant X',company:'Org',accent:'#1d4ed8',grantAwardCeiling:200000},'u');
+ const amount=core.pipelineSummary(saved).amount;
+ assert.equal(amount,200000);
+ const csv=buildGrantsCsv([{title:'Grant X',agency:'Fictional Agency Name',grantNotice:'123456',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount,nextTask:null}}]);
+ const lines=csv.slice(1,-2).split('\r\n');
+ assert.equal(lines.length,2);
+ assert.equal(lines[1],'Grant X,Fictional Agency Name,123456,Considering,,,200000,,0/0');
+ // And a project with no ceiling still exports a blank Amount, never a guess.
+ const blank=buildGrantsCsv([{title:'Grant Y',agency:'',grantNotice:'',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount:core.pipelineSummary(core.initial('Grant Y','Org',true)).amount,nextTask:null}}]);
+ assert.equal(blank.slice(1,-2).split('\r\n')[1],'Grant Y,,,Considering,,,,,0/0');
+});
+
 test('feature 3: board and Pipeline card show amount and next task, and the stage filter offers the ten',()=>{
  const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
  assert.ok(ws.includes("const PIPELINE_STATUSES=['Considering','Planned','LOI In Progress','LOI Submitted','Application In Progress','Application Submitted','Declined','Abandoned','Awarded-Active','Awarded-Closed']"));
