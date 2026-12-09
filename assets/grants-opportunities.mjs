@@ -128,7 +128,7 @@ function render(){
   if(left!==null)card.append(node('p',left<0?'Close date passed. Verify the current status on Grants.gov.':left===0?'Closes today.':left<=14?('Closing soon: '+left+(left===1?' day':' days')+' left.'):left+' days left.'));
   if(item.status==='forecasted')card.append(node('p','Forecasted: announced, not yet open. The full NOFO may not be published yet.'));
   card.append(node('p','Eligibility and award amounts are on the original grant page. Check them before drafting.'));
-  const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const shred=node('a','Shred this');shred.className='button secondary';shred.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
+  const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const breakdown=node('a','Break into requirements');breakdown.className='button secondary';breakdown.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
   const start=grantStartLink(item,'Start a grant proposal');
   const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
   // Stash the feed-stated ceiling on the feed item so the Start link can

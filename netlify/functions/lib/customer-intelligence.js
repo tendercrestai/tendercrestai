@@ -31,5 +31,26 @@ function strategy(s,epoch){const a=assess(s,epoch),supported=s.requirements.flat
  return {rfpIntelligence:rfpIntelligence(s),version:'strategy-v1',generatedAt:new Date().toISOString(),contentHash:C.contentHash(s),evidenceEpoch:epoch,assessment:a,recommendation:a.recommendation,differentiators:supported.slice(0,3).map(e=>({text:e.text,citations:e.citations,label:'Evidence-backed capability; competitive uniqueness is not established.'})),risks,missingQualifications:gaps.map(r=>({id:r.id,text:r.text,sources:r.sources})),caseStudies:supported.filter(e=>/case study|past performance|project experience/i.test(e.question||'')).slice(0,5).map(e=>({text:e.text,citations:e.citations})),winThemes:supported.slice(0,3).map(e=>({theme:'Demonstrate '+(e.question||'the relevant capability'),evidenceId:e.id,citations:e.citations})),evaluationStrategy:s.requirements.filter(r=>r.category==='Evaluation').map(r=>({requirementId:r.id,criterion:r.text,weight:r.evaluationWeight,sources:r.sources,action:'Answer this stated criterion explicitly and link verified company evidence.'})),structure:s.sections.map(x=>({id:x.id,title:x.title,requirements:x.requirementIds})),actionPlan:risks.map((r,i)=>({priority:i+1,action:r.text,requirementId:r.requirementId||null})),competitors:'No verified competitor information is available; no competitor claims were generated.',scope:'Rule-based, source-backed decision support. Not a win probability. Missing company facts remain missing.',modelCalled:false};}
 function studio(s,epoch){if(!s.sections.length)kb.fail(400,'Import an RFP with saved sections first.');if(s.sections.length>100)kb.fail(413,'Generate selected sections for projects with more than 100 sections.');const sections=s.sections.map(x=>({...C.draftSection(s,x.id),title:x.title}));if(Buffer.byteLength(JSON.stringify(sections))>1500000)kb.fail(413,'Preview exceeds the supported size. Generate selected sections instead.');return {version:'studio-v1',contentHash:C.contentHash(s),evidenceEpoch:epoch,sections,method:'Approved-evidence assembly; follows the saved RFP section structure. Missing facts remain placeholders.',modelCalled:false};}
 function acceptStudio(s,epoch,hash){const preview=studio(s,epoch);if(preview.contentHash!==hash)kb.fail(409,'Preview changed. Review a fresh preview.');let next=s;for(const d of preview.sections)next=C.apply(next,'acceptDraft',{sectionId:d.sectionId,preview:d},null);return next;}
+// Dashboard "Your next step" checklist (Dec 9, 2026, UX first slice,
+// change 4): the same five steps as onboarding(), aggregated across every
+// project and organization the caller can see instead of one project, so
+// the checklist can render on the dashboard for every signed-in user
+// whether or not the intelligence flag is on. Completion still reads
+// saved project/org state, never clicks: an organization exists, a Ready
+// knowledge document exists, any project has an RFP analysis, any project
+// has a current bid strategy, any project has drafted section text.
+// `sent` is true once a first proposal has been sent (a share link
+// exists) or finally signed off; the dashboard hides the checklist then.
+// projectId is the most recently updated project, for the Continue
+// button to open.
+function dashboardOnboarding({orgCount=0,documents=0,projects=[],sent=false}){
+ const list=(Array.isArray(projects)?projects:[]).filter(x=>x&&x.state);
+ const hasRfp=list.some(x=>!!x.state.analysis);
+ const hasStrategy=list.some(x=>x.state.strategy&&x.state.strategy.contentHash===C.contentHash(x.state));
+ const hasProposal=list.some(x=>Array.isArray(x.state.sections)&&x.state.sections.some(s=>s.text&&s.text.trim()));
+ const steps=[['profile','Add company profile',orgCount>0,'Knowledge Library'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',hasRfp,'RFP'],['bid','Review bid intelligence',hasStrategy,'Bid Intelligence'],['proposal','Generate first proposal',hasProposal,'Proposal Studio']];
+ const latest=[...list].sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')))[0];
+ return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Compliance and Quality',sent:!!sent,projectId:latest?(latest.id||null):null};
+}
 function onboarding(s,documents=0){const steps=[['profile','Add company profile',!!s.profile?.name,'Overview'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',!!s.analysis,'RFP'],['bid','Review bid intelligence',!!s.strategy&&s.strategy.contentHash===C.contentHash(s),'Bid Intelligence'],['proposal','Generate first proposal',s.sections.some(x=>x.text.trim()),'Proposal Studio']];return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Compliance and Quality'};}
-module.exports={rfpIntelligence,auditInputHash,BID_WEIGHTS,QUALITY_WEIGHTS,STATUSES,weights,profile,assess,mapping,conflicts,audit,strategy,studio,acceptStudio,onboarding};
+module.exports={rfpIntelligence,auditInputHash,BID_WEIGHTS,QUALITY_WEIGHTS,STATUSES,weights,profile,assess,mapping,conflicts,audit,strategy,studio,acceptStudio,onboarding,dashboardOnboarding};
