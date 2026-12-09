@@ -247,6 +247,67 @@ function factorCoverage(s){
  }
  return {total:factors.length,covered,uncovered,coveragePercent:factors.length?Math.round(covered/factors.length*100):null,note:FACTOR_COVERAGE_NOTE};
 }
+// --- Evaluator-style proposal reviewer (Feature 2, Dec 9, 2026) ---
+// Deterministic review over the project's own compliance mapping
+// (traceSummary) and draft text. No AI call and no compliance-worker
+// call: the reviewer never inherits the compliance worker's RFP-prompt
+// fallback, because it never asks the worker anything. Where company
+// evidence is missing, the review says so explicitly ("Specific
+// information is missing") and never invents a firm fact, rate, date or
+// credential. Where the RFP leaves an evaluation weight blank, the
+// factor is rated without a weight and the review says the weight is
+// not stated. The review never edits the draft; it only lists what to
+// fix. Each run is saved with a timestamp and the previous runs stay
+// readable, capped at ten.
+const REVIEW_MAX_RUNS=10;
+const REVIEW_NOTE='Deterministic review of the compliance mapping and draft text. Missing evidence is stated explicitly and never invented; blank RFP weights are never assumed.';
+function reviewDraft(s,actor){
+ const traces=new Map(traceSummary(s).map(t=>[t.requirementId,t]));
+ const missingEvidence=[];
+ const sections=(s.sections||[]).map(sec=>{
+  const linked=(sec.requirementIds||[]).map(id=>({id,trace:traces.get(id)})).filter(x=>x.trace);
+  const drafted=draftedResponseText(sec.text||'');
+  const hasMarker=/\[NEEDS (?:INPUT|REVIEW)/.test(sec.text||'');
+  const missing=linked.filter(x=>x.trace.coverage==='missing-evidence'||x.trace.coverage==='not-assessed').map(x=>x.trace.stableId);
+  missingEvidence.push(...missing);
+  let status;
+  if(!linked.length)status='not-assessed';
+  else if(drafted&&linked.every(x=>x.trace.coverage==='supported'))status='compliant';
+  else if(drafted&&linked.some(x=>x.trace.coverage==='supported'||x.trace.coverage==='partially-supported'))status='partially-compliant';
+  else status='non-compliant';
+  return {sectionId:sec.id,title:sec.title,status,drafted,hasMarker,missing};
+ });
+ const factors=(s.requirements||[]).filter(r=>!excluded(r)&&!amendmentRemoved(r)&&(r.evaluationWeight!=null||r.category==='Evaluation')).map(r=>{
+  const t=traces.get(r.id);
+  const drafted=(s.sections||[]).some(x=>(x.requirementIds||[]).includes(r.id)&&draftedResponseText(x.text||''));
+  const coverage=t?t.coverage:'not-assessed';
+  const rating=drafted&&coverage==='supported'?'Strong':drafted?'Adequate':'Weak';
+  return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),text:String(r.text||'').slice(0,300),weight:r.evaluationWeight??null,weightNote:r.evaluationWeight==null?'Weight not stated in the RFP; no score assumed.':null,coverage,rating};
+ });
+ const actions=[];
+ const push=(priority,sectionId,stableId,requirementId,text,fix)=>{if(actions.length<50)actions.push({priority,sectionId:sectionId||null,stableId:stableId||null,requirementId:requirementId||null,text,fix});};
+ for(const r of s.requirements||[]){
+  if(excluded(r)||amendmentRemoved(r)||procedural(r))continue;
+  const t=traces.get(r.id);if(!t)continue;
+  const sid=t.stableId,short=String(r.text||'').slice(0,120);
+  if((t.coverage==='missing-evidence'||t.coverage==='not-assessed')){
+   if(r.mandatory!=='No')push('Critical',null,sid,r.id,'Mandatory requirement '+sid+' has no accepted evidence: "'+short+'". Specific information is missing.','Link and accept evidence for '+sid+' in the Evidence tab, or record why it is not applicable.');
+   else push('High',null,sid,r.id,'Requirement '+sid+' has no accepted evidence: "'+short+'". Specific information is missing.','Link and accept evidence for '+sid+' in the Evidence tab.');
+  }else if(t.coverage==='partially-supported'){
+   push('High',null,sid,r.id,'Evidence for '+sid+' is only partially supported: "'+short+'".','Confirm the remaining support for '+sid+' or accept the partial coverage explicitly.');
+  }else if(t.coverage==='supported'&&t.responseApproval!=='approved'){
+   push('Medium',null,sid,r.id,'Response for '+sid+' is supported but not yet approved: "'+short+'".','Approve the response for '+sid+' in the Requirements tab.');
+  }
+ }
+ for(const sec of sections){
+  if(sec.hasMarker)push('High',sec.sectionId,null,null,'Section "'+sec.title+'" still carries a [NEEDS INPUT] or [NEEDS REVIEW] marker.','Resolve the marker in the section text before sending.');
+  if(!sec.drafted&&sec.missing.length)push('Critical',sec.sectionId,null,null,'Section "'+sec.title+'" has no drafted response text for '+sec.missing.length+' requirement(s) with no accepted evidence.','Draft the section from accepted evidence, or link evidence first.');
+ }
+ const counts={sections:sections.length,compliant:sections.filter(x=>x.status==='compliant').length,partiallyCompliant:sections.filter(x=>x.status==='partially-compliant').length,nonCompliant:sections.filter(x=>x.status==='non-compliant').length,notAssessed:sections.filter(x=>x.status==='not-assessed').length,factors:{total:factors.length,strong:factors.filter(f=>f.rating==='Strong').length,adequate:factors.filter(f=>f.rating==='Adequate').length,weak:factors.filter(f=>f.rating==='Weak').length},actions:{critical:actions.filter(a=>a.priority==='Critical').length,high:actions.filter(a=>a.priority==='High').length,medium:actions.filter(a=>a.priority==='Medium').length}};
+ const verdict=counts.actions.critical>0||counts.nonCompliant>0?'Not ready for submission':'Ready to send';
+ return {id:randomUUID(),at:new Date().toISOString(),by:actor||null,verdict,counts,sections,factors,actions,missingEvidence:[...new Set(missingEvidence)],note:REVIEW_NOTE};
+}
+function reviewRuns(s){const runs=Array.isArray(s&&s.reviewRuns)?s.reviewRuns:[];return runs.filter(r=>r&&typeof r==='object'&&typeof r.verdict==='string');}
 // --- Import-time structure suggestion (winning-bid structure patterns) ---
 // A structure template is an ordered section map from a reviewed historical
 // example (PR #76 catalogue). The suggestion is computed at import from the
@@ -1102,12 +1163,15 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  // save, like the budget. Validation lives in normalizePricing; totals
  // are never stored, they are computed server-side on every read.
  else if(action==='pricing'){s.pricing={...normalizePricing(p),updatedBy:user,updatedAt:new Date().toISOString()};}
+ // Evaluator-style reviewer (Feature 2): a run is appended, never
+ // edited in place; the previous runs stay readable, capped at ten.
+ else if(action==='reviewRun'){s.reviewRuns=[...reviewRuns(s),reviewDraft(s,user)].slice(-REVIEW_MAX_RUNS);}
  else if(action==='bidDecision'){if(!['pursue','review','pass'].includes(p.decision)||!s.assessment||s.assessment.stale)kb.fail(400,'Run a current assessment before deciding.');s.decision={value:p.decision,reason:text(p.reason,3000),actor:user,assessmentHash:s.assessment.inputHash,createdAt:new Date().toISOString()};}
  else kb.fail(400,'Unknown project operation.');
  if(['reviewEvidence','reviewRequirement'].includes(action)){const req=action==='reviewEvidence'?s.evidence.find(e=>e.id===p.evidenceId)?.requirementId:p.requirementId;for(const section of s.sections.filter(x=>x.requirementIds.includes(req))){section.status='changes requested';section.unverified=true;}}
  if(action==='reviewEvidence'){const req=s.evidence.find(e=>e.id===p.evidenceId)?.requirementId,r=s.requirements.find(x=>x.id===req);
   if(r){const t=ensureTrace(r);t.coverage=aggregateEvidenceSupport(s,r.id).coverage;t.coverageSource='human-confirmed';t.explanation=p.reason;t.reviewedBy=user;t.reviewedAt=new Date().toISOString();t.reviewedRequirementRevision=r.revision;t.reviewedEvidenceEpoch=evidenceEpoch;t.reviewedResponseRevision=responseRevision(s,r.id);t.needsReconfirmation=false;traceHistoryPush(t,{action:'coverage-assessed',actor:user,coverage:t.coverage,coverageSource:'human-confirmed',explanation:p.reason,requirementRevision:r.revision,evidenceEpoch,responseRevision:t.reviewedResponseRevision});invalidateResponseApproval(s,req,user,'Linked evidence decision changed after response approval.',true);}}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
- s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
+ s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion','reviewRun'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,draftedResponseText,reviewDraft,reviewRuns,REVIEW_MAX_RUNS,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
