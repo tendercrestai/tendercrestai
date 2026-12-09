@@ -82,6 +82,15 @@ test('feature 1: expired and revoked links return 410, bad tokens 401',async()=>
  shareRow.expires_at=null;shareRow.revoked_at='2026-12-09T00:00:00Z';r=await run({action:'view',token:share.sign(other)});assert.equal(r.statusCode,410);
  shareRow.revoked_at=null;r=await run({action:'view',token:'bad.token'});assert.equal(r.statusCode,401);
 });
+test('share page diagnostic: a failed load shows the HTTP status, so 401 (bad token) reads differently from 404 (no share row)',()=>{
+ const {readFileSync}=require('node:fs');
+ const src=readFileSync(new URL('../assets/share.mjs',import.meta.url),'utf8');
+ assert.ok(src.includes("e.status=r.status"));
+ assert.ok(src.includes("(e.status?' (HTTP '+e.status+')':'')"));
+ // A revoked link already reads as revoked, not invalid: the handler
+ // returns 410 with its own message, and the page shows it.
+ assert.ok(src.includes("e.message||'This proposal could not be loaded.'"));
+});
 test('feature 1: create validates recipient and expiry; viewer cannot create or revoke',async()=>{
  let r=await run({action:'create',projectId:id,recipientName:'Pat',recipientEmail:'not-an-email'});assert.equal(r.statusCode,400);
  r=await run({action:'create',projectId:id,recipientName:'Pat',recipientEmail:'pat@example.com',expiresAt:'2020-01-01'});assert.equal(r.statusCode,400);

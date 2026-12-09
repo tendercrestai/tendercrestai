@@ -9,12 +9,18 @@ const token=params.get('t')||(location.hash.startsWith('#t=')?location.hash.slic
 const status=document.getElementById('status'),sectionsEl=document.getElementById('sections');
 function showError(text){status.innerHTML='';const d=document.createElement('div');d.className='error';d.textContent=text;status.append(d);}
 function money(n){return '$'+Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
-async function post(body){const r=await fetch('/.netlify/functions/proposal-share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});const v=await r.json().catch(()=>({}));if(!r.ok)throw Error(v.error||('Request failed ('+r.status+').'));return v;}
+async function post(body){const r=await fetch('/.netlify/functions/proposal-share',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});const v=await r.json().catch(()=>({}));if(!r.ok){const e=Error(v.error||('Request failed ('+r.status+').'));e.status=r.status;throw e;}return v;}
 let dwellTimers=new Map(),dwellPending=new Map(),observer=null;
 function flushDwell(beacon){for(const [sectionId,seconds] of dwellPending){if(seconds<=0)continue;dwellPending.set(sectionId,0);const body=JSON.stringify({action:'event',token,type:'dwell',sectionId,seconds:Math.min(3600,Math.round(seconds))});if(beacon&&navigator.sendBeacon)navigator.sendBeacon('/.netlify/functions/proposal-share',new Blob([body],{type:'application/json'}));else post({action:'event',token,type:'dwell',sectionId,seconds:Math.min(3600,Math.round(seconds))}).catch(()=>{});}}
 function watchDwell(){if(!('IntersectionObserver' in window))return;observer=new IntersectionObserver(entries=>{for(const e of entries){const id=e.target.dataset.sectionId;if(e.isIntersecting){dwellTimers.set(id,Date.now());}else if(dwellTimers.has(id)){const spent=(Date.now()-dwellTimers.get(id))/1000;dwellTimers.delete(id);dwellPending.set(id,(dwellPending.get(id)||0)+spent);}}},{threshold:0.5});for(const el of sectionsEl.querySelectorAll('[data-section-id]'))observer.observe(el);setInterval(()=>flushDwell(false),30000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){for(const [id,start] of dwellTimers){dwellPending.set(id,(dwellPending.get(id)||0)+(Date.now()-start)/1000);dwellTimers.clear();}flushDwell(true);}});window.addEventListener('pagehide',()=>{for(const [id,start] of dwellTimers){dwellPending.set(id,(dwellPending.get(id)||0)+(Date.now()-start)/1000);dwellTimers.clear();}flushDwell(true);});}
 async function init(){if(!token){showError('This share link is missing its token. Ask the sender for a fresh link.');return;}
- let view;try{view=(await post({action:'view',token})).view;}catch(e){showError(e.message||'This proposal could not be loaded.');return;}
+ let view;try{view=(await post({action:'view',token})).view;}catch(e){
+  // Diagnostic only: the status distinguishes the two ways a link can
+  // read as invalid — 401 means the token itself failed verification,
+  // 404 means the token verified but the share row was not found — so
+  // the next live check can name the cause without reading server logs.
+  // Nothing about validation, signing or lookup changes here.
+  showError((e.message||'This proposal could not be loaded.')+(e.status?' (HTTP '+e.status+')':''));return;}
  document.getElementById('title').textContent=view.title;
  document.getElementById('company').textContent='Prepared by '+view.company+(view.revision?' · Revision '+view.revision:'');
  document.getElementById('recipient').textContent='Shared with '+view.recipientName;
