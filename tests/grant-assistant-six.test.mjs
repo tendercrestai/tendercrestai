@@ -881,10 +881,10 @@ test('feature 5 fix: the save success message survives a failed list reload, and
  const save=src.match(/\$\('saved-search-save'\)\.onclick=async\(\)=>\{[\s\S]*?\n\};/)[0];
  assert.ok(save.indexOf("await loadSavedSearches();")<save.indexOf('Saved search "'));
  assert.ok(save.includes("await loadSavedSearches();\n  // The success text is set after the list reload"));
- // authedCall is bounded like the 25 s timeout in free-tools api(), so
- // a hung function cannot leave "Saving this search…" up forever.
+ // authedCall is bounded like customerFetch (90 s), so a hung
+ // function cannot leave "Saving this search…" up forever.
  const call=src.match(/async function authedCall\(name,body\)\{[\s\S]*?\n\}/)[0];
- assert.ok(call.includes('AbortSignal.timeout(25000)'));
+ assert.ok(call.includes('AbortSignal.timeout(90000)'));
 });
 
 function alertHarness(over={}){
