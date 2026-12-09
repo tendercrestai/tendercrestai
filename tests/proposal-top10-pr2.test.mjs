@@ -1,9 +1,11 @@
-import {test} from 'node:test';
+import {test,beforeEach,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const share=require('../netlify/functions/lib/proposal-share');
 const core=require('../netlify/functions/lib/proposal-core');
+const S=require('../netlify/functions/lib/proposal-service');
+process.env.ANALYTICS_SIGNING_SECRET='test-secret-that-is-long-enough-123456';
 
 // Proposal top 10, PR 2: review, check, send, follow up (Dec 9, 2026).
 // One section per feature; each section is independently readable.
@@ -98,4 +100,124 @@ test('feature 2: sections with no linked requirements are not-assessed, never si
  const run=core.reviewDraft(s,'11111111-1111-4111-8111-111111111111');
  assert.equal(run.counts.notAssessed,1);
  assert.equal(run.counts.compliant,0);
+});
+
+// --- Feature 4: guided send wizard ---
+
+const sendHandler=require('../netlify/functions/proposal-send');
+const shareHandler=require('../netlify/functions/proposal-share');
+const sendProjectId='11111111-1111-4111-8111-111111111111',sendOrgId='22222222-2222-4222-8222-222222222222';
+let sendOrig,sendEnv,sendCalls,sendEmails,sendFiles,sendRole;
+function sendProject(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];return {id:sendProjectId,revision:4,org_id:sendOrgId,state:s,evidence_epoch:0};}
+beforeEach(()=>{
+ sendEnv={...process.env};
+ process.env.PROPOSAL_WORKSPACE_ENABLED='true';
+ process.env.RESEND_API_KEY='re_test';
+ process.env.PROPOSAL_PUBLIC_ORIGIN='https://www.tendercrestai.com';
+ sendOrig={};
+ for(const key of ['rpc','project','db'])sendOrig[key]=S[key];
+ sendOrig.config=S.kb.configuration;sendOrig.auth=S.kb.authenticate;
+ S.kb.configuration=()=>({});
+ S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'};};
+ sendCalls=[];sendEmails=[];sendFiles=[];
+ sendRole='manager';
+ S.rpc=async(c,n,args)=>{
+  sendCalls.push(n);
+  if(n==='proposal_share_create')return {id:'44444444-4444-4444-8444-444444444444',recipient_name:args.p_recipient_name,recipient_email:args.p_recipient_email};
+  if(n==='proposal_share_event')return {id:'55555555-5555-4555-8555-555555555555'};
+  if(n==='proposal_share_open')return [{id:'44444444-4444-4444-8444-444444444444',project_id:sendProjectId,org_id:sendOrgId,recipient_name:'Pat',recipient_email:'pat@example.com',expires_at:null,revoked_at:null,first_viewed_at:null,last_viewed_at:null,created_at:'2026-12-09T00:00:00Z'}];
+  throw Error('unexpected rpc '+n);
+ };
+ S.project=async(c,u,x,roles)=>{if(x!==sendProjectId)S.kb.fail(403,'Denied');if(roles&&!roles.includes(sendRole))S.kb.fail(403,'Denied');return sendProject();};
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('pw_files'))return sendFiles;
+  if(opts&&opts.method==='POST')return [{id:'66666666-6666-4666-8666-666666666666'}];
+  if(opts&&opts.method==='PATCH')return [];
+  return [];
+ };
+});
+afterEach(()=>{
+ for(const [k,v]of Object.entries(sendOrig)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else S[k]=v;}
+ process.env=sendEnv;
+});
+const sendEvent=body=>({httpMethod:'POST',headers:{authorization:'Bearer test'},body:JSON.stringify(body)});
+const fakeSend=async(url,opts)=>{sendEmails.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:'resend-1'})};};
+test('feature 4: send by link creates a share, records a sent event and a send row, and emails the link',async()=>{
+ const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com',signRequired:true,signOrder:0}],subject:'Our proposal',message:'Please review.',delivery:'link',expiresAt:''}));
+ assert.equal(r.statusCode,200);
+ const body=JSON.parse(r.body);
+ assert.equal(body.sent.length,1);
+ assert.equal(body.sent[0].recipientEmail,'pat@example.com');
+ assert.ok(body.sent[0].link.startsWith('https://www.tendercrestai.com/share.html?t='));
+ assert.equal(body.failed.length,0);
+ assert.ok(sendCalls.includes('proposal_share_create'));
+ assert.ok(sendCalls.includes('proposal_share_event'));
+ assert.equal(sendEmails.length,1);
+ assert.equal(sendEmails[0].to[0],'pat@example.com');
+ assert.equal(sendEmails[0].from,'TenderCrest AI <hello@tendercrestai.com>');
+ assert.ok(sendEmails[0].text.includes('share.html?t='));
+});
+test('feature 4: send validates recipients, subject and message before creating anything',async()=>{
+ for(const body of [
+  {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'},{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'link',expiresAt:''},
+  {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'not-an-email'}],subject:'S',message:'M',delivery:'link',expiresAt:''},
+  {action:'send',projectId:sendProjectId,recipients:[],subject:'S',message:'M',delivery:'link',expiresAt:''},
+  {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'',message:'M',delivery:'link',expiresAt:''},
+  {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'pigeon',expiresAt:''},
+ ]){
+  const r=await sendHandler.createHandler({send:fakeSend})(sendEvent(body));
+  assert.equal(r.statusCode,400);
+ }
+ assert.equal(sendCalls.length,0);
+ assert.equal(sendEmails.length,0);
+});
+test('feature 4: attachment delivery fails clearly when no current export exists',async()=>{
+ const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
+ assert.equal(r.statusCode,400);
+ assert.match(JSON.parse(r.body).error,/Export a draft package/);
+ assert.equal(sendEmails.length,0);
+});
+test('feature 4: preview returns pricing totals and export availability',async()=>{
+ const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ assert.equal(r.statusCode,200);
+ const body=JSON.parse(r.body);
+ assert.equal(body.verified,true);
+ assert.equal(body.exportAvailable,false);
+ assert.ok(body.pricingTotals&&'totals' in body.pricingTotals);
+});
+test('feature 4: signing enforces order, refuses a second signature, and needs a signature request',async()=>{
+ const token=share.sign('44444444-4444-4444-8444-444444444444');
+ // Case 1: ordered signing, earlier signer has not signed -> 409.
+ let sends=[{id:'s2',project_id:sendProjectId,sign_required:true,sign_order:1}];
+ let earlier=[{share_id:'11111111-1111-4111-8111-111111111111',recipient_name:'First'}];
+ let earlierSignEvents=[],priorSigns=[];
+ S.db=async(c,q)=>{if(q.includes('proposal_sends?share_id'))return sends;if(q.includes('proposal_sends?project_id'))return earlier;if(q.includes('proposal_share_events'))return q.includes('share_id=in.(')?earlierSignEvents:priorSigns;return [];};
+ let r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ assert.equal(r.statusCode,409);
+ assert.match(JSON.parse(r.body).error,/earlier signers/);
+ // Case 2: earlier signer signed -> 200, and the sign event is recorded.
+ earlierSignEvents=[{share_id:'11111111-1111-4111-8111-111111111111'}];
+ r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).signed,true);
+ assert.ok(sendCalls.includes('proposal_share_event'));
+ // Case 3: already signed -> 409.
+ priorSigns=[{share_id:'44444444-4444-4444-8444-444444444444'}];
+ r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ assert.equal(r.statusCode,409);
+ // Case 4: no signature request on the link -> 400.
+ sends=[{id:'s2',project_id:sendProjectId,sign_required:false,sign_order:0}];
+ priorSigns=[];
+ r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ assert.equal(r.statusCode,400);
+});
+test('feature 4: hub shows signed status from sign events',()=>{
+ const hub=share.hubModel(
+  [{id:'a',recipient_name:'Pat',recipient_email:'pat@example.com',expires_at:null,revoked_at:null,created_at:'2026-12-09T00:00:00Z',first_viewed_at:'2026-12-09T01:00:00Z',last_viewed_at:'2026-12-09T01:00:00Z'}],
+  [{id:'e1',share_id:'a',event_type:'sent',section_id:null,seconds:null,detail:{subject:'Our proposal'},created_at:'2026-12-09T00:30:00Z'},{id:'e2',share_id:'a',event_type:'sign',section_id:null,seconds:null,detail:{name:'Pat'},created_at:'2026-12-09T02:00:00Z'}]);
+ assert.equal(hub.shares[0].signed,true);
+ assert.equal(hub.shares[0].signedBy,'Pat');
+ assert.equal(hub.shares[0].signedAt,'2026-12-09T02:00:00Z');
+ assert.ok(hub.feed.some(f=>f.kind==='sent'));
+ assert.ok(hub.feed.some(f=>f.kind==='sign'));
 });
