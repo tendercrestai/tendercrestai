@@ -10,13 +10,20 @@ test("public build excludes internal source and preserves public module dependen
     assert.ok(!/(^|\/)(netlify|supabase|docs|tests|scripts|work|\.git)(\/|$)/.test(file), file);
     assert.ok(!/\.(sql|md|json|toml)$/.test(file), file);
   }
-  for (const page of ["index.html", "rfp-upload.html", "auth.html", "contact.html", "security.html", "privacy.html", "terms.html", "compliance.html", "partners.html", "affiliates.html", "about.html"]) {
+  for (const page of ["index.html", "rfp-upload.html", "auth.html", "contact.html", "security.html", "privacy.html", "terms.html", "compliance.html", "partners.html", "affiliates.html", "about.html", "share.html"]) {
     assert.ok(files.includes(page), page);
   }
   for (const asset of ["assets/docx-validation.mjs", "assets/compliance.mjs", "assets/compliance.css",
-    "assets/compliance-model.mjs", "assets/compliance-export.mjs", "assets/compliance-handoff.mjs"]) {
+    "assets/compliance-model.mjs", "assets/compliance-export.mjs", "assets/compliance-handoff.mjs", "assets/share.mjs"]) {
     assert.ok(files.includes(asset), asset);
   }
+  // The public share view (PR #138) must actually deploy: share.html and
+  // its module were in the repo but missing from the build allowlists,
+  // so every share link 404d in production (Dec 9, 2026 live check).
+  // The share page also carries no Google tag.
+  const shareHtml = await readFile(new URL("dist/share.html", root), "utf8");
+  assert.ok(!shareHtml.includes("google-ads.mjs"), "share.html must not load the Google tag");
+  assert.ok(shareHtml.includes("/assets/share.mjs"), "share.html must load its module");
   for (const file of files.filter(file => /\.(html|mjs)$/.test(file))) {
     const source = await readFile(new URL("dist/" + file, root), "utf8");
     for (const match of source.matchAll(/(?:["'])(\/assets\/[^"']+|\.\/[^"']+\.mjs)["']/g)) {

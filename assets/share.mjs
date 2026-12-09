@@ -23,7 +23,24 @@ async function init(){if(!token){showError('This share link is missing its token
  status.innerHTML='';const note=document.createElement('div');note.className='notice';note.textContent=view.sectionsShared+' of '+view.sectionsTotal+' sections are shared in this read-only view.';status.append(note);
  for(const sec of view.sections){const el=document.createElement('section');el.dataset.sectionId=sec.id;const h=document.createElement('h2');h.textContent=sec.title;el.append(h);for(const para of sec.text.split(/\n\s*\n/)){const p=document.createElement('p');p.textContent=para;el.append(p);}sectionsEl.append(el);}
  renderPricing(view);
+ renderSignature(view);
  watchDwell();}
+function renderSignature(view){
+ const sig=view.signature;
+ if(!sig||!sig.required)return;
+ const wrap=document.createElement('section');wrap.id='signature';
+ const h=document.createElement('h2');h.textContent='Signature';wrap.append(h);
+ if(sig.waitingFor&&sig.waitingFor.length){const p=document.createElement('p');p.textContent='Waiting for '+sig.waitingFor.join(', ')+' to sign before you.';wrap.append(p);}
+ else if(sig.signed){const p=document.createElement('p');p.textContent='Signed by '+sig.signedBy+' on '+new Date(sig.signedAt).toLocaleString()+'.';wrap.append(p);}
+ else{
+  const p=document.createElement('p');p.textContent='The sender asked you to sign this proposal. Type your name and sign below.';wrap.append(p);
+  const input=document.createElement('input');input.type='text';input.placeholder='Your full name';input.maxLength=200;wrap.append(input);
+  const btn=document.createElement('button');btn.textContent='Sign proposal';
+  btn.onclick=async()=>{const name=input.value.trim();if(!name){showError('Type your name before signing.');return;}btn.disabled=true;try{await post({action:'event',token,type:'sign',signerName:name});wrap.innerHTML='';const ok=document.createElement('p');ok.textContent='Signed by '+name+' on '+new Date().toLocaleString()+'.';wrap.append(ok);}catch(e){showError(e.message);btn.disabled=false;}};
+  wrap.append(btn);
+ }
+ sectionsEl.append(wrap);
+}
 function renderPricing(view){
  if(!view.pricing||!view.pricing.rows.length||!view.pricingTotals)return;
  const wrap=document.createElement('section');wrap.id='pricing';

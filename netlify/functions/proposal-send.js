@@ -1,0 +1,103 @@
+// Guided send wizard (Feature 4, Dec 9, 2026): send a proposal to named
+// recipients by email, either as a share link or with the latest completed
+// draft-package PDF attached. Every send is recorded twice: once in
+// proposal_sends (recipient, delivery, subject, signature request and
+// order, email state) and once in the tracking hub as a 'sent' share
+// event, so a sent proposal shows in the hub with its recipient list and
+// timestamp. The sender is the workspace user: authenticate() rejects
+// an unverified email (401), so Send is never silently allowed from an
+// unverified sender, and the wizard disables Send with the reason on
+// the button. Attachment delivery needs a completed export of the
+// current revision and evidence epoch; if none exists the send fails
+// with "export a draft package first" instead of attaching a stale
+// file. This is an explicit user action, so it sends whenever the
+// Resend key is set; it does not wait on PROPOSAL_EMAIL_LIVE, which
+// gates only the background reminder sweep. Resend is the existing
+// provider (from TenderCrest AI <hello@tendercrestai.com>).
+const S=require('./lib/proposal-service'),kb=S.kb,share=require('./lib/proposal-share'),core=require('./lib/proposal-core'),{unzipSync}=require('fflate');
+const MAX_RECIPIENTS=20,MAX_SUBJECT=200,MAX_MESSAGE=10000;
+const EMAIL=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function fail(code,msg){const e=new Error(msg);e.statusCode=code;throw e;}
+function normalizeRecipients(list){
+ if(!Array.isArray(list)||!list.length||list.length>MAX_RECIPIENTS)fail(400,'Recipients is a list of 1 to '+MAX_RECIPIENTS+' people.');
+ const seen=new Set();
+ return list.map((r,i)=>{
+  if(!r||typeof r!=='object')fail(400,'Recipient '+(i+1)+' is missing.');
+  const name=typeof r.name==='string'?r.name.trim():'';
+  const email=typeof r.email==='string'?r.email.trim().toLowerCase():'';
+  if(name.length<1||name.length>200)fail(400,'Recipient '+(i+1)+' name is 1 to 200 characters.');
+  if(!EMAIL.test(email)||email.length>254)fail(400,'Recipient '+(i+1)+' email is not valid.');
+  if(seen.has(email))fail(400,'Recipient '+(i+1)+' email is listed twice.');
+  seen.add(email);
+  const order=Number.isFinite(+r.signOrder)?Math.max(0,Math.floor(+r.signOrder)):0;
+  return {name,email,signRequired:r.signRequired===true,signOrder:order};
+ });
+}
+async function exportPdf(config,user,p){
+ // Latest completed export of the current revision and evidence epoch.
+ const rows=await S.db(config,'pw_files?project_id=eq.'+p.id+'&kind=eq.export&revision=eq.'+p.revision+'&evidence_epoch=eq.'+p.evidence_epoch+'&status=eq.Completed&select=id&order=created_at.desc&limit=1');
+ if(!rows.length)fail(400,'Export a draft package of the current revision first (Exports tab), then send with an attachment.');
+ let signed;try{signed=await S.signedFile(config,user,p,rows[0].id);}catch(e){fail(400,e&&e.message?e.message:'That export is not available for sending.');}
+ const res=await fetch(signed.url,{signal:AbortSignal.timeout(30000)});
+ if(!res.ok)fail(502,'The export file could not be downloaded.');
+ let entries;try{entries=unzipSync(new Uint8Array(await res.arrayBuffer()));}catch{fail(502,'The export file is not a readable package.');}
+ const pdf=entries['proposal.pdf'];
+ if(!pdf)fail(400,'The export package has no PDF to attach. Export a draft package again, then send.');
+ return Buffer.from(pdf).toString('base64');
+}
+async function sendEmail(send,to,subject,text,attachment){
+ const payload={from:'TenderCrest AI <hello@tendercrestai.com>',to:[to],subject,text};
+ if(attachment)payload.attachments=[{filename:'proposal.pdf',content:attachment,content_type:'application/pdf'}];
+ const r=await send('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'pw-send-'+Date.now()+'-'+Math.random().toString(36).slice(2,10)},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+ if(!r.ok)return null;
+ const result=await r.json().catch(()=>null);
+ return result&&typeof result.id==='string'?result.id:null;
+}
+function createHandler(adapters={}){const send=adapters.send||fetch;return async event=>{
+ try{
+  const config=kb.configuration(),p=kb.parse(event);
+  const {user}=await kb.authenticate(event,config);
+  if(p.action!=='preview'&&p.action!=='send')return kb.reply(400,'Unknown send action.');
+  kb.exact(p,['action','projectId',...(p.action==='send'?['recipients','subject','message','delivery','expiresAt']:[])]);
+  if(!process.env.RESEND_API_KEY)return kb.reply(503,'Email sending is not configured.');
+  const proj=await S.project(config,{id:user.id},p.projectId,['manager','author']);
+  if(p.action==='preview'){
+   const totals=core.pricingTotals(core.pricingState(proj.state),null);
+   const files=await S.db(config,'pw_files?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
+   return kb.reply(200,{pricingTotals:totals,exportAvailable:files.length>0,verified:true});
+  }
+  const recipients=normalizeRecipients(p.recipients);
+  const subject=typeof p.subject==='string'?p.subject.trim():'';
+  const message=typeof p.message==='string'?p.message.trim():'';
+  if(subject.length<1||subject.length>MAX_SUBJECT)fail(400,'Subject is 1 to 200 characters.');
+  if(message.length<1||message.length>MAX_MESSAGE)fail(400,'Message is 1 to 10000 characters.');
+  if(p.delivery!=='link'&&p.delivery!=='attachment')fail(400,'Delivery is a share link or a PDF attachment.');
+  const origin=process.env.PROPOSAL_PUBLIC_ORIGIN;
+  if(p.delivery==='link'&&(!origin||!/^https:\/\/(?:www\.tendercrestai\.com|[a-z0-9-]+\.netlify\.app)$/.test(origin)))fail(503,'The public site address is not configured, so a share link cannot be sent.');
+  // Expiry follows the share-create rules: a future date within one year,
+  // or empty for no expiry.
+  let expiresAt=null;
+  if(p.expiresAt){const t=Date.parse(p.expiresAt);if(Number.isNaN(t)||t<=Date.now()||t>Date.now()+365*86400000)fail(400,'Expiry must be a future date within one year.');expiresAt=new Date(t).toISOString();}
+  let attachment=null;
+  if(p.delivery==='attachment')attachment=await exportPdf(config,user,proj);
+  const sent=[],failed=[];
+  for(const r of recipients){
+   try{
+    const row=await S.rpc(config,'proposal_share_create',{p_org:proj.org_id,p_user:user.id,p_project:p.projectId,p_recipient_name:r.name,p_recipient_email:r.email,p_expires_at:expiresAt});
+    const shareId=row.id,token=share.sign(shareId);
+    await S.rpc(config,'proposal_share_event',{p_id:shareId,p_type:'sent',p_detail:{subject,delivery:p.delivery}});
+    const sendRow=await S.db(config,'proposal_sends',{method:'POST',body:{project_id:p.projectId,org_id:proj.org_id,share_id:shareId,recipient_name:r.name,recipient_email:r.email,delivery:p.delivery,subject,sign_required:r.signRequired,sign_order:r.signOrder,email_state:'Pending',created_by:user.id}});
+    const id=Array.isArray(sendRow)?sendRow[0]&&sendRow[0].id:sendRow&&sendRow.id;
+    const text=message+(p.delivery==='link'?'\n\nView the proposal: '+origin+'/share.html?t='+token:'\n\nThe proposal is attached as a PDF.');
+    const deliveryId=await sendEmail(send,r.email,subject,text,attachment);
+    if(id)await S.db(config,'proposal_sends?id=eq.'+id,{method:'PATCH',body:{email_state:deliveryId?'Sent':'Failed',delivery_id:deliveryId}});
+    if(!deliveryId){failed.push({recipientEmail:r.email,error:'The email provider did not accept the message.'});continue;}
+    sent.push({recipientEmail:r.email,shareId,link:p.delivery==='link'?origin+'/share.html?t='+token:undefined,signRequired:r.signRequired});
+   }catch(e){failed.push({recipientEmail:r.email,error:e&&e.message?e.message:'Send failed.'});}
+  }
+  return kb.reply(200,{sent,failed});
+ }catch(e){return kb.reply(e.statusCode||500,{error:e.message||'Send failed.'});}
+};}
+exports.handler=createHandler();
+exports.createHandler=createHandler;
+exports.normalizeRecipients=normalizeRecipients;

@@ -414,6 +414,23 @@ function overview(parent,s){if(featureFlags.intelligence)enhancement.profile(par
    }
   }
  }
+ // Proposal follow-ups (Feature 6): org-level toggle, mirroring grant
+ // reminders above. Only an organization owner or editor may change it;
+ // other members see the current setting.
+ if(!s.grant){
+  const orgEntry=myOrgs.find(o=>o.org_id===view.project.org_id);
+  if(orgEntry){
+   const followOn=orgEntry.kb_organizations?.proposal_followups_enabled!==false;
+   if(['owner','editor'].includes(orgEntry.role)){
+    const pf=form(parent,'Proposal follow-up emails',async()=>{await api({action:'proposalFollowups',orgId:view.project.org_id,enabled:followOpt.checked});orgEntry.kb_organizations.proposal_followups_enabled=followOpt.checked;message('Proposal follow-up setting saved.');});
+    const pl=node('label'),followOpt=node('input');followOpt.type='checkbox';followOpt.checked=followOn;
+    pl.append(followOpt,node('span',' Send automated follow-up emails for shared proposals in this organization (at most 1 per proposal per day, 3 per proposal; stops when the recipient opens or signs)'));
+    pf.append(pl);submit(pf,'Save proposal follow-ups');
+   }else{
+    parent.append(node('p','Proposal follow-up emails for this organization are '+(followOn?'on':'off')+'. An organization owner or editor can change this.'));
+   }
+  }
+ }
  savedRecords(parent);}
 
 function rfp(parent,s){parent.append(node('p','Upload privately, review extracted text, analyze requirements, then explicitly share the snapshot with this project. Existing RFP ownership is preserved.'));
@@ -609,6 +626,9 @@ function bid(parent,s){parent.append(node('p','Weighted fit is not a probability
  if(s.assessment){const a=s.assessment,c=card(parent,`${a.recommendation.toUpperCase()} · fit ${a.fitScore}/100${a.stale?' · STALE':''}`);c.append(node('p',`Known-weight coverage ${a.knownWeightPercent}% · rules ${a.rulesVersion}`));for(const h of a.hardDisqualifiers)c.append(node('p','HARD DISQUALIFIER: '+h.requirementId+' · '+h.reason));for(const x of a.factors)c.append(node('p',`${x.key}: ${x.value} · weight ${x.weight} · ${x.reason} · references ${x.sources.join(', ')||'explicit input / unknown'}`));for(const n of a.nextActions)c.append(node('p',n));if(canWrite()){const f=form(c,'Record human bid decision',async()=>{await mutate('bidDecision',{decision:decision.value,reason:reason.value});render();});const decision=select(f,'Final human decision',['pursue','review','pass'],s.decision?.value||a.recommendation),reason=field(f,'Decision / override rationale','textarea',s.decision?.reason||'');reason.required=true;submit(f,'Record decision');}}
  const c=card(parent,'Assessment history');for(const a of view.assessments)c.append(node('p',`Revision ${a.revision} · ${a.result.recommendation} · ${a.result.fitScore}/100 · input hash ${a.input_hash}`));}
 function editor(parent,s){if(featureFlags.intelligence)enhancement.studio(parent,s);recoverableJobs(parent,s);parent.append(node('p','Edit one section at a time. Autosave uses revision checks. A conflicting edit is kept on screen for copying; it never silently overwrites a teammate. Manual edits require evidence review.'));
+ reviewPanel(parent,s);
+ checkerPanel(parent,s);
+ sendWizard(parent,s);
  for(const archive of s.archivedResponses||[]){const d=node('details');d.append(node('summary','Previous amendment response · '+archive.archivedAt));d.append(node('p','Read-only historical text. Evidence may be stale. Verify it against current requirements before reuse.'));for(const sec of archive.sections){d.append(node('h4',sec.title),node('pre',sec.text));}parent.append(d);}
  const filter=field(parent,'Filter sections by title','search','');const picker=select(parent,'Section',s.sections.map(x=>[x.id,sectionOptionLabel(x,s)]),s.sections[0]?.id||'');filter.oninput=()=>{const q=filter.value.toLowerCase(),current=picker.value;picker.replaceChildren();for(const x of s.sections.filter(x=>!q||sectionSearchText(x,s).toLowerCase().includes(q)))picker.append(new Option(sectionOptionLabel(x,s),x.id));picker.value=[...picker.options].some(o=>o.value===current)?current:picker.options[0]?.value||'';if(picker.value!==current)show();};const area=node('div');parent.append(area);const show=()=>{area.replaceChildren();const section=s.sections.find(x=>x.id===picker.value);if(!section)return;const c=card(area,section.title);c.dataset.section=section.id;const reqLabels=section.requirementIds.map(id=>{const r=s.requirements.find(x=>x.id===id);return r?.stableId||id;});c.append(node('small',`Revision ${section.revision} · ${section.status} · requirements ${reqLabels.join(', ')}`));const input=field(c,'Proposal text','textarea',section.text);input.className='editor';input.disabled=!canWrite();const save=node('p','Saved');save.className='save-state';save.setAttribute('role','status');c.append(save);let saving=false;
  async function autosave(){if(!dirty||saving)return;const savedText=input.value;saving=true;busy=true;save.textContent='Saving…';try{await mutate('saveSection',{sectionId:section.id,sectionRevision:section.revision,text:savedText});const updated=view.project.state.sections.find(x=>x.id===section.id);Object.assign(section,updated);dirty=input.value!==savedText;save.textContent=dirty?'Unsaved changes':'Saved · revision '+view.project.revision;if(dirty)saveTimer=setTimeout(autosave,900);$('identity').textContent=`Project ${view.project.id} · saved revision ${view.project.revision} · your role: ${view.role}`;}catch(e){save.textContent=e.status===409?'Conflict: your text is preserved here. Copy it, reload the saved version, then reconcile.':'Save failed: '+e.message;save.classList.add('error');message(save.textContent,true);}finally{saving=false;if(!actionQueue.isRunning()){busy=false;actionQueue.drain();}}}
@@ -660,6 +680,116 @@ function reviews(parent,s){const team=card(parent,'Explicit project access');for
  const historyCard=card(parent,'Revision comparisons and approval history');let historyPage=0;const historyButton=button('Load revision history',async()=>{const r=await api({action:'history',projectId:view.project.id,page:historyPage});historyPage++;historyButton.textContent=r.revisions.length===25?'Load older revisions':'All available revisions loaded';historyButton.disabled=r.revisions.length<25;for(const x of r.revisions){historyCard.append(button(`Compare revision ${x.revision} · ${x.operation}`,async()=>{const old=await api({action:'revision',projectId:view.project.id,revision:x.revision});const out=card(historyCard,'Then / current');for(const sec of s.sections){const prev=old.revision.state.sections.find(y=>y.id===sec.id);if(prev?.text!==sec.text)out.append(node('h4',sec.title),node('pre','THEN:\n'+(prev?.text||'(not present)')+'\n\nCURRENT:\n'+sec.text));}if(!out.querySelector('pre'))out.append(node('p','No section text changes. Metadata or reviews may differ.'));},true));}});historyCard.append(historyButton);for(const a of view.approvals)historyCard.append(node('p',`Immutable approval snapshot · revision ${a.revision} · ${a.section_id||'final project'} · ${memberLabel(view.members,a.actor_id)}`));const feed=card(parent,'Project activity');for(const e of view.events)feed.append(node('p',formatActivityDate(e.created_at)+' · '+e.action+' · revision '+e.revision+' · '+memberLabel(view.members,e.actor_id)));
  const revSearch=field(parent,'Search section reviews','search',revListQuery);const revStatusFilter=select(parent,'Status',[['','All statuses'],['changes requested','Changes requested'],['approved','Approved']],revListStatus);const revList=node('div');parent.append(revList);const drawReviews=()=>{const filtered=searchListItems(s.sections,revListQuery,x=>sectionSearchText(x,s)).filter(x=>!revListStatus||x.status===revListStatus);const page=paginateList(filtered,revListPage,25);revList.replaceChildren();for(const section of page.items){const c=node('details');c.append(node('summary',section.title+' · '+section.status));revList.append(c);c.append(node('p',section.status+' · section revision '+section.revision),node('blockquote',section.text),node('p',section.reviewReason||''));if(canReview()){const f=form(c,'Review saved text',async()=>{await mutate('reviewSection',{sectionId:section.id,sectionRevision:section.revision,status:status.value,reason:reason.value,confirmEvidence:checked.checked});render();});const status=select(f,'Decision',['changes requested','approved'],section.status),reason=field(f,'Review explanation','textarea');reason.required=true;const l=node('label'),checked=node('input');checked.type='checkbox';l.append(checked,node('span',' I verified factual claims against eligible sources and checked submission instructions.'));f.append(l);submit(f,'Record revision review');}}appendPager(revList,page,p=>{revListPage=p;},drawReviews);};revSearch.oninput=()=>{revListQuery=revSearch.value;revListPage=0;drawReviews();};revStatusFilter.onchange=()=>{revListStatus=revStatusFilter.value;revListPage=0;drawReviews();};drawReviews();}
 
+// Evaluator-style proposal reviewer (Feature 2): a deterministic review
+// over the compliance mapping and draft text. No AI call runs here; the
+// review says explicitly where evidence is missing and never assumes a
+// blank RFP weight. Runs are saved with a timestamp; the latest run is
+// shown in full and earlier runs stay readable. The review never edits
+// the draft and never blocks sending on its own.
+function reviewPanel(parent,s){
+ const runs=Array.isArray(s.reviewRuns)?s.reviewRuns:[];
+ const c=card(parent,'Evaluator review');
+ c.append(node('p','Scores this draft the way a buyer evaluator would: section health from the compliance mapping, a scoring simulation against the RFP evaluation factors, and a prioritised fix list ending in a plain verdict. Missing evidence is stated, never invented; a weight the RFP leaves blank is never assumed.'));
+ if(canWrite())c.append(button('Review my draft',async()=>{await mutate('reviewRun');render();message('Review run saved.');},true));
+ if(!runs.length){c.append(node('p','No review run yet.'));return;}
+ const latest=runs[runs.length-1];
+ const vc=card(c,'Latest run · '+new Date(latest.at).toLocaleString());
+ vc.append(node('p','Verdict: '+latest.verdict));
+ vc.append(node('p','Sections: '+latest.counts.compliant+' compliant · '+latest.counts.partiallyCompliant+' partially compliant · '+latest.counts.nonCompliant+' non-compliant · '+latest.counts.notAssessed+' not assessed ('+latest.counts.sections+' total).'));
+ vc.append(node('p','Evaluation factors: '+latest.counts.factors.strong+' Strong · '+latest.counts.factors.adequate+' Adequate · '+latest.counts.factors.weak+' Weak ('+latest.counts.factors.total+' total).'));
+ if(latest.factors.length){for(const f of latest.factors)vc.append(node('p',f.rating+' · '+(f.stableId||f.requirementId)+' · '+(f.weight===null?'Weight not stated in the RFP; no score assumed.':'Weight '+f.weight)+' · coverage '+f.coverage));}
+ if(latest.actions.length){
+  for(const prio of ['Critical','High','Medium']){
+   const list=latest.actions.filter(a=>a.priority===prio);
+   if(!list.length)continue;
+   vc.append(node('p',prio+' ('+list.length+'):'));
+   for(const a of list)vc.append(node('p',a.text+' Fix: '+a.fix));
+  }
+ }else vc.append(node('p','No actions. Nothing in the mapping or draft needs fixing.'));
+ if(latest.note)vc.append(node('p',latest.note));
+ if(runs.length>1){const prev=card(c,'Previous runs ('+(runs.length-1)+')');for(const r of runs.slice(0,-1).reverse())prev.append(node('p',new Date(r.at).toLocaleString()+' · '+r.verdict+' · '+r.counts.nonCompliant+' non-compliant sections · '+r.counts.actions.critical+' critical actions'));}
+}
+
+// Pre-send Document Checker (Feature 5): a deterministic, advisory
+// grade of the draft. Each item is GOOD or NEEDS WORK with a one-line
+// fix. Advisory only: it never blocks sending and never edits the
+// draft. Only the latest run is kept.
+function checkerPanel(parent,s){
+ const c=card(parent,'Document Checker');
+ c.append(node('p','Grades the draft before sending: readability, "you" vs "we", images, numbers, pricing table, first-person consistency, length against any RFP limit, and missing evidence. Advisory only; it never blocks sending.'));
+ if(canWrite())c.append(button('Check document',async()=>{await mutate('checkDocument');render();message('Document check saved.');},true));
+ const result=s.checkerResult;
+ if(!result){c.append(node('p','No check run yet.'));return;}
+ c.append(node('p','Latest run '+new Date(result.at).toLocaleString()+' · '+result.counts.good+' GOOD · '+result.counts.needsWork+' NEEDS WORK.'));
+ for(const item of result.items)c.append(node('p',item.status+' · '+item.label+' · '+item.detail+(item.fix?' Fix: '+item.fix:'')));
+ if(result.note)c.append(node('p',result.note));
+}
+
+// Guided send wizard (Feature 4): four steps — recipients, email,
+// delivery, final review — then Send. Each send creates a share link
+// (or attaches the latest completed draft-package PDF) and records it
+// in the tracking hub. Send is disabled with the reason on the button
+// when the sender's email is unverified, because the server rejects an
+// unverified sender; it never fails silently.
+function sendWizard(parent,s){
+ const c=card(parent,'Send proposal');
+ c.append(node('p','Email this proposal to named recipients, either as a share link or with the draft-package PDF attached. Recipients can be asked to sign, in order if you number them. Every send is recorded in the Tracking tab.'));
+ if(!canWrite()){c.append(node('p','Sending needs a manager or author role.'));return;}
+ const wiz={step:1,recipients:[{name:'',email:'',signRequired:false,signOrder:0}],subject:'Proposal: '+s.title,message:'Please find our proposal at the link below.',delivery:'link',expiresAt:'',preview:null,results:null,checker:s.checkerResult||null};
+ const verified=!!user?.email_confirmed_at;
+ const draw=()=>{
+  c.replaceChildren();c.append(node('h3','Send proposal'));
+  if(wiz.results){
+   const done=card(c,'Send results');
+   for(const r of wiz.results.sent)done.append(node('p','Sent to '+r.recipientEmail+(r.link?' · link created':'')));
+   for(const r of wiz.results.failed)done.append(node('p','Failed for '+r.recipientEmail+': '+r.error));
+   done.append(node('p','See the Tracking tab for opens, dwell, and signatures.'));
+   c.append(button('Send another',()=>{wiz.results=null;wiz.step=1;draw();},true));
+   return;
+  }
+  c.append(node('p','Step '+wiz.step+' of 4: '+['Recipients','Email','Delivery','Final review'][wiz.step-1]));
+  if(wiz.step===1){
+   const list=node('div');c.append(list);
+   const drawRows=()=>{list.replaceChildren();wiz.recipients.forEach((r,i)=>{const row=node('div');const name=field(row,'Name');name.value=r.name;name.oninput=()=>{r.name=name.value;};const email=field(row,'Email','email');email.value=r.email;email.oninput=()=>{r.email=email.value;};const sign=node('label');const box=node('input');box.type='checkbox';box.checked=r.signRequired;box.onchange=()=>{r.signRequired=box.checked;};sign.append(box,node('span',' Required to sign'));row.append(sign);const order=field(row,'Signing order (0 first)','number');order.value=String(r.signOrder);order.oninput=()=>{r.signOrder=Math.max(0,Math.floor(Number(order.value)||0));};if(wiz.recipients.length>1)row.append(button('Remove',()=>{wiz.recipients.splice(i,1);drawRows();},true));list.append(row);});};
+   drawRows();
+   c.append(button('Add recipient',()=>{wiz.recipients.push({name:'',email:'',signRequired:false,signOrder:0});drawRows();},true));
+   c.append(button('Next: email',()=>{const bad=wiz.recipients.find(r=>!r.name.trim()||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim()));if(bad){message('Each recipient needs a name and a valid email.');return;}const emails=wiz.recipients.map(r=>r.email.trim().toLowerCase());if(new Set(emails).size!==emails.length){message('Each recipient email may appear only once.');return;}wiz.step=2;draw();}));
+  }
+  if(wiz.step===2){
+   const subject=field(c,'Subject');subject.value=wiz.subject;subject.oninput=()=>{wiz.subject=subject.value;drawPreview();};
+   const msg=field(c,'Message','textarea');msg.value=wiz.message;msg.oninput=()=>{wiz.message=msg.value;drawPreview();};
+   const prev=card(c,'Live preview');const drawPreview=()=>{prev.replaceChildren();prev.append(node('h3','Live preview'));prev.append(node('p','Subject: '+wiz.subject));prev.append(node('p',wiz.message));prev.append(node('p',wiz.delivery==='link'?'View the proposal: [share link is created when you send]':'The proposal is attached as a PDF.'));};drawPreview();
+   c.append(button('Back',()=>{wiz.step=1;draw();},true));
+   c.append(button('Next: delivery',()=>{if(!wiz.subject.trim()){message('Enter a subject.');return;}if(!wiz.message.trim()){message('Enter a message.');return;}wiz.step=3;draw();}));
+  }
+  if(wiz.step===3){
+   const del=node('label');const sel=node('select');sel.append(new Option('Send share link','link'),new Option('Attach draft-package PDF','attachment'));sel.value=wiz.delivery;sel.onchange=()=>{wiz.delivery=sel.value;};del.append(node('span','Delivery: '),sel);c.append(del);
+   c.append(node('p','Attachment delivery uses the latest completed export of the current revision. If none exists, export a draft package first (Exports tab), then send.'));
+   const expiry=field(c,'Link expiry (optional; blank means no expiry)','date');expiry.value=wiz.expiresAt;expiry.onchange=()=>{wiz.expiresAt=expiry.value;};
+   c.append(button('Back',()=>{wiz.step=2;draw();},true));
+   c.append(button('Next: final review',async()=>{try{wiz.preview=await call('proposal-send',{action:'preview',projectId:view.project.id});}catch(e){message(e.message);return;}wiz.step=4;draw();}));
+  }
+  if(wiz.step===4){
+   const pv=wiz.preview;
+   const list=card(c,'Recipients ('+wiz.recipients.length+')');
+   for(const r of wiz.recipients)list.append(node('p',r.name+' · '+r.email+(r.signRequired?' · must sign'+(r.signOrder?' · order '+r.signOrder:' · first'):' · no signature')));
+   if(pv&&pv.pricingTotals){const totals=Object.entries(pv.pricingTotals.totals).filter(([,v])=>v>0).map(([k,v])=>'Total ('+k+'): $'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));c.append(node('p','Pricing total (sender defaults): '+(totals.length?totals.join(' · '):'No priced items.')));}
+   c.append(node('p','Delivery: '+(wiz.delivery==='link'?'Share link':'PDF attachment')+(wiz.expiresAt?' · link expires '+wiz.expiresAt:' · no expiry')));
+   if(wiz.delivery==='attachment'&&pv&&!pv.exportAvailable)c.append(node('p','No completed export of the current revision exists. Send will fail until you export a draft package.'));
+   const prev=card(c,'Email preview');prev.append(node('p','Subject: '+wiz.subject));prev.append(node('p',wiz.message));prev.append(node('p',wiz.delivery==='link'?'View the proposal: [share link]':'The proposal is attached as a PDF.'));
+   const chk=card(c,'Document Checker (advisory)');
+   if(wiz.checker){chk.append(node('p',wiz.checker.counts.good+' GOOD · '+wiz.checker.counts.needsWork+' NEEDS WORK.'));for(const item of wiz.checker.items)if(item.status==='NEEDS WORK')chk.append(node('p','NEEDS WORK · '+item.label+' · Fix: '+item.fix));chk.append(node('p','The checker never blocks sending.'));}
+   else chk.append(node('p','Not run yet.'));
+   chk.append(button('Run Document Checker',async()=>{const r=await mutate('checkDocument');wiz.checker=r.project.state.checkerResult;draw();message('Document check saved.');},true));
+   c.append(button('Back',()=>{wiz.step=3;draw();},true));
+   const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){message(e.message);sendBtn.disabled=false;}});
+   if(!verified){sendBtn.disabled=true;c.append(node('p','Verify your email to send. The server rejects sends from an unverified sender.'));}
+   c.append(sendBtn);
+  }
+ };
+ c.append(button('Start send wizard',()=>{draw();},true));
+}
+
 // Interactive pricing table (Feature 7): the sender's line items for
 // the shared view. Totals are computed server-side from these lines
 // plus the recipient's selections and are shown to recipients in the
@@ -703,7 +833,10 @@ async function tracking(parent,s){parent.append(node('p','Share a read-only host
  const counts=card(parent,'What tracking counts');counts.append(node('p','One open per recipient: the hub shows whether each recipient opened the link and when they first and last opened it. Repeat opens update "last viewed"; they never inflate a count. Time on the proposal is the total seconds the shared view was on screen, summed across opens. Pricing selections, when a pricing table exists, show the recipient\'s latest choices. Nothing else about a recipient is recorded, and emailed DOCX/PDF exports carry no tracking pixel.'));
  if(canWrite()){const f=form(parent,'Share as link',async()=>{const expires=expiry.value?new Date(expiry.value+'T23:59:59').toISOString():null;const r=await call('proposal-share',{action:'create',projectId:view.project.id,recipientName:name.value.trim(),recipientEmail:email.value.trim(),expiresAt:expires});const link=location.origin+'/share.html?t='+encodeURIComponent(r.token);const c=card(parent,'Link created for '+r.share.recipientName);const input=document.createElement('input');input.readOnly=true;input.value=link;c.append(input,button('Copy link',async()=>{await navigator.clipboard.writeText(link);message('Share link copied.');},true));message('Share link created for '+r.share.recipientName+'.');await drawHub();});const name=field(f,'Recipient name'),email=field(f,'Recipient email','email'),expiry=field(f,'Expiry date (optional; blank means no expiry)','date');name.required=true;email.required=true;const d=new Date(Date.now()+30*86400000);expiry.value=d.toISOString().slice(0,10);f.append(node('p','Suggested expiry is 30 days from today. Clear the date for a link that never expires.'));submit(f,'Create share link');}
  const hub=node('div');parent.append(hub);
- async function drawHub(){hub.replaceChildren();let data;try{data=await call('proposal-share',{action:'list',projectId:view.project.id});}catch(e){hub.append(node('p',e.message,true));return;}const h=data.hub;const list=card(hub,'Shared links ('+h.shares.length+')');if(!h.shares.length)list.append(node('p','No links yet. Create one above.'));for(const sh of h.shares){const c=card(list,sh.recipientName+' · '+sh.recipientEmail);const status=sh.revokedAt?'Revoked':sh.expiresAt&&Date.parse(sh.expiresAt)<=Date.now()?'Expired':sh.viewed?'Viewed':'Not viewed yet';c.append(node('p','Status: '+status+(sh.expiresAt?' · expires '+new Date(sh.expiresAt).toLocaleString():' · no expiry')));c.append(node('p','First opened: '+(sh.firstViewedAt?new Date(sh.firstViewedAt).toLocaleString():'—')+' · Last opened: '+(sh.lastViewedAt?new Date(sh.lastViewedAt).toLocaleString():'—')));c.append(node('p','Total time on proposal: '+sh.totalDwellSeconds+' seconds'));const dwellEntries=Object.entries(sh.dwellBySection||{});if(dwellEntries.length){const parts=dwellEntries.map(([secId,secs])=>{const sec=s.sections.find(x=>x.id===secId);return (sec?sec.title:secId)+' · '+secs+'s';});c.append(node('p','Time per section (aggregate across opens; a section counts while at least half of it is on screen): '+parts.join('; ')));}if(sh.latestSelectionTotals){const t=sh.latestSelectionTotals;const lines=t.lines.filter(l=>l.included).map(l=>l.description+' · qty '+l.quantity+' · $'+l.lineTotal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));c.append(node('p','Latest pricing selections: '+(lines.length?lines.join('; '):'nothing selected')));const totals=Object.entries(t.totals).filter(([,v])=>v>0).map(([k,v])=>'Total ('+k+'): $'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));if(totals.length)c.append(node('p',totals.join(' · ')));}else if(sh.latestSelection)c.append(node('p','Latest pricing selections: '+JSON.stringify(sh.latestSelection)));if(sh.token){const link=location.origin+'/share.html?t='+encodeURIComponent(sh.token);c.append(button('Copy link',async()=>{await navigator.clipboard.writeText(link);message('Share link copied.');},true));}if(canWrite()&&!sh.revokedAt)c.append(button('Revoke link',async()=>{if(!await askConfirm('Revoke the link for '+sh.recipientName+'? It stops working immediately.'))return;await call('proposal-share',{action:'revoke',projectId:view.project.id,shareId:sh.id});message('Share link revoked.');await drawHub();},true));}
+ async function drawHub(){hub.replaceChildren();let data;try{data=await call('proposal-share',{action:'list',projectId:view.project.id});}catch(e){hub.append(node('p',e.message,true));return;}const h=data.hub;let followupsByShare={};try{const f=await call('proposal-share',{action:'followups',projectId:view.project.id});for(const row of f.followups||[])followupsByShare[row.share_id]=row;}catch{/* Follow-ups are not set up yet; the hub still renders. */}const list=card(hub,'Shared links ('+h.shares.length+')');if(!h.shares.length)list.append(node('p','No links yet. Create one above.'));for(const sh of h.shares){const c=card(list,sh.recipientName+' · '+sh.recipientEmail);const status=sh.revokedAt?'Revoked':sh.expiresAt&&Date.parse(sh.expiresAt)<=Date.now()?'Expired':sh.viewed?'Viewed':'Not viewed yet';c.append(node('p','Status: '+status+(sh.expiresAt?' · expires '+new Date(sh.expiresAt).toLocaleString():' · no expiry')));c.append(node('p','First opened: '+(sh.firstViewedAt?new Date(sh.firstViewedAt).toLocaleString():'—')+' · Last opened: '+(sh.lastViewedAt?new Date(sh.lastViewedAt).toLocaleString():'—')));c.append(node('p','Total time on proposal: '+sh.totalDwellSeconds+' seconds'));if(sh.signed)c.append(node('p','Signed: '+(sh.signedBy||'recipient')+(sh.signedAt?' · '+new Date(sh.signedAt).toLocaleString():'')));const dwellEntries=Object.entries(sh.dwellBySection||{});if(dwellEntries.length){const parts=dwellEntries.map(([secId,secs])=>{const sec=s.sections.find(x=>x.id===secId);return (sec?sec.title:secId)+' · '+secs+'s';});c.append(node('p','Time per section (aggregate across opens; a section counts while at least half of it is on screen): '+parts.join('; ')));}if(sh.latestSelectionTotals){const t=sh.latestSelectionTotals;const lines=t.lines.filter(l=>l.included).map(l=>l.description+' · qty '+l.quantity+' · $'+l.lineTotal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));c.append(node('p','Latest pricing selections: '+(lines.length?lines.join('; '):'nothing selected')));const totals=Object.entries(t.totals).filter(([,v])=>v>0).map(([k,v])=>'Total ('+k+'): $'+v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}));if(totals.length)c.append(node('p',totals.join(' · ')));}else if(sh.latestSelection)c.append(node('p','Latest pricing selections: '+JSON.stringify(sh.latestSelection)));if(sh.token){const link=location.origin+'/share.html?t='+encodeURIComponent(sh.token);c.append(button('Copy link',async()=>{await navigator.clipboard.writeText(link);message('Share link copied.');},true));}if(canWrite()&&!sh.revokedAt)c.append(button('Revoke link',async()=>{if(!await askConfirm('Revoke the link for '+sh.recipientName+'? It stops working immediately.'))return;await call('proposal-share',{action:'revoke',projectId:view.project.id,shareId:sh.id});message('Share link revoked.');await drawHub();},true));
+   const fu=followupsByShare[sh.id];
+   if(fu){const fc=card(c,'Follow-ups');fc.append(node('p','Sent '+fu.sent_count+' of 3'+(fu.last_sent_at?' · last sent '+new Date(fu.last_sent_at).toLocaleString():'')+(fu.enabled&&fu.frequency!=='never'?' · next run '+new Date(fu.next_run_at).toLocaleString():' · paused')+'. Stops when the recipient opens or signs.'));if(canWrite()){const freq=node('select');for(const [v,l] of [['daily','Every day'],['weekly','Once a week'],['never','Never']])freq.append(new Option(l,v));freq.value=fu.frequency;const subj=field(fc,'Subject');subj.value=fu.subject;const body=field(fc,'Message','textarea');body.value=fu.body;const en=node('label');const box=node('input');box.type='checkbox';box.checked=fu.enabled;en.append(box,node('span',' Follow-ups on'));fc.append(node('span','Frequency: '),freq,en);fc.append(button('Save follow-up settings',async()=>{await call('proposal-share',{action:'followup',projectId:view.project.id,shareId:sh.id,frequency:freq.value,subject:subj.value,body:body.value,enabled:box.checked});message('Follow-up settings saved.');await drawHub();},true));}else fc.append(node('p','Frequency: '+fu.frequency+' · '+(fu.enabled?'on':'off')));}
+  }
   const feed=card(hub,'Latest activity');if(!h.feed.length)feed.append(node('p','No activity yet.'));for(const e of h.feed)feed.append(node('p',new Date(e.at).toLocaleString()+' · '+e.text));}
  await drawHub();}
 
