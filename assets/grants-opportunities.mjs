@@ -35,6 +35,18 @@ function renderDossier(card,d){
  card.append(panel);
 }
 function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
+// The dossier is sequential (detail up to 10 s, then USAspending rounds
+// up to 20 s), so its worst case exceeds the default 25 s frontend
+// timeout: the dossier path gets 45 s. One retry on a transient 429
+// (admission budget) or 503 (database blip); anything else fails once.
+const DOSSIER_TIMEOUT_MS=45000;
+async function dossierWithRetry(notice){
+ try{return await api({action:'dossier',notice},'grants-opportunities',DOSSIER_TIMEOUT_MS);}
+ catch(e){
+  if(e.status===429||e.status===503){await new Promise(r=>setTimeout(r,1000));return await api({action:'dossier',notice},'grants-opportunities',DOSSIER_TIMEOUT_MS);}
+  throw e;
+ }
+}
 function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadline)+' · Verify the exact closing time on the source.'):'Close date not stated.';}
 function money(value){return typeof value==='number'?('$'+value.toLocaleString('en-US')):null;}
 // "Start a grant proposal" routes by session: signed in goes to a new grant
@@ -46,16 +58,39 @@ function money(value){return typeof value==='number'?('$'+value.toLocaleString('
 // at load; when it lands, every start link's href is rewritten to the
 // workspace URL, so hover, copy and the click all agree. Until then the
 // shredder href stays (and the click handler still routes correctly).
+// The shared Supabase client, cached per page load. It lives up here
+// (not in the Feature 5 section below) because checkSignedIn() runs at
+// load time, before the later declarations evaluate; a later `let`
+// would be a temporal-dead-zone error on the first call.
+let supabaseClientPromise=null;
+async function supabaseClient(){
+ if(supabaseClientPromise)return supabaseClientPromise;
+ supabaseClientPromise=(async()=>{
+  const {loadAuthConfig}=await import('./auth-journey.mjs');
+  const config=await loadAuthConfig();
+  const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
+  return createClient(config.url,config.key);
+ })();
+ return supabaseClientPromise;
+}
 let signedIn = null; // null = not yet known
+// The session check is cached: the first click used to re-import
+// supabase-js from the CDN plus loadAuthConfig() on every click, so it
+// sat on "Opening…" for seconds while the import resolved and looked
+// like the button would not click; the next click (import cached)
+// worked. The check now runs once and every later click reuses the
+// resolved value, or the one in-flight promise.
+let signedInCheckPromise = null;
 async function checkSignedIn() {
- try {
-  const {loadAuthConfig} = await import('./auth-journey.mjs');
-  const config = await loadAuthConfig();
-  const {createClient} = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
-  const client = createClient(config.url, config.key);
-  const {data} = await client.auth.getSession();
-  return !!data?.session;
- } catch { return false; }
+ if (signedIn !== null) return signedIn;
+ if (!signedInCheckPromise) signedInCheckPromise = (async () => {
+  try {
+   const client = await supabaseClient();
+   const {data} = await client.auth.getSession();
+   return !!data?.session;
+  } catch { return false; }
+ })();
+ return signedInCheckPromise;
 }
 function workspaceGrantUrl(item) {
  // The workspace link carries the close date and the funding agency, so
@@ -102,7 +137,12 @@ function render(){
   // workspaceGrantUrl(item), so update the href here too.
   if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
   const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
-  const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await api({action:'dossier',notice:item.id},'grants-opportunities');renderDossier(card,d);funder.remove();}catch(error){funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}};
+  const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await dossierWithRetry(item.id);renderDossier(card,d);funder.remove();}catch(error){
+  // The dossier endpoint itself failed (detail, admission, cache or a
+  // timeout): fall back to a detail call so agency, ceiling, floor and
+  // eligibility still render with history marked unavailable. Only a
+  // failed detail too shows the error.
+  try{const det=await api({action:'detail',notice:item.id},'grants-opportunities',DOSSIER_TIMEOUT_MS);renderDossier(card,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});funder.remove();}catch{ funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}}};
   const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts,funder);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities on this page · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
@@ -143,7 +183,13 @@ function renderAssistantResults(d){
   card.append(node('p','Why we matched this grant to you:'));
   const reasons=node('ul');for(const reason of match.reasons)reasons.append(node('li',reason));card.append(reasons);
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';
-  const actions=node('div');actions.className='actions';actions.append(original,grantStartLink(item,'Save to My Grants'));card.append(actions);box.append(card);
+  const start=grantStartLink(item,'Save to My Grants');
+  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
+  // Same stash as the feed card: the detail-stated ceiling rides on the
+  // match item so the Save link carries it to the workspace.
+  if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
+  const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
+  const actions=node('div');actions.className='actions';actions.append(original,start,amounts);card.append(actions);box.append(card);
  }
 }
 $('assistant-description').oninput=()=>{$('assistant-count').textContent=$('assistant-description').value.length+' of 2,000 characters';};
@@ -181,23 +227,14 @@ $('assistant-save-project').onclick=()=>{
 // the search on the feed. Saving, renaming and deleting need a sign-in:
 // the proposals actions check the session token, and the organization
 // list comes from the knowledge function the same way.
-let supabaseClientPromise=null;
-async function supabaseClient(){
- if(supabaseClientPromise)return supabaseClientPromise;
- supabaseClientPromise=(async()=>{
-  const {loadAuthConfig}=await import('./auth-journey.mjs');
-  const config=await loadAuthConfig();
-  const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
-  return createClient(config.url,config.key);
- })();
- return supabaseClientPromise;
-}
 async function authedCall(name,body){
  const client=await supabaseClient();
  const {data}=await client.auth.getSession();
  const token=data?.session?.access_token;
  if(!token)throw Error('Sign in to save searches.');
- const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+ // A hung function used to leave "Saving this search…" on screen
+ // indefinitely: bound the call like the 25 s timeout in free-tools api().
+ const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)});
  let d;try{d=await r.json();}catch{throw Error('The service did not respond. Try again.');}
  if(!r.ok)throw Error(d.error||'Request failed.');
  return d;
@@ -257,8 +294,11 @@ $('saved-search-save').onclick=async()=>{
  $('saved-search-status').textContent='Saving this search…';
  try{
   await authedCall('proposals',{action:'savedSearchCreate',orgId,name,keyword,filters:savedSearchFilters()});
-  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
   $('saved-search-name').value='';
   await loadSavedSearches();
+  // The success text is set after the list reload: a failed reload used
+  // to overwrite it with the list error, so a saved search looked like
+  // nothing happened.
+  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
  }catch(error){$('saved-search-status').textContent=error.message;}
 };

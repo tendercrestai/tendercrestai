@@ -100,12 +100,39 @@ test('feature 1: assistant run end to end over the mocked feed',async()=>{
   const out=await G.assistant({}, {headers:{'x-nf-client-connection-ip':'192.0.2.1'}}, input({answers:{orgType:'Nonprofit',size:'100k+'}}));
   assert.equal(out.matches.length,1);
   assert.equal(out.matches[0].item.id,'1234567');
+  // The detail fetched for scoring carries its ceiling into the match,
+  // so a saved match can carry the Amount to the board.
+  assert.equal(out.matches[0].item.awardCeiling,200000);
+  assert.equal(out.matches[0].item.awardFloor,50000);
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Title matches your words')));
   assert.ok(out.matches[0].reasons.some(r=>r==='Eligibility lists nonprofits'));
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Award ceiling $200,000 is inside your $100k+ band')));
   assert.equal(out.suggestedName,'A shelter and transitional housing program for young');
   assert.equal(out.matches[0].item.title,'Youth housing shelter program');
  }finally{global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}
+});
+
+test('feature 1 fix: assistant match cards offer award amounts, like feed cards',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ const fn=src.match(/function renderAssistantResults\(d\)\{[\s\S]*?\n\}/)[0];
+ assert.ok(fn.includes("node('button','Award amounts and eligibility')"));
+ assert.ok(fn.includes("item.awardCeiling=d.item.awardCeiling"));
+ assert.ok(fn.includes("grantStartLink(item,'Save to My Grants')"));
+});
+
+test('feature 5 fix: the sign-in check runs once instead of re-importing the auth client per click',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ const fn=src.match(/async function checkSignedIn\(\) \{[\s\S]*?\n\}/)[0];
+ // A known session answers immediately; an unknown one shares one
+ // in-flight promise and reuses the cached client.
+ assert.ok(fn.includes('if (signedIn !== null) return signedIn;'));
+ assert.ok(fn.includes('signedInCheckPromise'));
+ assert.ok(fn.includes('await supabaseClient()'));
+ assert.ok(!fn.includes("import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js"));
+ // The client itself is defined above checkSignedIn: the load-time
+ // check runs before later declarations evaluate, so a later `let`
+ // would be a temporal-dead-zone error on the first call.
+ assert.ok(src.indexOf('async function supabaseClient()')<src.indexOf('async function checkSignedIn()'));
 });
 
 test('feature 1: migration adds assistant.updated to the pw_commit allowlist and nothing else',()=>{
@@ -239,7 +266,10 @@ test('feature 2: dossier returns ceiling, floor, eligibility and USAspending his
   assert.equal(s.calls.filter(c=>c.url===G.DETAIL_URL).length,1);
   // The 24-hour cache write went through ft_cache_put_ttl, not the 1-hour put.
   assert.equal(s.ttlPuts.length,1);assert.equal(s.ttlPuts[0].p_hours,24);
-  assert.ok(s.admissions.every(p=>p.p_kind==='grants'));
+  // Detail admits under the feed kind; dossier history admits under its
+  // own kind so dossier opens stop starving the feed budget.
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants','grants-dossier']);
+  assert.ok(s.admissions.every(p=>p.p_limit===10&&p.p_global===50));
   // A repeat open serves the cached history and re-queries nothing.
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(again.history.cached,true);assert.equal(again.history.totalObligations,600);
@@ -282,6 +312,45 @@ test('feature 2: USAspending failure degrades to available:false and the detail 
   await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.ok(s.calls.length>callsAfterFirst);
  }finally{h.restore();}
+});
+
+test('feature 2 fix: a failed history step degrades to detail-only, never a failed panel',async()=>{
+ const h=dossierHarness(),s=h.state;
+ const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
+ const mockRpc=kb.rpc,mockDb=F.db;
+ try{
+  // The dossier-history admission throws (budget exhausted, or the
+  // grants-dossier kind before its migration is applied): the detail
+  // still renders with history honestly marked unavailable.
+  kb.rpc=async(c,name,p)=>{if(name==='ft_admit'&&p.p_kind==='grants-dossier')throw Object.assign(Error('Free tool limit reached.'),{status:429});return mockRpc(c,name,p);};
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Fictional Agency Name');
+  assert.equal(d.awardCeiling,200000);assert.equal(d.awardFloor,5000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
+  assert.equal(d.history.available,false);
+  assert.match(d.history.reason,/Funder history unavailable right now/);
+  // A cache-read blip is a miss, never a failed dossier: the fetch
+  // below still runs and history comes back available.
+  kb.rpc=mockRpc;
+  F.db=async()=>{throw Error('cache read failed');};
+  const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(again.history.available,true);
+  assert.equal(again.history.totalObligations,600);
+ }finally{kb.rpc=mockRpc;F.db=mockDb;h.restore();}
+});
+
+test('feature 2 fix: migration adds the grants-dossier admission kind and nothing else',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208050000_ft_admit_grants_dossier.sql',import.meta.url),'utf8');
+ // Based on the latest ft_admit definition (20261120120000), not the
+ // older grants one: copying an older allowlist would silently revoke
+ // the webs, socrata and dc-pass kinds.
+ const prior=readFileSync(new URL('../supabase/migrations/20261120120000_ft_admit_socrata_dc_pass.sql',import.meta.url),'utf8');
+ const allowlist=s=>s.match(/if p_kind not in \(([^)]*)\)/)[1];
+ assert.ok(allowlist(sql).includes("'grants-dossier'"));
+ assert.equal(allowlist(sql),allowlist(prior).replace("'dc-pass'","'dc-pass','grants-dossier'"));
+ const body=s=>s.split('\n').filter(l=>!l.startsWith('--')).join('\n');
+ assert.equal(body(sql).replace(allowlist(sql),allowlist(prior)),body(prior));
+ assert.match(sql,/revoke all on function public\.ft_admit\(text,text,integer,integer\) from public,anon,authenticated/);
+ assert.match(sql,/grant execute on function public\.ft_admit\(text,text,integer,integer\) to service_role/);
 });
 
 test('feature 2: an unknown agency returns available:false, never zeros',async()=>{
@@ -333,9 +402,12 @@ test('feature 2: migration adds ft_cache_put_ttl with an hours-bounded TTL and a
 
 test('feature 2: My Grants board card offers the funder dossier for the linked grant',()=>{
  const src=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
- assert.ok(src.includes("call('grants-opportunities',{action:'dossier',notice:p.grantNotice})"));
+ assert.ok(src.includes("boardDossierWithRetry(p.grantNotice)"));
  assert.ok(src.includes('renderBoardDossier'));
  assert.ok(src.includes('Funder history could not be loaded'));
+ // A failed dossier endpoint falls back to a detail call so the panel
+ // still renders with history marked unavailable.
+ assert.ok(src.includes("call('grants-opportunities',{action:'detail',notice:p.grantNotice})"));
 });
 
 // --- Feature 3: My Grants pipeline, ten stages, amount, next task, CSV ---
@@ -439,16 +511,17 @@ test('feature 3: CSV builder exports exactly the filtered rows with nine columns
   {title:'Grant Y, "quoted"',agency:'',grantNotice:'',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount:null,nextTask:null}},
  ];
  const csv=buildGrantsCsv(rows);
+ assert.ok(csv.startsWith('\uFEFF'));
  assert.ok(csv.endsWith('\r\n'));
- const lines=csv.slice(0,-2).split('\r\n');
+ const lines=csv.slice(1,-2).split('\r\n');
  assert.equal(lines.length,3);
  assert.equal(lines[0],'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total');
  assert.equal(lines[1],'Grant X,Fictional Agency Name,123456,Application In Progress,2026-12-15,'+left+',200000,"Write LOI, draft 2 (due 2026-12-01)",1/2');
  assert.equal(lines[2],'"Grant Y, ""quoted""",,,Considering,,,,,0/0');
  // An empty board exports the header only, and a missing pipeline reads
  // as a blank row, never as an error.
- assert.equal(buildGrantsCsv([]),'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
- const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(0,-2).split('\r\n');
+ assert.equal(buildGrantsCsv([]),'\uFEFFTitle,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
+ const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(1,-2).split('\r\n');
  assert.equal(blank[1],'Grant Z,,,,,,,,0/0');
 });
 
@@ -458,6 +531,10 @@ test('feature 3: board and Pipeline card show amount and next task, and the stag
  assert.ok(ws.includes("PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'}"));
  assert.ok(ws.includes("if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)))"));
  assert.ok(ws.includes("if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.type+' · '+pl.nextTask.title"));
+ // Fix 3: blank values render as visible "not stated"/"none" lines, so a
+ // missing amount or task is distinguishable from a broken board.
+ assert.ok(ws.includes("else c.append(node('p','Amount: not stated'))"));
+ assert.ok(ws.includes("else c.append(node('p','Next task: none'))"));
  assert.ok(ws.includes("Award ceiling (USD)"));
  assert.ok(ws.includes("grantAwardCeiling:value"));
  assert.ok(ws.includes("nextPipelineTask(pl.tasks)"));
@@ -736,6 +813,20 @@ test('feature 5: no migration is needed for pw_commit, and the daily schedule is
  const toml=readFileSync(new URL('../netlify.toml',import.meta.url),'utf8');
  assert.ok(toml.includes('[functions."workspace-reminders-scheduled"]'));
  assert.match(toml,/\[functions\."grant-alerts-scheduled"\]\n  schedule = "0 15 \* \* \*"/);
+});
+
+test('feature 5 fix: the save success message survives a failed list reload, and the call is bounded',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ // The success text is set after the post-save list reload, never
+ // before it: a failed reload used to overwrite it with the list error,
+ // so a saved search looked like nothing happened.
+ const save=src.match(/\$\('saved-search-save'\)\.onclick=async\(\)=>\{[\s\S]*?\n\};/)[0];
+ assert.ok(save.indexOf("await loadSavedSearches();")<save.indexOf('Saved search "'));
+ assert.ok(save.includes("await loadSavedSearches();\n  // The success text is set after the list reload"));
+ // authedCall is bounded like the 25 s timeout in free-tools api(), so
+ // a hung function cannot leave "Saving this search…" up forever.
+ const call=src.match(/async function authedCall\(name,body\)\{[\s\S]*?\n\}/)[0];
+ assert.ok(call.includes('AbortSignal.timeout(25000)'));
 });
 
 function alertHarness(over={}){
@@ -1019,6 +1110,38 @@ test('feature 6: library matching ranks question hits first and never invents a 
  assert.equal(L.matchLibraryAnswers('youth housing program',many).length,10);
 });
 
+test('feature 6 fix: zero keyword hits fall back to the newest entries instead of silence',()=>{
+ const entries=[
+  {id:'a',question:'Describe your budget',answer:'Our annual budget is $500,000.',revision:0,updatedAt:'2026-12-01T00:00:00Z'},
+  {id:'b',question:'Describe your mission',answer:'We run a youth housing program.',revision:0,updatedAt:'2026-12-03T00:00:00Z'},
+  {id:'c',question:'Who leads the team',answer:'Our director has ten years of experience.',revision:0,updatedAt:'2026-12-02T00:00:00Z'},
+ ];
+ // Nothing shares a keyword with "zoning permits": the fallback shows
+ // the library newest first, clearly marked with no matched keywords.
+ const fallback=L.matchLibraryAnswers('zoning permits',entries);
+ assert.deepEqual(fallback.map(e=>e.id),['b','c','a']);
+ assert.ok(fallback.every(e=>e.score===0&&Array.isArray(e.matchedKeywords)&&e.matchedKeywords.length===0));
+ // The fallback is capped at ten, like keyword matches.
+ const many=Array.from({length:12},(_,i)=>({id:'m'+i,question:'Entry '+i,answer:'Unrelated text.',revision:0,updatedAt:'2026-12-0'+((i%9)+1)+'T00:00:00Z'}));
+ assert.equal(L.matchLibraryAnswers('zoning permits',many).length,10);
+ // Keyword hits still win whenever they exist: no fallback entries leak in.
+ const hits=L.matchLibraryAnswers('youth housing program',entries);
+ assert.deepEqual(hits.map(e=>e.id),['b']);
+ // No keywords at all, or no entries, still returns nothing.
+ assert.deepEqual(L.matchLibraryAnswers('the and of',entries),[]);
+ assert.deepEqual(L.matchLibraryAnswers('zoning permits',[]),[]);
+});
+
+test('feature 6 fix: the Evidence tab surfaces reusable answers above the requirements',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes("card(parent,'Reusable answers')"));
+ assert.ok(ws.includes("button('Browse reusable answers'"));
+ assert.ok(ws.includes("reusable answer'+(entries.length===1?'':'s')+' in My answers."));
+ assert.ok(ws.includes("mutate('insertLibraryAnswer',{requirementId:reqSel.value,answerId:e.id})"));
+ assert.ok(ws.includes('No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.'));
+ assert.ok(ws.includes('No keyword match, shown from My answers'));
+});
+
 test('feature 6: library entry view maps the stored row and marks approval',()=>{
  assert.deepEqual(L.toLibraryEntry({id:'a',question:'Q',answer:'A',revision:2,approved_revision:2,approved_by:'u',approved_at:'2026-12-01T00:00:00Z',category:'Team',review_at:'2027-03-01T00:00:00+00:00',in_library:true,updated_at:'2026-12-02T00:00:00Z'}),{id:'a',question:'Q',answer:'A',revision:2,approved:true,approvedBy:'u',approvedAt:'2026-12-01T00:00:00Z',category:'Team',reviewAt:'2027-03-01',inLibrary:true,updatedAt:'2026-12-02T00:00:00Z'});
  // An unapproved row and a damaged category read back honestly.
@@ -1136,14 +1259,17 @@ test('feature 6: knowledge library actions list, rank, save, promote and remove'
   const list=await post({action:'library',orgId:org});
   assert.equal(list.statusCode,200);
   assert.deepEqual(JSON.parse(list.body).entries,[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved:true,approvedBy:'11111111-1111-4111-8111-111111111111',approvedAt:'2026-12-01T00:00:00Z',category:'Mission',reviewAt:null,inLibrary:false,updatedAt:'2026-12-02T00:00:00Z'}]);
-  // A query ranks matches; an unrelated query returns nothing, never
-  // the whole library.
+  // A query ranks matches; an unrelated query falls back to the library
+  // newest first, marked with no matched keywords, so the picker shows
+  // what exists instead of going silent (Fix 4). The entries are never
+  // presented as matches: score 0 and an empty matchedKeywords list.
   const ranked=await post({action:'library',orgId:org,query:'Describe the youth housing mission'});
   assert.equal(ranked.statusCode,200);
   assert.equal(JSON.parse(ranked.body).entries.length,1);
   assert.equal(JSON.parse(ranked.body).entries[0].score,4);
   const nomatch=await post({action:'library',orgId:org,query:'Quantum computing grants'});
-  assert.deepEqual(JSON.parse(nomatch.body).entries,[]);
+  assert.equal(nomatch.statusCode,200);
+  assert.deepEqual(JSON.parse(nomatch.body).entries.map(e=>({id:e.id,score:e.score,matchedKeywords:e.matchedKeywords})),[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',score:0,matchedKeywords:[]}]);
   // Save a directly-written entry: no citations, approved at write.
   const saved=await post({action:'librarySave',orgId:org,id:null,revision:0,question:'  Describe your budget  ',answer:'Our budget is $500,000.',category:'Budget',reviewAt:'2027-01-15'});
   assert.equal(saved.statusCode,200);
@@ -1279,7 +1405,7 @@ test('feature 6: workspace dashboard lists My answers with create, edit and remo
  assert.ok(ws.includes('if(s.grant&&canWrite())'));
  assert.ok(ws.includes('Reusable answer inserted as a suggestion. Review it below before accepting.'));
  // New copy carries no em dash.
- for(const snippet of ['Reusable answers could not be loaded','No reusable answers match this requirement yet','A newer revision exists in My answers','Answer saved as a new revision']){
+ for(const snippet of ['Reusable answers could not be loaded','No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.','A newer revision exists in My answers','Answer saved as a new revision']){
   const at=ws.indexOf(snippet);
   assert.ok(at>=0,snippet);
   assert.ok(!ws.slice(at,at+snippet.length+200).includes('—'),snippet);
