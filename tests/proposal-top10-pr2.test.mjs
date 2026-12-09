@@ -302,6 +302,37 @@ test('feature 5: a stated word limit is compared directly; a stated page limit i
  assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
  assert.ok(checkerItem(result,'length').fix.includes('Render the saved proposal to measure PDF pages'));
 });
+test('feature 5 fix: a page limit stated as requirement text, trailing maximum, or a limit label is found',()=>{
+ const s=checkerFixture();
+ // The live check's case: the RFP requirement itself reads
+ // "Page limit: 20 pages maximum..." and the checker used to grade
+ // Length GOOD claiming the RFP states no limit.
+ s.requirements[0].text='Page limit: 20 pages maximum, excluding past performance narratives (Requirement 6) and resumes';
+ let result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').detail.includes('20'));
+ assert.ok(checkerItem(result,'length').fix.includes('Render the saved proposal to measure PDF pages'));
+ // Trailing maximum without the label, and a bare limit label, match too.
+ s.requirements[0].text='The response must be 15 pages maximum.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').detail.includes('15'));
+ s.requirements[0].text='Word limit: 10 words.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').fix.includes('10 words'));
+ // A bare page count with no limit wording is still not a limit.
+ s.requirements[0].text='The proposal is 20 pages long and describes the work.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'GOOD');
+ assert.ok(checkerItem(result,'length').detail.includes('no page or word limit'));
+ // A limit stated in both the requirement text and its quote is
+ // graded once, not twice.
+ s.requirements[0].text='Page limit: 20 pages maximum.';
+ s.requirements[0].sources=[{quote:'Page limit: 20 pages maximum.',documentId:'d1'}];
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').detail,'RFP states a page limit of 20; pages cannot be measured from draft text.');
+});
 test('feature 5: checkDocument saves only the latest run and never edits the draft',()=>{
  const s=checkerFixture();
  const actor='11111111-1111-4111-8111-111111111111';
