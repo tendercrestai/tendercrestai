@@ -37,7 +37,7 @@ test('feature 1: share state distinguishes active, expired, revoked and missing'
 
 // --- Feature 1: public view model ---
 
-function projectFixture(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false},{id:'sec-b',title:'Empty section',text:'',revision:0,status:'draft',claims:[],unverified:false},{id:'sec-c',title:'Placeholder only',text:'[NEEDS INPUT: staffing plan]',revision:0,status:'draft',claims:[],unverified:false}];s.requirements=[{id:'r1',text:'Submit by Friday.',mandatory:'Yes',category:'Administrative',status:'Needs Review',support:'needs review',sources:[]}];s.comments=[{actor:'someone',createdAt:'2026-12-09',text:'Internal only'}];return {id:'11111111-1111-4111-8111-111111111111',revision:4,org_id:'22222222-2222-4222-8222-222222222222',state:s,evidence_epoch:0};}
+function projectFixture(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false,requirementIds:[]},{id:'sec-b',title:'Empty section',text:'',revision:0,status:'draft',claims:[],unverified:false,requirementIds:[]},{id:'sec-c',title:'Placeholder only',text:'[NEEDS INPUT: staffing plan]',revision:0,status:'draft',claims:[],unverified:false,requirementIds:[]}];s.requirements=[{id:'r1',text:'Submit by Friday.',mandatory:'Yes',category:'Administrative',status:'Needs Review',support:'needs review',sources:[]}];s.comments=[{actor:'someone',createdAt:'2026-12-09',text:'Internal only'}];return {id:'11111111-1111-4111-8111-111111111111',revision:4,org_id:'22222222-2222-4222-8222-222222222222',state:s,evidence_epoch:0};}
 test('feature 1: public view shares only drafted sections and no internal data',()=>{
  const view=share.publicView(projectFixture(),{id:'33333333-3333-4333-8333-333333333333',recipient_name:'Pat',recipient_email:'pat@example.com',expires_at:null,created_at:'2026-12-09T00:00:00Z'});
  assert.equal(view.title,'Fictional');
@@ -455,4 +455,180 @@ test('feature 8: contentBlockSave enforces the 200-entry cap and contentBlockIns
    }finally{S.kb.rpc=origKbRpc;}
   }finally{h2.restore();}
  }finally{h.restore();delete process.env.PROPOSAL_BUILDER_ENABLED;}
+});
+
+// --- Feature 9: approval as a workflow step ---
+const approvalLib=require('../netlify/functions/lib/proposal-approval');
+const approverA='33333333-3333-4333-8333-333333333333',approverB='44444444-4444-4444-8444-444444444444';
+function approvalRow(overrides={}){return {id:'55555555-5555-4555-8555-555555555555',project_id:id,org_id:other,approver_id:approverA,submitted_by:id,note:'',status:'pending',comment:'',submitted_revision:4,created_at:'2026-12-09T00:00:00Z',decided_at:null,updated_at:'2026-12-09T00:00:00Z',...overrides};}
+const approvalMembers=[{user_id:id,role:'manager'},{user_id:approverA,role:'reviewer'},{user_id:approverB,role:'reviewer'}];
+const labelOf=x=>({[id]:'Archit',[approverA]:'Pat',[approverB]:'Sam'})[x]||x;
+test('feature 9: approvalSummary derives none, in-review, approved, changes-requested and outdated from the latest submission only',()=>{
+ assert.equal(approvalLib.approvalSummary([],labelOf).status,'none');
+ assert.equal(approvalLib.approvalSummary([approvalRow()],labelOf).status,'in-review');
+ const approved=approvalLib.approvalSummary([approvalRow({approver_id:approverA,status:'approved',decided_at:'2026-12-09T01:00:00Z'}),approvalRow({id:'66666666-6666-4666-8666-666666666666',approver_id:approverB,status:'approved',decided_at:'2026-12-09T02:00:00Z'})],labelOf);
+ assert.equal(approved.status,'approved');
+ assert.deepEqual(approved.approvedBy.map(a=>a.label),['Pat','Sam']);
+ const changes=approvalLib.approvalSummary([approvalRow({approver_id:approverA,status:'approved',decided_at:'2026-12-09T01:00:00Z'}),approvalRow({id:'66666666-6666-4666-8666-666666666666',approver_id:approverB,status:'changes-requested',comment:'Rewrite the pricing.',decided_at:'2026-12-09T02:00:00Z'})],labelOf);
+ assert.equal(changes.status,'changes-requested');
+ assert.equal(changes.requestedChanges.label,'Sam');
+ assert.equal(changes.requestedChanges.comment,'Rewrite the pricing.');
+ const outdated=approvalLib.approvalSummary([approvalRow({approver_id:approverA,status:'approved',decided_at:'2026-12-09T01:00:00Z'}),approvalRow({id:'66666666-6666-4666-8666-666666666666',approver_id:approverB,status:'outdated'})],labelOf);
+ assert.equal(outdated.status,'outdated');
+ // An older approved submission does not hide a newer pending one.
+ const mixed=approvalLib.approvalSummary([approvalRow({submitted_revision:3,status:'approved',decided_at:'2026-12-08T01:00:00Z'}),approvalRow({id:'66666666-6666-4666-8666-666666666666',submitted_revision:4})],labelOf);
+ assert.equal(mixed.status,'in-review');
+ assert.equal(mixed.approvers.length,1);
+});
+test('feature 9: submit validation rejects unknown, non-team, viewer, duplicate and too many approvers',()=>{
+ assert.throws(()=>approvalLib.normalizeApprovalSubmit({approverIds:['99999999-9999-4999-8999-999999999999']},approvalMembers),e=>/project team/.test(e.message));
+ assert.throws(()=>approvalLib.normalizeApprovalSubmit({approverIds:[approverA,approverA]},approvalMembers),e=>/once/.test(e.message));
+ assert.throws(()=>approvalLib.normalizeApprovalSubmit({approverIds:Array.from({length:11},(_,i)=>'77777777-7777-4777-8777-77777777777'+i)},approvalMembers),e=>/1 to 10/.test(e.message));
+ assert.throws(()=>approvalLib.normalizeApprovalSubmit({approverIds:[approverA],note:'x'.repeat(2001)},approvalMembers),e=>/exceeds the supported limit/.test(e.message));
+ assert.throws(()=>approvalLib.normalizeApprovalSubmit({approverIds:[id]},[{user_id:id,role:'viewer'}]),e=>/project team/.test(e.message));
+ assert.deepEqual(approvalLib.normalizeApprovalSubmit({approverIds:[approverA,approverB],note:'Please review.'},approvalMembers),{approverIds:[approverA,approverB],note:'Please review.'});
+});
+test('feature 9: decision validation requires a comment for changes-requested only',()=>{
+ assert.throws(()=>approvalLib.normalizeApprovalDecision({decision:'changes-requested',comment:''}),e=>/comment/.test(e.message));
+ assert.throws(()=>approvalLib.normalizeApprovalDecision({decision:'maybe'}),e=>/Approve or request/.test(e.message));
+ assert.deepEqual(approvalLib.normalizeApprovalDecision({decision:'approved'}),{decision:'approved',comment:''});
+ assert.deepEqual(approvalLib.normalizeApprovalDecision({decision:'changes-requested',comment:'Fix the totals.'}),{decision:'changes-requested',comment:'Fix the totals.'});
+});
+function feature9Stubs({approvals=[]}={}){
+ const savedRpc=S.rpc,savedKbRpc=S.kb.rpc,savedDb=S.db,savedProject=S.project,savedDatabase=S.kb.database;
+ const dbCalls=[],committed=[];
+ const store=approvals.map(r=>({...r}));
+ S.rpc=async(c,n)=>{if(n==='admit')return;if(n==='people')return [];throw Error('unexpected rpc '+n);};
+ S.kb.rpc=async(c,n,args)=>{if(n==='pw_admit')return;if(n==='pw_people')return [];if(n==='pw_commit'){committed.push(args);return {...projectRow,revision:projectRow.revision+1,state:args.p_state,evidence_epoch:0};}throw Error('unexpected kb rpc '+n);};
+ S.kb.database=async(c,path,options)=>{
+  const p=String(path);
+  if(p.startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true},{user_id:approverA,role:'reviewer',email_opt_in:true},{user_id:approverB,role:'reviewer',email_opt_in:true}];
+  if(p.startsWith('kb_memberships'))return [{user_id:id,role:'owner'},{user_id:approverA,role:'reviewer'},{user_id:approverB,role:'reviewer'}];
+  if(p.startsWith('proposal_approvals')){
+   dbCalls.push(['kb',p,options]);
+   if(options&&options.method==='PATCH'){
+    const lt=p.match(/submitted_revision=lt\.(\d+)/);
+    for(const row of store)if(row.status==='pending'&&(!lt||row.submitted_revision<Number(lt[1])))Object.assign(row,options.body);
+    return [];
+   }
+   return [...store];
+  }
+  return [];
+ };
+ S.db=async(c,path,options)=>{
+  const p=String(path);
+  dbCalls.push(['S',p,options]);
+  if(p.startsWith('kb_memberships'))return [{user_id:id}];
+  if(p.startsWith('proposal_approvals')){
+   if(options&&options.method==='POST'){const row={...(options.body||{}),id:'66666666-6666-4666-8666-666666666666',created_at:'2026-12-09T00:00:00Z',decided_at:null,updated_at:'2026-12-09T00:00:00Z'};store.push(row);return [row];}
+   if(options&&options.method==='PATCH'){
+    const idMatch=p.match(/(?:[?&])id=eq\.([0-9a-f-]+)/i);
+    for(const row of store){if(idMatch){if(row.id===idMatch[1])Object.assign(row,options.body);}else if(row.status==='pending')Object.assign(row,options.body);}
+    return [];
+   }
+   let rows=[...store];
+   const idMatch=p.match(/(?:[?&])id=eq\.([0-9a-f-]+)/i);
+   if(idMatch)rows=rows.filter(r=>r.id===idMatch[1]);
+   const approverMatch=p.match(/approver_id=eq\.([0-9a-f-]+)/i);
+   if(approverMatch)rows=rows.filter(r=>r.approver_id===approverMatch[1]);
+   if(p.includes('status=eq.pending'))rows=rows.filter(r=>r.status==='pending');
+   return rows;
+  }
+  return [];
+ };
+ S.project=async()=>projectRow;
+ return {savedRpc,savedKbRpc,savedDb,savedProject,savedDatabase,dbCalls,committed,store,restore(){S.rpc=savedRpc;S.kb.rpc=savedKbRpc;S.db=savedDb;S.project=savedProject;S.kb.database=savedDatabase;}};
+}
+test('feature 9: S.commit marks pending approvals outdated on the next saved revision, and a missing table never fails the save',async()=>{
+ const savedRpc=S.kb.rpc,savedDatabase=S.kb.database;
+ const patches=[];
+ S.kb.rpc=async(c,n,args)=>{if(n==='pw_commit')return {...projectRow,revision:5,state:args.p_state,evidence_epoch:0};throw Error('unexpected kb rpc '+n);};
+ S.kb.database=async(c,path,options)=>{if(String(path).startsWith('proposal_approvals')){patches.push([String(path),options]);return [];}return [];};
+ try{
+  const saved=await S.commit({}, {id}, projectRow, projectRow.state, 'section.saved');
+  assert.equal(saved.revision,5);
+  assert.equal(patches.length,1);
+  assert.ok(patches[0][0].includes('status=eq.pending&submitted_revision=lt.5'));
+  assert.equal(patches[0][1].body.status,'outdated');
+  // A commit whose saved row is missing (or a table that does not exist
+  // yet) must not fail the state save itself.
+  S.kb.rpc=async(c,n)=>{if(n==='pw_commit')return undefined;throw Error('unexpected kb rpc '+n);};
+  S.kb.database=async()=>{throw Error('relation "proposal_approvals" does not exist');};
+  const saved2=await S.commit({},{id},projectRow,projectRow.state,'section.saved');
+  assert.equal(saved2,undefined);
+ }finally{S.kb.rpc=savedRpc;S.kb.database=savedDatabase;}
+});
+test('feature 9: approvalSubmit inserts one pending row per approver and rejects an unknown approver',async()=>{
+ const P=require('../netlify/functions/proposals');
+ projectRow=projectFixture();
+ const h=feature9Stubs();
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA,approverB],note:'Please review.'}));
+  assert.equal(r.statusCode,200);
+  assert.equal(h.store.length,2);
+  assert.ok(h.store.every(x=>x.status==='pending'&&x.submitted_revision===4&&x.note==='Please review.'));
+  assert.deepEqual(h.store.map(x=>x.approver_id).sort(),[approverA,approverB].sort());
+  r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:['99999999-9999-4999-8999-999999999999']}));
+  assert.equal(r.statusCode,400);
+ }finally{h.restore();}
+});
+test('feature 9: approvalDecide lets only the named approver decide once, and changes-requested needs a comment',async()=>{
+ const P=require('../netlify/functions/proposals');
+ projectRow=projectFixture();
+ const mine=approvalRow({approver_id:id});
+ const h=feature9Stubs({approvals:[mine]});
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'changes-requested',comment:''}));
+  assert.equal(r.statusCode,400);
+  r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
+  assert.equal(r.statusCode,200);
+  assert.equal(h.store[0].status,'approved');
+  assert.ok(h.store[0].decided_at);
+  r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
+  assert.equal(r.statusCode,409);
+  // A different approver's row is not decidable by the caller.
+  const h2=feature9Stubs({approvals:[approvalRow()]});
+  try{
+   r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:approvalRow().id,decision:'approved',comment:null}));
+   assert.equal(r.statusCode,403);
+  }finally{h2.restore();}
+ }finally{h.restore();}
+});
+test('feature 9: saving a section after submission marks the pending approval outdated until re-submitted',async()=>{
+ const P=require('../netlify/functions/proposals');
+ projectRow=projectFixture();
+ process.env.PROPOSAL_BUILDER_ENABLED='true';
+ const h=feature9Stubs();
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA]}));
+  assert.equal(r.statusCode,200);
+  assert.equal(h.store[0].status,'pending');
+  r=await P.createHandler()(ev({action:'saveSection',projectId:id,revision:4,evidenceEpoch:0,sectionId:'sec-a',sectionRevision:0,text:'We will deliver the work on time, in two phases.'}));
+  assert.equal(r.statusCode,200);
+  assert.equal(h.committed.length,1);
+  assert.equal(h.store[0].status,'outdated');
+  const patch=h.dbCalls.find(([where,path])=>where==='kb'&&String(path).startsWith('proposal_approvals')&&String(path).includes('submitted_revision=lt.5'));
+  assert.ok(patch,'expected the outdated PATCH at the new revision');
+ }finally{h.restore();delete process.env.PROPOSAL_BUILDER_ENABLED;}
+});
+test('feature 9: approvalInbox returns only the caller pending approvals with project titles',async()=>{
+ const P=require('../netlify/functions/proposals');
+ projectRow=projectFixture();
+ const h=feature9Stubs({approvals:[approvalRow({approver_id:id}),approvalRow({id:'77777777-7777-4777-8777-777777777777',approver_id:approverA})]});
+ // The inbox handler reads project titles through S.db, so wrap the
+ // feature-9 stub's S.db to answer the title lookup.
+ const innerDb=S.db;
+ S.db=async(c,path,options)=>{if(String(path).startsWith('pw_projects?id=in.'))return [{id,title:'Fictional'}];return innerDb(c,path,options);};
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const r=await P.createHandler()(ev({action:'approvalInbox',orgId:other}));
+  assert.equal(r.statusCode,200);
+  const body=JSON.parse(r.body);
+  assert.equal(body.approvals.length,1);
+  assert.equal(body.approvals[0].approverId,id);
+  assert.equal(body.approvals[0].projectTitle,'Fictional');
+ }finally{h.restore();}
 });

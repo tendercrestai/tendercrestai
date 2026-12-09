@@ -13,7 +13,23 @@ const rpc=async(config,name,args)=>{const value=await kb.rpc(config,'pw_'+name,a
 const db=(config,path,options={})=>kb.database(config,path,{...options,service:true,fetcher:(url,init)=>fetch(url,{...init,headers:{...init.headers,Prefer:'return=representation'}})});
 async function project(config,user,id,roles){const p=await rpc(config,'require',{p_project:kb.uuid(id),p_user:user.id,...(roles?{p_roles:roles}:{})});if(process.env.PROPOSAL_INTELLIGENCE_ENABLED==='true'&&(p.state.evidence.length||p.state.attachments.length)){const citedIds=[...new Set([...p.state.evidence.flatMap(e=>(e.citations||[]).map(c=>c.documentId)),...p.state.attachments.map(a=>a.documentId)].filter(Boolean))],documents=[];for(let i=0;i<citedIds.length;i+=200)documents.push(...await db(config,'kb_documents?org_id=eq.'+p.org_id+'&id=in.('+citedIds.slice(i,i+200).map(encodeURIComponent).join(',')+')&select=id,status,metadata'));for(const e of p.state.evidence){for(const c of e.citations||[]){const d=documents.find(d=>d.id===c.documentId);if(!d||d.status!=='Ready')e.metadataUnavailable=true;else c.metadata=d.metadata;}}for(const a of p.state.attachments){const d=documents.find(d=>d.id===a.documentId);if(!d||d.status!=='Ready'||d.metadata&&Object.keys(d.metadata).length&&(d.metadata.status!=='approved'||d.metadata.expiresAt&&d.metadata.expiresAt<new Date().toISOString().slice(0,10))){const warning='Supporting attachment needs current approved source metadata: '+a.documentId;if(!p.state.sourceWarnings.includes(warning))p.state.sourceWarnings.push(warning);p.state.finalApproval=null;}}}p.state=core.refresh(p.state,p.evidence_epoch);return p;}
 async function members(config,p,user){const labels=user?await rpc(config,'people',{p_project:p.id,p_user:user.id,p_directory:false}):[];const rows=await db(config,'pw_members?project_id=eq.'+p.id+'&select=user_id,role,email_opt_in');const active=await db(config,'kb_memberships?org_id=eq.'+p.org_id+'&active=eq.true&select=user_id,role');return rows.filter(m=>active.some(a=>a.user_id===m.user_id)).map(m=>{const orgRole=active.find(a=>a.user_id===m.user_id).role;return {...m,label:labels.find(x=>x.user_id===m.user_id)?.label||m.user_id,orgRole,role:orgRole==='viewer'||m.role==='reviewer'&&!['owner','reviewer'].includes(orgRole)?'viewer':m.role};});}
-async function commit(config,user,p,state,operation,details={}){return rpc(config,'commit',{p_project:p.id,p_user:user.id,p_revision:p.revision,p_epoch:p.evidence_epoch,p_state:state,p_operation:operation,p_details:details});}
+async function commit(config,user,p,state,operation,details={}){const saved=await rpc(config,'commit',{p_project:p.id,p_user:user.id,p_revision:p.revision,p_epoch:p.evidence_epoch,p_state:state,p_operation:operation,p_details:details});await outdateStaleApprovals(config,saved);return saved;}
+// Approval as a workflow step (Feature 9): approval is a status and a
+// record, not a lock. The author can still edit while in review, but any
+// saved revision after the submitted revision marks a pending approval
+// "Outdated — edited after submission" until re-submitted. The hook
+// runs on every state commit — including enhancement saves — because the
+// approval was given on a specific revision; any later saved revision
+// may have changed what was approved. Submit/decide never commit state,
+// so they can never trip their own hook. Best-effort only: until the
+// proposal_approvals migration is applied the table does not exist and
+// the PATCH fails; the state save itself must never fail on it.
+async function outdateStaleApprovals(config,saved){
+ try{
+  if(!saved||!saved.id||!Number.isSafeInteger(saved.revision))return;
+  await db(config,'proposal_approvals?project_id=eq.'+saved.id+'&status=eq.pending&submitted_revision=lt.'+saved.revision,{method:'PATCH',body:{status:'outdated',updated_at:new Date().toISOString()}});
+ }catch(e){console.error(JSON.stringify({event:'proposal_approval_outdate_failed',projectId:saved&&saved.id||null,error:e&&e.message||'unknown'}));}
+}
 async function storage(config,path,method='GET',bytes,mime){const r=await fetch(config.url+'/storage/v1/'+path,{method,headers:{apikey:config.serviceKey,Authorization:'Bearer '+config.serviceKey,...(mime?{'Content-Type':mime}:{})},body:bytes,signal:AbortSignal.timeout(30000)});if(!r.ok)kb.fail(r.status===409?409:503,'Private artifact storage is temporarily unavailable.');return r;}
 async function putFile(config,p,{id=randomUUID(),name,mime,bytes,kind,sourceDocumentId=null,expiresAt=null}){
  if(typeof name!=='string'||!name.trim()||name.length>200||/[\\/\x00-\x1f\x7f]/.test(name)||name==='.'||name==='..')kb.fail(400,'Invalid artifact filename.');
@@ -85,15 +101,21 @@ function verifyAnalysis(w){
 async function workspace(config,user,p){
  const people=await members(config,p,user);const mine=people.find(x=>x.user_id===user.id);if(!mine)kb.fail(403,'Project access was removed.');
  const directory=mine.role==='manager'&&mine.orgRole==='owner'?await rpc(config,'people',{p_project:p.id,p_user:user.id,p_directory:true}):[];
- const [jobs,exportJobs,files,events,notices,approvals,assessments]=await Promise.all([
+ const [jobs,exportJobs,files,events,notices,approvals,assessments,proposalApprovals]=await Promise.all([
   db(config,'pw_jobs?project_id=eq.'+p.id+'&select=id,kind,revision,status,attempts,requested_by,result,error_code,created_at&order=created_at.desc&limit=30'),
   db(config,'pw_jobs?project_id=eq.'+p.id+'&kind=eq.export&status=eq.Completed&select=id,kind,revision,status,attempts,requested_by,result,error_code,created_at&order=created_at.desc&limit=5'),
   db(config,'pw_files?project_id=eq.'+p.id+'&select=id,name,kind,mime,size_bytes,revision,evidence_epoch,expires_at&order=created_at.desc&limit=100'),
   db(config,'pw_events?project_id=eq.'+p.id+'&select=*&order=id.desc&limit=100'),
   db(config,'pw_notifications?project_id=eq.'+p.id+'&user_id=eq.'+user.id+'&select=id,kind,read_at,email_state,created_at&order=created_at.desc&limit=100'),
   db(config,'pw_approvals?project_id=eq.'+p.id+'&select=id,section_id,revision,evidence_epoch,actor_id,created_at&order=created_at.desc&limit=100'),
-  db(config,'pw_assessments?project_id=eq.'+p.id+'&select=id,revision,evidence_epoch,input_hash,result,created_at&order=created_at.desc&limit=20')]);
+  db(config,'pw_assessments?project_id=eq.'+p.id+'&select=id,revision,evidence_epoch,input_hash,result,created_at&order=created_at.desc&limit=20'),
+  // Workflow approvals (Feature 9): best-effort like recordTrace — until
+  // the proposal_approvals migration is applied the table does not exist
+  // and this read fails; the workspace must still load.
+  (async()=>{try{return await db(config,'proposal_approvals?project_id=eq.'+p.id+'&select=id,project_id,org_id,approver_id,submitted_by,note,status,comment,submitted_revision,created_at,decided_at,updated_at&order=created_at.desc&limit=50');}catch{return [];}})()]);
  const rendered=renderedExport([...exportJobs,...jobs],p.state,p.evidence_epoch);
- return {enhancementSnapshot:process.env.PROPOSAL_INTELLIGENCE_ENABLED==='true'?{contentHash:core.contentHash(p.state),auditInputHash:require('./customer-intelligence').auditInputHash(p.state,p.evidence_epoch),evidenceEpoch:p.evidence_epoch}:null,project:p,role:mine.role,orgRole:mine.orgRole,members:people,directory,jobs,files,events,notifications:notices,approvals,assessments,trace:core.traceSummary(p.state,p.evidence_epoch),unresolved:core.unresolvedItems(p.state),readiness:core.readiness(p.state,p.evidence_epoch,rendered),readinessView:core.readinessView(p.state),amendments:core.amendmentView(p.state),similarPairs:similarPairs((p.state.requirements||[]).map(r=>({id:r.id,requirement:r.text})))};
+ const labelOf=id=>{const m=people.find(x=>x.user_id===id);return m?(m.label||m.user_id):id;};
+ const proposalApprovalSummary=require('./proposal-approval').approvalSummary(proposalApprovals,labelOf);
+ return {enhancementSnapshot:process.env.PROPOSAL_INTELLIGENCE_ENABLED==='true'?{contentHash:core.contentHash(p.state),auditInputHash:require('./customer-intelligence').auditInputHash(p.state,p.evidence_epoch),evidenceEpoch:p.evidence_epoch}:null,project:p,role:mine.role,orgRole:mine.orgRole,members:people,directory,jobs,files,events,notifications:notices,approvals,assessments,proposalApprovals:proposalApprovals.map(r=>require('./proposal-approval').toApproval(r,labelOf)),proposalApprovalSummary,trace:core.traceSummary(p.state,p.evidence_epoch),unresolved:core.unresolvedItems(p.state),readiness:core.readiness(p.state,p.evidence_epoch,rendered),readinessView:core.readinessView(p.state),amendments:core.amendmentView(p.state),similarPairs:similarPairs((p.state.requirements||[]).map(r=>({id:r.id,requirement:r.text})))};
 }
-module.exports={kb,core,enabled,isEnabled,rpc,db,project,members,commit,storage,putFile,deleteFile,signedFile,renderedExport,workerSettings,dispatch,notify,verifyAnalysis,workspace,recordTrace,BUCKET};
+module.exports={kb,core,enabled,isEnabled,rpc,db,project,members,commit,outdateStaleApprovals,storage,putFile,deleteFile,signedFile,renderedExport,workerSettings,dispatch,notify,verifyAnalysis,workspace,recordTrace,BUCKET};

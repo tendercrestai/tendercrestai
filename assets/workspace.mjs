@@ -385,10 +385,69 @@ async function loadClientUsage(){
  }catch(e){status.textContent='Client usage could not be loaded: '+e.message;}
 }
 async function open(id){view=await api({action:'get',projectId:id});lastOpenedId=id;history.replaceState(null,'','#'+id);analysis=null;const fromList=!$('dashboard').hidden;$('dashboard').hidden=true;render();if(fromList)$('project').scrollIntoView();message('Saved project loaded.');}
-function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
+async function loadApprovalInbox(){
+ const host=$('approval-inbox-list'),status=$('approval-inbox-status');
+ if(!host)return;
+ host.replaceChildren();
+ const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
+ if(!orgs.length){if(status)status.textContent='No organizations yet.';return;}
+ try{
+  let total=0;
+  for(const org of orgs){
+   const data=await api({action:'approvalInbox',orgId:org.org_id});
+   const approvals=data.approvals||[];total+=approvals.length;
+   for(const a of approvals){
+    const c=card(host,(a.projectTitle||'Proposal')+' · submitted revision '+a.submittedRevision);
+    c.append(node('p','Submitted '+new Date(a.createdAt).toLocaleString()+(a.note?' · Note: '+a.note:'')));
+    c.append(button('Open project',()=>open(a.projectId),true));
+   }
+  }
+  if(status)status.textContent=total?total+' proposal'+(total===1?'':'s')+' awaiting your approval.':'Nothing awaiting your approval.';
+ }catch(e){if(status)status.textContent='Approvals could not be loaded: '+e.message;}
+}
+function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
 function unresolvedCard(parent){const items=view.unresolved||[];if(!items.length)return;const c=card(parent,'Unresolved traceability items ('+items.length+')');c.append(node('p','Unsupported statements stay visible here until evidence coverage is confirmed and the response is approved. Coverage and response approval are separate: a well-supported requirement can still have an unapproved response.'));for(const item of items.slice(0,10))c.append(node('p',item.stableId+' · '+truncate(item.text,120)+' · '+item.reasons.join('; ')));if(items.length>10)c.append(node('p','Showing 10 of '+items.length+'. Open the Requirements tab for the full list.'));}
+// Approval as a workflow step (Feature 9): submit for approval, decide
+// as a named approver, and the Approved-by line. Approval is a status
+// and a record, not a lock: the author can still edit while in review,
+// and an edit after submission marks the approval outdated until
+// re-submitted. This card touches only the draft view; the Reviews tab
+// team-review flow, finalApprove and the consultant workspace are
+// untouched. The decide buttons show for any named pending approver;
+// the server checks approver identity, so no role gate is applied here.
+function approvalStatusLabel(status){return {none:'Not submitted for approval','in-review':'In review',approved:'Approved','changes-requested':'Changes requested — back in Draft',outdated:'Outdated — edited after submission'}[status]||status;}
+function approvalCard(parent,s){
+ const summary=view.proposalApprovalSummary||{status:'none',approvers:[],approvedBy:[],requestedChanges:null};
+ const c=card(parent,'Approval');
+ c.append(node('p','Status: '+approvalStatusLabel(summary.status)));
+ if(summary.status==='approved'&&summary.approvedBy.length)c.append(node('p','Approved by '+summary.approvedBy.map(a=>a.label+' on '+new Date(a.at).toLocaleDateString()).join(', ')+'.'));
+ if(summary.requestedChanges)c.append(node('p','Changes requested by '+summary.requestedChanges.label+(summary.requestedChanges.at?' on '+new Date(summary.requestedChanges.at).toLocaleDateString():'')+': '+summary.requestedChanges.comment));
+ if(summary.status==='outdated')c.append(node('p','The draft changed after submission. Re-submit for approval to get a current decision.'));
+ if(summary.submittedAt)c.append(node('p','Submitted '+(summary.submittedBy?('by '+summary.submittedBy+' · '):'')+new Date(summary.submittedAt).toLocaleString()+'.'));
+ for(const a of summary.approvers)c.append(node('p',(a.approverLabel||a.approverId)+' · '+a.status+(a.decidedAt?' · '+new Date(a.decidedAt).toLocaleString():'')+(a.comment?' · '+a.comment:'')));
+ const mine=(view.proposalApprovals||[]).filter(a=>a.status==='pending'&&a.approverId===user.id);
+ for(const a of mine){
+  c.append(node('p','You are a named approver on this proposal.'));
+  const comment=field(c,'Comment (required when requesting changes)','textarea','');
+  c.append(button('Approve',async()=>{await api({action:'approvalDecide',projectId:view.project.id,revision:view.project.revision,evidenceEpoch:view.project.evidence_epoch,approvalId:a.id,decision:'approved',comment:comment.value.trim()||null});await open(view.project.id);message('Proposal approved.');},true));
+  c.append(button('Request changes',async()=>{if(!comment.value.trim()){message('Add a comment when requesting changes.',true);return;}await api({action:'approvalDecide',projectId:view.project.id,revision:view.project.revision,evidenceEpoch:view.project.evidence_epoch,approvalId:a.id,decision:'changes-requested',comment:comment.value.trim()});await open(view.project.id);message('Changes requested. The project is back in Draft.');},true));
+ }
+ if(canWrite()&&summary.status!=='in-review'){
+  const f=form(c,'Submit for approval',async()=>{
+   const approverIds=[...approvers.selectedOptions].map(o=>o.value);
+   if(!approverIds.length)throw Error('Choose at least one approver.');
+   await api({action:'approvalSubmit',projectId:view.project.id,revision:view.project.revision,evidenceEpoch:view.project.evidence_epoch,approverIds,note:note.value.trim()||null});
+   await open(view.project.id);message('Submitted for approval.');
+  });
+  const approvers=select(f,'Approver(s)',view.members.filter(m=>['manager','reviewer'].includes(m.role)).map(m=>[m.user_id,m.label||m.user_id]),'');
+  approvers.multiple=true;
+  const note=field(f,'Note for the approver(s) (optional)','textarea','');
+  submit(f,'Submit for approval');
+  if(summary.status==='approved')c.append(node('p','Re-submitting supersedes this approval and starts a new review.'));
+ }
+}
 function overview(parent,s){if(featureFlags.intelligence)enhancement.profile(parent,s);const grid=node('div');grid.className='grid';parent.append(grid);
  // Nov 25 full-site review, logged-in #13: when Bid Intelligence is on,
  // the recorded decision lives in intelligenceDecision, not the legacy
@@ -459,6 +518,7 @@ function overview(parent,s){if(featureFlags.intelligence)enhancement.profile(par
   if(canWrite()){const bf=form(parent,'Grant budget: table and narrative',async()=>{const rows=[];for(const row of budgetRows.querySelectorAll('[data-budget-row]')){const item=row.querySelector('[data-item]').value.trim(),amountText=row.querySelector('[data-amount]').value.trim(),note=row.querySelector('[data-note]').value.trim();if(!item&&!amountText&&!note)continue;const amount=amountText===''?0:Number(amountText);if(!Number.isFinite(amount)||amount<0)throw Error('Budget amount for '+(item||'this line')+' must be a number from 0 up.');rows.push({item,amount,note});}await mutate('budget',{rows,narrative:budgetNarrative.value});render();message('Budget saved.');});bf.append(node('p','Simple table and narrative only. No indirect-cost rates, modular budgets, multi-year schedules or sub-awards.'));const budgetRows=node('div');bf.append(budgetRows);const addRow=(r)=>{const row=node('div');row.setAttribute('data-budget-row','');const item=node('input');item.setAttribute('data-item','');item.placeholder='Budget item';item.maxLength=200;item.value=r?.item||'';const amount=node('input');amount.setAttribute('data-amount','');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount (USD)';amount.inputMode='decimal';amount.value=r?.amount??'';const note=node('input');note.setAttribute('data-note','');note.placeholder='Note';note.maxLength=500;note.value=r?.note||'';row.append(item,amount,note);budgetRows.append(row);};for(const r of (s.budget?.rows||[]))addRow(r);if(!(s.budget?.rows||[]).length)addRow();bf.append(button('Add budget line',()=>addRow(),true));const budgetNarrative=field(bf,'Budget narrative','textarea',s.budget?.narrative||'');submit(bf,'Save budget');}}
  if(!s.grant)pricingCard(parent,s);
  checklist(parent);if(view.readinessView){const rc=card(parent,'Submission readiness');rc.append(node('p',view.readinessView.scopeNote));for(const l of view.readinessView.summary.lines)rc.append(node('p',l));if(view.readinessView.factorCoverage){const fc=view.readinessView.factorCoverage;rc.append(node('p',fc.coveragePercent===null?'Evaluation-factor coverage: no evaluation factors in '+(s.grant?'this NOFO.':'this RFP.'):'Evaluation-factor coverage: '+fc.covered+' of '+fc.total+' factors have drafted responses ('+fc.coveragePercent+'%).'));if(fc.note)rc.append(node('p',fc.note));}rc.append(node('p',view.readinessView.summary.done+' done · '+view.readinessView.summary.notApplicable+' not applicable · '+view.readinessView.summary.unresolved+' outstanding of '+view.readinessView.summary.total+' items.'),button('Open Readiness',()=>{tab='Readiness';render();},true));}if(view.amendments&&view.amendments.length){const ac=card(parent,'Solicitation amendments ('+view.amendments.length+')');for(const a of view.amendments){const counts=amendmentCounts(a);ac.append(node('p','Version '+a.versionNumber+' · '+amendmentKindLabels[a.kind]+' · '+a.status+' · '+counts.unresolved+' of '+counts.total+' proposed changes unresolved.'));}ac.append(button('Open Amendments',()=>{tab='Amendments';render();},true));}unresolvedCard(parent);const approved=s.sections.filter(x=>x.status==='approved').length,sc=card(parent,'Proposal sections');sc.append(node('p',s.sections.length+' sections · '+approved+' approved · '+(s.sections.length-approved)+' need review.'),button('Open in Proposal Studio',()=>{tab='Proposal editor';render();},true));
+ approvalCard(parent,s);
  if(canWrite()){const f=form(parent,'Project and company branding',async()=>{await mutate('settings',{title:title.value,company:company.value,accent:accent.value,grant:grantBox.checked});render();message('Branding saved.');});const title=field(f,'Project title','text',s.title),company=field(f,'Company name','text',s.company.name),accent=field(f,'Brand color','color',s.company.accent);const gl=node('label'),grantBox=node('input');grantBox.type='checkbox';grantBox.checked=!!s.grant;gl.append(grantBox,node('span',' Grant project (funding opportunity, NOFO)'));f.append(gl);submit(f,'Save branding');}
  const notices=card(parent,'Your notifications');notices.append(node('p','Notifications are in-app. Opt-in email reminders contain only a workspace link and are subject to delivery availability. Share organization invitation links privately; project access is granted separately.'));for(const n of view.notifications){const kindLabel=n.kind.startsWith('assignment:')?'Assignment updated':n.kind.startsWith('review:')?'Review requested':n.kind==='mention'?'Mention':n.kind==='grant-due'?'Grant close date reminder':n.kind==='reminder'?'Due-date reminder':'Notification';notices.append(node('p',kindLabel+' · '+new Date(n.created_at).toLocaleString()+' · '+(n.read_at?'read':'unread')+' · email '+(n.email_state==='Sent'?'Accepted by provider':n.email_state)));if(!n.read_at)notices.append(button('Mark read',async()=>{await api({action:'notificationRead',projectId:view.project.id,notificationId:n.id});await open(view.project.id);message('Notification marked read.');},true));}
  const f=form(parent,'Email reminder preferences',async()=>{await api({action:'preferences',projectId:view.project.id,email:opt.checked});message('Preference saved. Messages contain a workspace link, never proposal text.');});const l=node('label'),opt=node('input');opt.type='checkbox';opt.checked=view.members.find(m=>m.user_id===user.id)?.email_opt_in||false;l.append(opt,node('span',' Receive project notifications and daily due-date reminders'));f.append(l);submit(f,'Save preference');
@@ -983,6 +1043,11 @@ function pricingCard(parent,s){const pricing=s.pricing&&Array.isArray(s.pricing.
 // tracking pixel is added to emailed DOCX/PDF exports; nothing about a
 // recipient is recorded beyond opens, dwell, and selections.
 async function tracking(parent,s){parent.append(node('p','Share a read-only hosted view of this proposal with a signed link. Recipients need no sign-in. Links expire on the date you set, or never if you leave expiry blank; revoke a link any time to stop it working immediately.'));
+ // Approval as a workflow step (Feature 9): the tracking hub shows the
+ // approval status and, once approved, the Approved-by line. It never
+ // decides or records anything; decisions happen on the Overview.
+ const approvalSummary=view.proposalApprovalSummary;
+ if(approvalSummary&&approvalSummary.status!=='none')parent.append(node('p',approvalSummary.status==='approved'&&approvalSummary.approvedBy.length?'Approval: Approved by '+approvalSummary.approvedBy.map(a=>a.label+' on '+new Date(a.at).toLocaleDateString()).join(', ')+'.':'Approval: '+approvalStatusLabel(approvalSummary.status)+'.'));
  const counts=card(parent,'What tracking counts');counts.append(node('p','One open per recipient: the hub shows whether each recipient opened the link and when they first and last opened it. Repeat opens update "last viewed"; they never inflate a count. Time on the proposal is the total seconds the shared view was on screen, summed across opens. Pricing selections, when a pricing table exists, show the recipient\'s latest choices. Nothing else about a recipient is recorded, and emailed DOCX/PDF exports carry no tracking pixel.'));
  if(canWrite()){const f=form(parent,'Share as link',async()=>{const expires=expiry.value?new Date(expiry.value+'T23:59:59').toISOString():null;const r=await call('proposal-share',{action:'create',projectId:view.project.id,recipientName:name.value.trim(),recipientEmail:email.value.trim(),expiresAt:expires});const link=location.origin+'/share.html?t='+encodeURIComponent(r.token);const c=card(parent,'Link created for '+r.share.recipientName);const input=document.createElement('input');input.readOnly=true;input.value=link;c.append(input,button('Copy link',async()=>{await navigator.clipboard.writeText(link);message('Share link copied.');},true));message('Share link created for '+r.share.recipientName+'.');await drawHub();});const name=field(f,'Recipient name'),email=field(f,'Recipient email','email'),expiry=field(f,'Expiry date (optional; blank means no expiry)','date');name.required=true;email.required=true;const d=new Date(Date.now()+30*86400000);expiry.value=d.toISOString().slice(0,10);f.append(node('p','Suggested expiry is 30 days from today. Clear the date for a link that never expires.'));submit(f,'Create share link');}
  const hub=node('div');parent.append(hub);

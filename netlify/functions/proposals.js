@@ -120,6 +120,19 @@ function createHandler(adapters={}){return async event=>{
    return kb.reply(200,{block:L.toBlock(Array.isArray(rows)?rows[0]:rows)});
   }
   if(action==='contentBlockDelete'){kb.exact(data,['action','orgId','blockId']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);await S.db(config,'proposal_content_blocks?id=eq.'+kb.uuid(data.blockId)+'&org_id=eq.'+orgId,{method:'DELETE'});return kb.reply(200,{deleted:true});}
+  // Approval inbox (Feature 9): pending approvals where the caller is
+  // the named approver. Org-scoped, so it runs before the project load
+  // below. The caller sees only their own pending rows.
+  if(action==='approvalInbox'){
+   kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);
+   const rows=await S.db(config,'proposal_approvals?org_id=eq.'+orgId+'&approver_id=eq.'+user.id+'&status=eq.pending&select=id,project_id,org_id,approver_id,submitted_by,note,status,comment,submitted_revision,created_at&order=created_at.desc&limit=50');
+   const list=Array.isArray(rows)?rows:[];
+   const ids=[...new Set(list.map(r=>r.project_id))];
+   const titles={};
+   if(ids.length){const projects=await S.db(config,'pw_projects?id=in.('+ids.map(encodeURIComponent).join(',')+')&select=id,title');for(const pr of (Array.isArray(projects)?projects:[]))titles[pr.id]=pr.title;}
+   const A=require('./lib/proposal-approval');
+   return kb.reply(200,{approvals:list.map(r=>({...A.toApproval(r),projectTitle:titles[r.project_id]||'Proposal'}))});
+  }
   const readActions=['browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport'];const p=await S.project(config,user,data.projectId,(readActions.includes(action)||upgrade.READ.has(action))?undefined:writable);const memberRows=await S.members(config,p,user),me=memberRows.find(m=>m.user_id===user.id);if(!me)kb.fail(403,'Project access was removed.');const reviewer=['manager','reviewer'].includes(me.role)&&['owner','reviewer'].includes(me.orgRole);
   const enhanced=await upgrade.handle(data,{config,user,p,me,reviewer,expected});if(enhanced)return enhanced;
   if(action==='referenceGuidance'){
@@ -194,6 +207,40 @@ function createHandler(adapters={}){return async event=>{
    const state=core.apply(p.state,'insertContentBlock',{block:{sections:block.content.sections,pricing:block.content.pricing||null}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
    const saved=await S.commit(config,user,p,state,'section.saved');
    return kb.reply(200,await S.workspace(config,user,saved));
+  }
+  // Approval as a workflow step (Feature 9). Submit creates one row per
+  // chosen approver; the project status becomes "In review" as derived
+  // from those rows. Approval is a status and a record, not a lock: the
+  // author can still edit while in review, and the commit hook marks a
+  // pending approval outdated on the next saved edit. A re-submission
+  // supersedes a still-pending earlier submission, so only one
+  // submission is ever in review at a time. Neither action commits
+  // project state, so neither needs a pw_commit operation — and neither
+  // can trip the outdated hook on itself. This touches only the draft
+  // view, the tracking hub and the dashboard inbox; the Reviews tab
+  // team-review flow, finalApprove and the consultant workspace are
+  // left alone (see proposal-approval.js).
+  if(action==='approvalSubmit'){
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','approverIds','note']);
+   const A=require('./lib/proposal-approval');
+   const submit=A.normalizeApprovalSubmit({approverIds:data.approverIds,note:data.note},memberRows);
+   await S.db(config,'proposal_approvals?project_id=eq.'+p.id+'&status=eq.pending',{method:'PATCH',body:{status:'outdated',updated_at:new Date().toISOString()}});
+   for(const approverId of submit.approverIds){
+    await S.db(config,'proposal_approvals',{method:'POST',body:{project_id:p.id,org_id:p.org_id,approver_id:approverId,submitted_by:user.id,note:submit.note,status:'pending',comment:'',submitted_revision:p.revision}});
+   }
+   return kb.reply(200,await S.workspace(config,user,p));
+  }
+  if(action==='approvalDecide'){
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','approvalId','decision','comment']);
+   const A=require('./lib/proposal-approval');
+   const rows=await S.db(config,'proposal_approvals?id=eq.'+kb.uuid(data.approvalId)+'&project_id=eq.'+p.id+'&select=*');
+   const row=rows[0];
+   if(!row)kb.fail(404,'Approval not found.');
+   if(row.approver_id!==user.id)kb.fail(403,'Only the named approver can decide this approval.');
+   if(row.status!=='pending')kb.fail(409,'This approval was already decided or marked outdated.');
+   const decision=A.normalizeApprovalDecision({decision:data.decision,comment:data.comment});
+   await S.db(config,'proposal_approvals?id=eq.'+row.id+'&project_id=eq.'+p.id,{method:'PATCH',body:{status:decision.decision,comment:decision.comment,decided_at:new Date().toISOString(),updated_at:new Date().toISOString()}});
+   return kb.reply(200,await S.workspace(config,user,p));
   }
   if(action==='import'){
    kb.exact(data,['action','projectId','revision','evidenceEpoch','analysisId','confirmShare','amendment']);S.enabled('evidence');if(data.confirmShare!==true)kb.fail(400,'Confirm sharing this owned RFP snapshot and sources with project members.');if(!['owner','editor'].includes(me.orgRole))kb.fail(403,'Only an organization owner/editor may share source documents.');
