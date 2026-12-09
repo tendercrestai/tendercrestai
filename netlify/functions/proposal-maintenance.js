@@ -2,6 +2,7 @@
 // No proposal text or titles are sent to the email provider.
 const S=require('./lib/proposal-service');
 const budget=require('./lib/reminder-budget');
+const followups=require('./lib/proposal-followups');
 exports.run=async function run(config,{send=fetch,now=new Date()}={}){
  S.enabled('collaboration');let removed=0,sent=0;
  const orphans=await S.rpc(config,'orphan_files',{});for(const f of orphans){if(!/^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(f.path))continue;await S.storage(config,'object/'+S.BUCKET,'DELETE',JSON.stringify({prefixes:[f.path]}),'application/json');removed++;}
@@ -25,7 +26,11 @@ exports.run=async function run(config,{send=fetch,now=new Date()}={}){
   if(n.kind==='grant-due'){const threshold=String(n.event_key||'').split(':')[2]||'';subject='TenderCrest AI: grant close date reminder';text=(threshold==='passed'?'A grant close date in a project you can access has passed.':threshold==='1'?'A grant close date in a project you can access is 1 day away.':'A grant close date in a project you can access is '+threshold+' days away.')+' Sign in to review it: '+origin+'/workspace.html#'+n.project_id+'\nYou can turn off grant deadline reminders for this organization in the project Overview.';}
   try{await S.project(config,{id:n.user_id},n.project_id);const eligible=await S.db(config,'pw_members?project_id=eq.'+n.project_id+'&user_id=eq.'+n.user_id+'&email_opt_in=eq.true&select=user_id');if(!eligible.length){await S.db(config,'pw_notifications?id=eq.'+n.id,{method:'PATCH',body:{email_state:'Suppressed',lease_until:null}});continue;}if(live&&!await budget.admit(config,n.id)){await S.db(config,'pw_notifications?id=eq.'+n.id,{method:'PATCH',body:{email_state:'Pending',lease_until:null}});break;}if(!origin||!/^https:\/\/(?:www\.tendercrestai\.com|[a-z0-9-]+\.netlify\.app)$/.test(origin))throw Error('origin_missing');const r=await send('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'pw-'+n.id},body:JSON.stringify({from:'TenderCrest AI <hello@tendercrestai.com>',to:[target.email],subject,text}),signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('delivery_failed');const result=await r.json();if(typeof result.id!=='string'||!result.id)throw Error('receipt_missing');await S.db(config,'pw_notifications?id=eq.'+n.id,{method:'PATCH',body:{email_state:'Sent',delivery_id:result.id,lease_until:null}});sent++;}catch{await S.db(config,'pw_notifications?id=eq.'+n.id,{method:'PATCH',body:{email_state:'Failed',lease_until:null}});}
  }
- return {removed,sent};
+ // Automated proposal follow-ups (Feature 6): same hourly run, no new
+ // schedule. The runner is best-effort: a missing follow-ups migration
+ // returns {sent:0,skipped:'not-setup'} and never fails the run.
+ let followupsSent=0;try{followupsSent=(await followups.run(config,{send,now})).sent||0;}catch{/* follow-ups retry next hour; reminders already sent stay sent. */}
+ return {removed,sent,followupsSent};
 };
 exports.handler=async event=>{if(event?.httpMethod){try{S.kb.verifyWorker(event);}catch{return {statusCode:403,body:'Forbidden'};}}if(process.env.PROPOSAL_WORKSPACE_ENABLED!=='true')return {statusCode:200,body:'Disabled'};try{await exports.run(S.kb.configuration());return {statusCode:200,body:'Complete'};}catch{return {statusCode:503,body:'Maintenance will retry'};}};
 

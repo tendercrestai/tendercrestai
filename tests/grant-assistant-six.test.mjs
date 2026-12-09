@@ -711,12 +711,13 @@ test('feature 4: grantReminders action saves the org toggle without loading a pr
 
 test('feature 4: organizations list carries the grant reminders toggle, and no new cron schedule is added',()=>{
  const src=readFileSync(new URL('../netlify/functions/knowledge.js',import.meta.url),'utf8');
- assert.ok(src.includes("kb_organizations(id,name,grant_reminders_enabled)"));
+ assert.ok(src.includes('kb_organizations(id,name,grant_reminders_enabled,proposal_followups_enabled)'));
  const toml=readFileSync(new URL('../netlify.toml',import.meta.url),'utf8');
  // The hourly workspace-reminders schedule is the only reminder schedule;
  // no new scheduled function is added for grant reminders.
  assert.ok(toml.includes('[functions."workspace-reminders-scheduled"]'));
  assert.ok(!toml.includes('grant-reminders-scheduled'));
+ assert.ok(!toml.includes('proposal-followups-scheduled'));
 });
 
 // --- Feature 5: saved searches and email alerts for new matches ---

@@ -56,6 +56,9 @@ function createHandler(adapters={}){return async event=>{
   // SQL function enforces organization owner/editor. No new commit
   // operation, so pw_commit needs no change for this toggle.
   if(action==='grantReminders'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid grant reminder setting.');await S.rpc(config,'grant_reminders',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
+  // Proposal follow-ups (Feature 6): org-level toggle, mirroring
+  // grantReminders. The SQL function enforces organization owner/editor.
+  if(action==='proposalFollowups'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid proposal follow-up setting.');await S.rpc(config,'proposal_followups',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
   // Saved searches (Feature 5): org-level Grants.gov searches with a
   // daily alert email for new matches. Org-scoped, so they run before
   // the project load below, like grantReminders. No pw_commit change:

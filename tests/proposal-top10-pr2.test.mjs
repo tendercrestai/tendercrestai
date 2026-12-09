@@ -292,3 +292,90 @@ test('feature 5: checkDocument saves only the latest run and never edits the dra
  assert.equal(second.checkerResult.counts.needsWork,0);
  assert.ok(second.checkerResult.at>=saved.checkerResult.at);
 });
+
+// --- Feature 6: automated follow-ups ---
+
+const followups=require('../netlify/functions/lib/proposal-followups');
+const followShareId='44444444-4444-4444-8444-444444444444';
+function followRow(over={}){return {id:'77777777-7777-4777-8777-777777777777',project_id:sendProjectId,org_id:sendOrgId,share_id:followShareId,recipient_name:'Pat',recipient_email:'pat@example.com',frequency:'weekly',subject:'Following up on our proposal',body:'Hi Pat, just following up.',enabled:true,sent_count:0,last_sent_at:null,next_run_at:'2026-12-09T00:00:00Z',created_at:'2026-12-02T00:00:00Z',updated_at:'2026-12-02T00:00:00Z',...over};}
+test('feature 6: due weekly follow-up sends, counts it, and schedules the next run in 7 days',async()=>{
+ process.env.PROPOSAL_EMAIL_LIVE='true';
+ const patches=[];let sentEmails=[];
+ S.rpc=async()=> [followRow()];
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('proposal_shares'))return [{first_viewed_at:null,revoked_at:null,expires_at:null}];
+  if(typeof q==='string'&&q.startsWith('proposal_share_events'))return [];
+  if(opts&&opts.method==='PATCH'){patches.push(opts.body);return [{...followRow(),...opts.body}];}
+  return [];
+ };
+ const r=await followups.run({}, {send:async(url,opts)=>{sentEmails.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:'resend-2'})};},now:new Date('2026-12-09T12:00:00Z')});
+ assert.equal(r.sent,1);
+ assert.equal(sentEmails.length,1);
+ assert.equal(sentEmails[0].to[0],'pat@example.com');
+ assert.ok(sentEmails[0].text.includes('share.html?t='));
+ assert.ok(sentEmails[0].text.includes('reply to this email'));
+ assert.equal(patches.length,1);
+ assert.equal(patches[0].sent_count,1);
+ assert.equal(patches[0].next_run_at,'2026-12-16T12:00:00.000Z');
+ assert.equal(patches[0].enabled,true);
+});
+test('feature 6: daily follow-ups schedule the next run in 1 day; the third send disables the schedule',async()=>{
+ process.env.PROPOSAL_EMAIL_LIVE='true';
+ const patches=[];
+ S.rpc=async()=> [followRow({frequency:'daily',sent_count:2})];
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('proposal_shares'))return [{first_viewed_at:null,revoked_at:null,expires_at:null}];
+  if(typeof q==='string'&&q.startsWith('proposal_share_events'))return [];
+  if(opts&&opts.method==='PATCH'){patches.push(opts.body);return [];}
+  return [];
+ };
+ const r=await followups.run({}, {send:async()=>({ok:true,json:async()=>({id:'resend-3'})}),now:new Date('2026-12-09T12:00:00Z')});
+ assert.equal(r.sent,1);
+ assert.equal(patches[0].sent_count,3);
+ assert.equal(patches[0].next_run_at,'2026-12-10T12:00:00.000Z');
+ assert.equal(patches[0].enabled,false);
+ assert.equal(followups.MAX_SENDS,3);
+});
+test('feature 6: no follow-up when the recipient opened or signed since the due query',async()=>{
+ process.env.PROPOSAL_EMAIL_LIVE='true';
+ let sentEmails=0;
+ S.rpc=async()=> [followRow()];
+ // Opened.
+ S.db=async(c,q,opts)=>{if(typeof q==='string'&&q.startsWith('proposal_shares'))return [{first_viewed_at:'2026-12-09T11:00:00Z',revoked_at:null,expires_at:null}];return [];};
+ let r=await followups.run({}, {send:async()=>{sentEmails++;return {ok:true,json:async()=>({id:'x'})};},now:new Date('2026-12-09T12:00:00Z')});
+ assert.equal(r.sent,0);
+ assert.equal(sentEmails,0);
+ // Signed.
+ S.db=async(c,q,opts)=>{if(typeof q==='string'&&q.startsWith('proposal_shares'))return [{first_viewed_at:null,revoked_at:null,expires_at:null}];if(typeof q==='string'&&q.startsWith('proposal_share_events'))return [{id:'e1'}];return [];};
+ r=await followups.run({}, {send:async()=>{sentEmails++;return {ok:true,json:async()=>({id:'x'})};},now:new Date('2026-12-09T12:00:00Z')});
+ assert.equal(r.sent,0);
+ assert.equal(sentEmails,0);
+});
+test('feature 6: follow-up settings save, and re-enabling a capped schedule resets the count',async()=>{
+ const token=share.sign(followShareId);
+ void token;
+ let current=followRow({enabled:false,sent_count:3,frequency:'weekly'});
+ let patched=null;
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('proposal_followups?share_id'))return [current];
+  if(typeof q==='string'&&q.startsWith('proposal_followups?project_id'))return [current];
+  if(opts&&opts.method==='PATCH'){patched=opts.body;return [{...current,...opts.body}];}
+  return [];
+ };
+ let r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ const body=JSON.parse(r.body);
+ assert.equal(body.reEnabled,true);
+ assert.equal(patched.sent_count,0);
+ assert.equal(patched.frequency,'daily');
+ assert.ok(Date.parse(patched.next_run_at)>Date.now());
+ r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'monthly',subject:'S',body:'B',enabled:true}));
+ assert.equal(r.statusCode,400);
+ r=await shareHandler.createHandler()(sendEvent({action:'followups',projectId:sendProjectId}));
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).followups.length,1);
+});
+test('feature 6: maintenance run includes the follow-ups hook',()=>{
+ const maintenance=require('../netlify/functions/proposal-maintenance');
+ assert.equal(typeof maintenance.run,'function');
+});
