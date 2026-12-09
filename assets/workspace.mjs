@@ -866,6 +866,13 @@ $('grants-csv').onclick=()=>{const csv=buildGrantsCsv(boardFiltered);const blob=
 // opened the award amounts on the feed first. A value that is not a
 // plain number from 0 up is ignored, never guessed.
 if(ceiling!==null&&/^\d+(\.\d+)?$/.test(ceiling.trim())){const value=Number(ceiling.trim());if(Number.isFinite(value)&&value>=0){settingsFields.grantAwardCeiling=value;linked=true;notes.push('Award ceiling saved to this grant project.');}}
+// When the ceiling did not travel on the link, fetch the grant detail
+// once during creation so the board Amount shows the feed-stated
+// ceiling without the extra "Award amounts" click. Best effort: a
+// failed detail fetch leaves the ceiling blank, never guessed, and
+// never blocks project creation; the manual ceiling field on the
+// Pipeline card still works.
+if(/^\d{1,12}$/.test(notice||'')&&settingsFields.grantAwardCeiling===undefined){try{const det=await call('grants-opportunities',{action:'detail',notice});const value=det&&det.item&&det.item.awardCeiling;if(typeof value==='number'&&Number.isFinite(value)&&value>=0){settingsFields.grantAwardCeiling=value;linked=true;notes.push('Award ceiling saved to this grant project.');}}catch{/* Ceiling stays blank; see above. */}}
 if(linked)await mutate('settings',settingsFields);}if(/^\d{4}-\d{2}-\d{2}$/.test(deadline||'')&&!Number.isNaN(Date.parse(deadline+'T00:00:00Z'))&&new Date(deadline+'T00:00:00Z').toISOString().slice(0,10)===deadline&&view.project.state.grant){await mutate('pipeline',{status:'Considering',deadline,tasks:[]});notes.push('Close date '+deadline+' saved to this grant project.');}if(params.get('assistant')==='1'){let run=null;try{run=JSON.parse(sessionStorage.getItem('tendercrest.grantAssistantRun')||'null');}catch{run=null;}if(run&&typeof run.description==='string'&&run.description.trim()&&Array.isArray(run.matches)){await mutate('assistantRun',{description:run.description.trim(),answers:run.answers||{},matches:run.matches,projectName:(run.projectName||'').trim()||view.project.state.title});sessionStorage.removeItem('tendercrest.grantAssistantRun');notes.push('Assistant run saved on this project. Re-run it from the Grants.gov feed with edited answers.');}}if(notes.length){render();message(notes.join(' '));}});};
  // Grant Mode: a Grants.gov feed link (?grant=1&notice=<id>&title=...) preselects the
  // grant checkbox and fills the project title. The org and company still
