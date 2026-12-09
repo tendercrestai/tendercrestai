@@ -31,3 +31,71 @@ test('share fix: sent and sign events appear in the activity feed',()=>{
  assert.ok(hub.feed.some(f=>f.kind==='sign'&&f.recipientName==='Pat'));
  assert.equal(hub.feed[0].kind,'sign');
 });
+
+// --- Feature 2: evaluator-style proposal reviewer ---
+
+function trace(coverage,approved){
+ return {coverage,coverageSource:'human-confirmed',explanation:'',reviewedBy:'11111111-1111-4111-8111-111111111111',reviewedAt:'2026-12-09T00:00:00Z',reviewedRequirementRevision:0,reviewedEvidenceEpoch:0,reviewedResponseRevision:0,needsReconfirmation:false,responseApproval:{status:approved?'approved':'not-approved',reviewedBy:null,reviewedAt:null,reviewedRequirementRevision:null,reviewedEvidenceEpoch:null,reviewedResponseRevision:null,responseHash:null},history:[]};
+}
+function reviewFixture(){
+ const s=core.initial('Fictional','Fictional');
+ s.requirements=[
+  {id:'r1',text:'Provide three past performance references.',mandatory:'Yes',category:'Past Performance',evaluationWeight:null,status:'Needs Review',support:'needs review',sources:[],trace:trace('supported',true)},
+  {id:'r2',text:'Provide audited financial statements.',mandatory:'Yes',category:'Financial',evaluationWeight:null,status:'Needs Review',support:'needs review',sources:[],trace:trace('missing-evidence',false)},
+  {id:'r3',text:'Describe the management approach.',mandatory:'No',category:'Evaluation',evaluationWeight:null,status:'Needs Review',support:'needs review',sources:[],trace:trace('partially-supported',false)},
+  {id:'r4',text:'Show relevant experience.',mandatory:'Yes',category:'Evaluation',evaluationWeight:40,status:'Needs Review',support:'needs review',sources:[],trace:trace('supported',true)}];
+ s.sections=[
+  {id:'sec-a',title:'Past performance',requirementIds:['r1'],text:'We delivered three similar projects on time and on budget.',revision:0,status:'draft',claims:[],unverified:false},
+  {id:'sec-b',title:'Financial',requirementIds:['r2'],text:'Our financial position is strong.',revision:0,status:'draft',claims:[],unverified:false},
+  {id:'sec-c',title:'Management',requirementIds:['r3'],text:'',revision:0,status:'draft',claims:[],unverified:false},
+  {id:'sec-d',title:'Experience',requirementIds:['r4'],text:'Fifteen years delivering federal IT modernization.',revision:0,status:'draft',claims:[],unverified:false}];
+ return s;
+}
+test('feature 2: review counts section health, refuses blank weights, and ends Not ready with a critical action',()=>{
+ const run=core.reviewDraft(reviewFixture(),'11111111-1111-4111-8111-111111111111');
+ assert.equal(run.verdict,'Not ready for submission');
+ assert.equal(run.counts.compliant,2);
+ assert.equal(run.counts.nonCompliant,2);
+ assert.equal(run.counts.partiallyCompliant,0);
+ assert.equal(run.counts.actions.critical,1);
+ const critical=run.actions.find(a=>a.priority==='Critical');
+ assert.ok(critical.text.includes('financial statements'));
+ assert.ok(critical.text.includes('Specific information is missing'));
+ assert.ok(critical.fix.length>0);
+ const blankWeight=run.factors.find(f=>f.requirementId==='r3');
+ assert.equal(blankWeight.weight,null);
+ assert.ok(blankWeight.weightNote.includes('not stated'));
+ assert.equal(blankWeight.rating,'Weak');
+ const weighted=run.factors.find(f=>f.requirementId==='r4');
+ assert.equal(weighted.weight,40);
+ assert.equal(weighted.rating,'Strong');
+ assert.ok(run.note.includes('never invented')||run.note.includes('never assumed'));
+});
+test('feature 2: a fully supported, drafted and approved proposal is Ready to send',()=>{
+ const s=reviewFixture();
+ for(const r of s.requirements)r.trace=trace('supported',true);
+ for(const sec of s.sections)if(!sec.text)sec.text='Drafted response text.';
+ const run=core.reviewDraft(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(run.verdict,'Ready to send');
+ assert.equal(run.counts.nonCompliant,0);
+ assert.equal(run.counts.actions.critical,0);
+ assert.equal(run.counts.actions.high,0);
+});
+test('feature 2: review runs are saved with timestamps, re-runnable, capped at ten, and never edit the draft',()=>{
+ const s=reviewFixture();
+ const actor='11111111-1111-4111-8111-111111111111';
+ let saved=core.apply(s,'reviewRun',{},actor,{});
+ assert.equal(saved.reviewRuns.length,1);
+ assert.equal(saved.reviewRuns[0].verdict,'Not ready for submission');
+ assert.equal(saved.sections[0].text,'We delivered three similar projects on time and on budget.');
+ for(let i=0;i<11;i++)saved=core.apply(saved,'reviewRun',{},actor,{});
+ assert.equal(saved.reviewRuns.length,10);
+ assert.ok(Date.parse(saved.reviewRuns[9].at)>=Date.parse(saved.reviewRuns[0].at));
+});
+test('feature 2: sections with no linked requirements are not-assessed, never silently compliant',()=>{
+ const s=core.initial('Fictional','Fictional');
+ s.sections=[{id:'sec-a',title:'Cover',requirementIds:[],text:'Cover text.',revision:0,status:'draft',claims:[],unverified:false}];
+ const run=core.reviewDraft(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(run.counts.notAssessed,1);
+ assert.equal(run.counts.compliant,0);
+});
