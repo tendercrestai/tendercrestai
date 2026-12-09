@@ -185,6 +185,29 @@ test('feature 4: preview returns pricing totals and export availability',async()
  assert.equal(body.exportAvailable,false);
  assert.ok(body.pricingTotals&&'totals' in body.pricingTotals);
 });
+test('feature 4 fix: preview needs no Resend key, but send still does',async()=>{
+ // The preview only computes pricing totals and export availability, so
+ // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
+ // whenever the key was unset, even though nothing is sent yet.
+ delete process.env.RESEND_API_KEY;
+ let r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ assert.equal(r.statusCode,200);
+ r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'link',expiresAt:''}));
+ assert.equal(r.statusCode,503);
+ assert.match(JSON.parse(r.body).error,/Email sending is not configured/);
+ assert.equal(sendEmails.length,0);
+});
+test('feature 4 fix: wizard validation and preview errors show inside the card and name the row',()=>{
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // Errors used to go only to the #message bar at the top of the page,
+ // far above the wizard on a phone, so a blocked Next looked like a
+ // dead button with no error.
+ assert.ok(ws.includes("wizErr.className='error'"));
+ assert.ok(ws.includes("wiz.error='Recipient '+(badIndex+1)+' needs a name and a valid email.'"));
+ assert.ok(ws.includes("wiz.error=e.message||'The preview could not be loaded.'"));
+ assert.ok(ws.includes("wiz.error='Each recipient email may appear only once.'"));
+});
 test('feature 4: signing enforces order, refuses a second signature, and needs a signature request',async()=>{
  const token=share.sign('44444444-4444-4444-8444-444444444444');
  // Case 1: ordered signing, earlier signer has not signed -> 409.
@@ -278,6 +301,37 @@ test('feature 5: a stated word limit is compared directly; a stated page limit i
  result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
  assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
  assert.ok(checkerItem(result,'length').fix.includes('Render the saved proposal to measure PDF pages'));
+});
+test('feature 5 fix: a page limit stated as requirement text, trailing maximum, or a limit label is found',()=>{
+ const s=checkerFixture();
+ // The live check's case: the RFP requirement itself reads
+ // "Page limit: 20 pages maximum..." and the checker used to grade
+ // Length GOOD claiming the RFP states no limit.
+ s.requirements[0].text='Page limit: 20 pages maximum, excluding past performance narratives (Requirement 6) and resumes';
+ let result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').detail.includes('20'));
+ assert.ok(checkerItem(result,'length').fix.includes('Render the saved proposal to measure PDF pages'));
+ // Trailing maximum without the label, and a bare limit label, match too.
+ s.requirements[0].text='The response must be 15 pages maximum.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').detail.includes('15'));
+ s.requirements[0].text='Word limit: 10 words.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').fix.includes('10 words'));
+ // A bare page count with no limit wording is still not a limit.
+ s.requirements[0].text='The proposal is 20 pages long and describes the work.';
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'GOOD');
+ assert.ok(checkerItem(result,'length').detail.includes('no page or word limit'));
+ // A limit stated in both the requirement text and its quote is
+ // graded once, not twice.
+ s.requirements[0].text='Page limit: 20 pages maximum.';
+ s.requirements[0].sources=[{quote:'Page limit: 20 pages maximum.',documentId:'d1'}];
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').detail,'RFP states a page limit of 20; pages cannot be measured from draft text.');
 });
 test('feature 5: checkDocument saves only the latest run and never edits the draft',()=>{
  const s=checkerFixture();
@@ -374,6 +428,47 @@ test('feature 6: follow-up settings save, and re-enabling a capped schedule rese
  r=await shareHandler.createHandler()(sendEvent({action:'followups',projectId:sendProjectId}));
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).followups.length,1);
+});
+test('feature 6 fix: changing the frequency while the schedule stays on recomputes the next run',async()=>{
+ // The live check's case: a weekly schedule switched to Every day
+ // kept its old next-run date a week out.
+ let current=followRow({enabled:true,sent_count:1,frequency:'weekly',next_run_at:'2026-12-16T12:00:00Z'});
+ let patched=null;
+ S.db=async(c,q,opts)=>{
+  if(typeof q==='string'&&q.startsWith('proposal_followups?share_id'))return [current];
+  if(typeof q==='string'&&q.startsWith('proposal_followups?project_id'))return [current];
+  if(opts&&opts.method==='PATCH'){patched=opts.body;return [{...current,...opts.body}];}
+  return [];
+ };
+ const before=Date.now();
+ let r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).reEnabled,false);
+ assert.equal(patched.frequency,'daily');
+ assert.ok(Date.parse(patched.next_run_at)>before);
+ assert.ok(Date.parse(patched.next_run_at)<before+2*86400000);
+ assert.equal(patched.sent_count,undefined);
+ // Switching to Never clears the next run.
+ r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'never',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal(patched.next_run_at,null);
+ // Re-saving the same frequency leaves the next run alone, so an
+ // unrelated edit does not reset the cadence.
+ current={...current,frequency:'daily',next_run_at:'2026-12-10T12:00:00Z'};
+ patched=null;
+ r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ assert.equal(r.statusCode,200);
+ assert.equal('next_run_at' in patched,false);
+});
+test('feature 6 fix: a revoked link shows no follow-up controls in the tracking hub',()=>{
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // The hub used to render the frequency, subject, body and save
+ // controls for a revoked link, even though the runner never sends to
+ // a revoked link. The controls are hidden and the stopped state is
+ // named instead.
+ assert.ok(ws.includes('if(fu&&!sh.revokedAt)'));
+ assert.ok(ws.includes('Follow-ups stopped: this link was revoked.'));
 });
 test('feature 6: maintenance run includes the follow-ups hook',()=>{
  const maintenance=require('../netlify/functions/proposal-maintenance');

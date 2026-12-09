@@ -797,7 +797,51 @@ function draftSection(s,sectionId){
 }
 function words(s){return (s.match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)||[]).length;}
 function contentHash(s){return hash({company:s.company,requirements:s.requirements,sections:s.sections.map(({id,title,text,claims,requirementIds})=>({id,title,text,claims,requirementIds})),evidence:s.evidence,attachments:s.attachments});}
-function explicitLimits(s){const limits=[];for(const r of s.requirements){for(const source of r.sources||[]){for(const m of source.quote.matchAll(/\b(?:maximum(?: of)?|no more than|not exceed|limited to)\s+(\d{1,5})\s+(words?|pages?)\b/gi))limits.push({requirementId:r.id,kind:m[2].toLowerCase().startsWith('word')?'words':'pages',limit:Number(m[1]),source,documentScope:/\b(?:entire|total|complete)\s+(?:proposal|response)|\bproposal\s+(?:must|shall|may)\b/i.test(source.quote)});}}return limits;}
+// Page and word limits are stated in the RFP in several shapes, and
+// the requirement text itself states them as often as the quoted
+// source excerpt does: "maximum of 20 pages", "20 pages maximum", and
+// "Page limit: 20 pages" are all the same limit. The old matcher only
+// scanned source quotes for the leading-maximum shape, so a
+// requirement whose text reads "Page limit: 20 pages maximum..."
+// produced no limit at all and the checker graded Length GOOD claiming
+// the RFP states no limit. Scan the requirement text as well as each
+// source quote, match all three shapes, and dedupe a limit stated in
+// both places. The patterns stay conservative: a bare "20 pages" with
+// no limit wording never matches, so a page count mentioned in passing
+// is never mistaken for a limit.
+const LIMIT_PATTERNS=[
+ /\b(?:maximum(?: of)?|no more than|not exceed|limited to)\s+(?<n>\d{1,5})\s+(?<u>words?|pages?)\b/gi,
+ /(?<n>\d{1,5})\s+(?<u>words?|pages?)\s+maximum\b/gi,
+ /\b(?<label>page|word)\s+limit\s*(?:of|:|is)?\s*(?<n>\d{1,5})\s*(?<u>pages?|words?)?\b/gi,
+];
+function explicitLimits(s){
+ const limits=[],seen=new Set();
+ const scopeOf=text=>/\b(?:entire|total|complete)\s+(?:proposal|response)|\bproposal\s+(?:must|shall|may)\b/i.test(text||'');
+ for(const r of s.requirements||[]){
+  const sources=r.sources||[];
+  // Each text carries the source object it came from, so a limit found
+  // in a quote keeps its citation and one found in the requirement
+  // text records no source.
+  const texts=[{text:r.text||'',source:null},...sources.map(x=>({text:x.quote||'',source:x}))];
+  for(const {text,source} of texts){
+   if(!text)continue;
+   for(const re of LIMIT_PATTERNS){
+    re.lastIndex=0;
+    for(const m of text.matchAll(re)){
+     const groups=m.groups||{};
+     const unit=(groups.u||(groups.label==='page'?'pages':groups.label==='word'?'words':'')).toLowerCase();
+     if(!unit)continue;
+     const limit={requirementId:r.id,kind:unit.startsWith('word')?'words':'pages',limit:Number(groups.n),source,documentScope:scopeOf(text)};
+     const key=limit.requirementId+'|'+limit.kind+'|'+limit.limit;
+     if(seen.has(key))continue;
+     seen.add(key);
+     limits.push(limit);
+    }
+   }
+  }
+ }
+ return limits;
+}
 function readiness(s,epoch,rendered){
  const blockers=[];if(!s.requirements.length)blockers.push('Import and review the RFP requirements.');if(s.reviewedEpoch!==epoch)blockers.push('Company evidence changed; rematch evidence and review the affected content.');
  if(s.warningReview?.fingerprint!==hash(s.sourceWarnings))for(const warning of s.sourceWarnings)blockers.push('Extraction review: '+warning);
