@@ -460,6 +460,16 @@ test('feature 6 fix: changing the frequency while the schedule stays on recomput
  assert.equal(r.statusCode,200);
  assert.equal('next_run_at' in patched,false);
 });
+test('feature 6 fix: a revoked link shows no follow-up controls in the tracking hub',()=>{
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // The hub used to render the frequency, subject, body and save
+ // controls for a revoked link, even though the runner never sends to
+ // a revoked link. The controls are hidden and the stopped state is
+ // named instead.
+ assert.ok(ws.includes('if(fu&&!sh.revokedAt)'));
+ assert.ok(ws.includes('Follow-ups stopped: this link was revoked.'));
+});
 test('feature 6: maintenance run includes the follow-ups hook',()=>{
  const maintenance=require('../netlify/functions/proposal-maintenance');
  assert.equal(typeof maintenance.run,'function');
