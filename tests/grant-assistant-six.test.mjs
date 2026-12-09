@@ -239,7 +239,10 @@ test('feature 2: dossier returns ceiling, floor, eligibility and USAspending his
   assert.equal(s.calls.filter(c=>c.url===G.DETAIL_URL).length,1);
   // The 24-hour cache write went through ft_cache_put_ttl, not the 1-hour put.
   assert.equal(s.ttlPuts.length,1);assert.equal(s.ttlPuts[0].p_hours,24);
-  assert.ok(s.admissions.every(p=>p.p_kind==='grants'));
+  // Detail admits under the feed kind; dossier history admits under its
+  // own kind so dossier opens stop starving the feed budget.
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants','grants-dossier']);
+  assert.ok(s.admissions.every(p=>p.p_limit===10&&p.p_global===50));
   // A repeat open serves the cached history and re-queries nothing.
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(again.history.cached,true);assert.equal(again.history.totalObligations,600);
@@ -282,6 +285,42 @@ test('feature 2: USAspending failure degrades to available:false and the detail 
   await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.ok(s.calls.length>callsAfterFirst);
  }finally{h.restore();}
+});
+
+test('feature 2 fix: a failed history step degrades to detail-only, never a failed panel',async()=>{
+ const h=dossierHarness(),s=h.state;
+ const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
+ const mockRpc=kb.rpc,mockDb=F.db;
+ try{
+  // The dossier-history admission throws (budget exhausted, or the
+  // grants-dossier kind before its migration is applied): the detail
+  // still renders with history honestly marked unavailable.
+  kb.rpc=async(c,name,p)=>{if(name==='ft_admit'&&p.p_kind==='grants-dossier')throw Object.assign(Error('Free tool limit reached.'),{status:429});return mockRpc(c,name,p);};
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Fictional Agency Name');
+  assert.equal(d.awardCeiling,200000);assert.equal(d.awardFloor,5000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
+  assert.equal(d.history.available,false);
+  assert.match(d.history.reason,/Funder history unavailable right now/);
+  // A cache-read blip is a miss, never a failed dossier: the fetch
+  // below still runs and history comes back available.
+  kb.rpc=mockRpc;
+  F.db=async()=>{throw Error('cache read failed');};
+  const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(again.history.available,true);
+  assert.equal(again.history.totalObligations,600);
+ }finally{kb.rpc=mockRpc;F.db=mockDb;h.restore();}
+});
+
+test('feature 2 fix: migration adds the grants-dossier admission kind and nothing else',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261208050000_ft_admit_grants_dossier.sql',import.meta.url),'utf8');
+ const prior=readFileSync(new URL('../supabase/migrations/20261119230000_ft_admit_grants_bonfire.sql',import.meta.url),'utf8');
+ const allowlist=s=>s.match(/if p_kind not in \(([^)]*)\)/)[1];
+ assert.ok(allowlist(sql).includes("'grants-dossier'"));
+ assert.equal(allowlist(sql),allowlist(prior).replace("'bonfire'","'bonfire','grants-dossier'"));
+ const body=s=>s.split('\n').filter(l=>!l.startsWith('--')).join('\n');
+ assert.equal(body(sql).replace(allowlist(sql),allowlist(prior)),body(prior));
+ assert.match(sql,/revoke all on function public\.ft_admit\(text,text,integer,integer\) from public,anon,authenticated/);
+ assert.match(sql,/grant execute on function public\.ft_admit\(text,text,integer,integer\) to service_role/);
 });
 
 test('feature 2: an unknown agency returns available:false, never zeros',async()=>{
@@ -333,9 +372,12 @@ test('feature 2: migration adds ft_cache_put_ttl with an hours-bounded TTL and a
 
 test('feature 2: My Grants board card offers the funder dossier for the linked grant',()=>{
  const src=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
- assert.ok(src.includes("call('grants-opportunities',{action:'dossier',notice:p.grantNotice})"));
+ assert.ok(src.includes("boardDossierWithRetry(p.grantNotice)"));
  assert.ok(src.includes('renderBoardDossier'));
  assert.ok(src.includes('Funder history could not be loaded'));
+ // A failed dossier endpoint falls back to a detail call so the panel
+ // still renders with history marked unavailable.
+ assert.ok(src.includes("call('grants-opportunities',{action:'detail',notice:p.grantNotice})"));
 });
 
 // --- Feature 3: My Grants pipeline, ten stages, amount, next task, CSV ---

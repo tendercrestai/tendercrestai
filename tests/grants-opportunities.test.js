@@ -86,6 +86,22 @@ test('search sends keyword and paging to Grants.gov, filters past deadlines, cac
   assert.ok(s.admissions.every(p=>p.p_kind==='grants'&&p.p_limit===10&&p.p_global===50));
  }finally{h.restore();}
 });
+test('a failed cache write never discards a good Grants.gov fetch',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ const kb=require('../netlify/functions/lib/knowledge-base');
+ const mockRpc=kb.rpc;
+ // The cache put throws (database blip); the search must still return
+ // the fetched items, uncached, instead of failing the feed.
+ kb.rpc=async(c,name,p)=>{if(name==='ft_cache_put')throw Error('cache write failed');return mockRpc(c,name,p);};
+ try{
+  s.hits=[hit()];s.hitCount=1;
+  const out=await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(out.items.length,1);assert.equal(out.cached,false);
+  // And the next call fetches again, since nothing was cached.
+  await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(s.calls.length,2);
+ }finally{kb.rpc=mockRpc;h.restore();}
+});
 test('search with the scheduled caller flag admits under the stable scheduled identity, never a client IP',async()=>{
  const h=fixtureHarness(),s=h.state;s.hits=[hit()];s.hitCount=1;
  try{

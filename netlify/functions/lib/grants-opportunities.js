@@ -109,10 +109,19 @@ function normalize(hit) {
  return {id, number: decodeEntities(number).slice(0, 200), title: truncateWord(decodeEntities(hit.title.trim()), 500), agency: truncateWord(decodeEntities(agency), 500), posted, deadline: grantDate(hit.closeDate), status, url: DETAIL_PAGE + id, provider: 'grants'};
 }
 async function cached(c, key, fetcher) {
- const rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ let rows;
+ try {
+  rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ } catch {
+  // A cache-read blip is a miss, never a failed feed: the fetch below
+  // still runs and the caller still gets a result.
+  rows = [];
+ }
  if (rows[0]) return {...rows[0].body, cached: true};
  const body = await fetcher();
- await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body});
+ // A cache-write blip must not discard a good fetch: the caller already
+ // has the result, and the next call simply fetches again.
+ try { await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body}); } catch { /* Best-effort cache. */ }
  return {...body, cached: false};
 }
 async function post(c, event, url, body, timeoutMs) {
@@ -189,11 +198,26 @@ async function detail(c, event, value) {
 // applied. The cache key carries the fiscal years, so a new fiscal
 // window never reuses last year's history.
 const DOSSIER_CACHE_HOURS = 24;
+// Dossier history admits under its own kind, 'grants-dossier', with the
+// same budget as the feed (10 per IP, 50 shared per UTC day) instead of
+// sharing the 'grants' kind: a cold dossier open used to burn two
+// admissions from the feed budget (detail miss + history miss), so
+// dossier opens could starve the feed. The kind needs the
+// 20261208050000_ft_admit_grants_dossier migration; until it is applied
+// the admission throws and dossier() degrades to detail-only history,
+// never to a failed panel.
+const DOSSIER_ADMIT_KIND = 'grants-dossier';
 async function dossierHistory(c, event, agency, window) {
  const key = F.mac('grants:dossier:' + agency + ':' + window.fiscalYears.join('-'));
- const rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ let rows;
+ try {
+  rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ } catch {
+  // A cache-read blip is a miss, never a failed dossier: fetch below.
+  rows = [];
+ }
  if (rows[0]) return {...rows[0].body, cached: true};
- await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: 'grants', p_limit: 10, p_global: 50});
+ await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: DOSSIER_ADMIT_KIND, p_limit: 10, p_global: 50});
  let history;
  try {
   history = await D.fetchFunderHistory(agency, window);
@@ -210,7 +234,17 @@ async function dossier(c, event, value, now) {
   return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history: {available: false, reason: 'The Grants.gov record does not name an agency, so past awards cannot be looked up.'}};
  }
  const window = D.fiscalWindow(now);
- const history = await dossierHistory(c, event, item.agency, window);
+ // The panel is decoupled from history: a history failure (admission,
+ // cache, USAspending, timeout) returns the detail with history marked
+ // unavailable, instead of throwing the whole response away. The detail
+ // was already fetched inside this call, so ceiling, floor and
+ // eligibility still render.
+ let history;
+ try {
+  history = await dossierHistory(c, event, item.agency, window);
+ } catch {
+  history = {available: false, reason: 'Funder history unavailable right now. Try again later.'};
+ }
  return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history};
 }
 // --- Plain-language prospecting assistant (Feature 1, Dec 8, 2026) ---

@@ -35,6 +35,18 @@ function renderDossier(card,d){
  card.append(panel);
 }
 function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
+// The dossier is sequential (detail up to 10 s, then USAspending rounds
+// up to 20 s), so its worst case exceeds the default 25 s frontend
+// timeout: the dossier path gets 45 s. One retry on a transient 429
+// (admission budget) or 503 (database blip); anything else fails once.
+const DOSSIER_TIMEOUT_MS=45000;
+async function dossierWithRetry(notice){
+ try{return await api({action:'dossier',notice},'grants-opportunities',DOSSIER_TIMEOUT_MS);}
+ catch(e){
+  if(e.status===429||e.status===503){await new Promise(r=>setTimeout(r,1000));return await api({action:'dossier',notice},'grants-opportunities',DOSSIER_TIMEOUT_MS);}
+  throw e;
+ }
+}
 function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadline)+' · Verify the exact closing time on the source.'):'Close date not stated.';}
 function money(value){return typeof value==='number'?('$'+value.toLocaleString('en-US')):null;}
 // "Start a grant proposal" routes by session: signed in goes to a new grant
@@ -102,7 +114,12 @@ function render(){
   // workspaceGrantUrl(item), so update the href here too.
   if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
   const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
-  const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await api({action:'dossier',notice:item.id},'grants-opportunities');renderDossier(card,d);funder.remove();}catch(error){funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}};
+  const funder=node('button','Funder');funder.type='button';funder.className='secondary';funder.onclick=async()=>{funder.disabled=true;funder.textContent='Loading funder history…';try{const d=await dossierWithRetry(item.id);renderDossier(card,d);funder.remove();}catch(error){
+  // The dossier endpoint itself failed (detail, admission, cache or a
+  // timeout): fall back to a detail call so agency, ceiling, floor and
+  // eligibility still render with history marked unavailable. Only a
+  // failed detail too shows the error.
+  try{const det=await api({action:'detail',notice:item.id},'grants-opportunities',DOSSIER_TIMEOUT_MS);renderDossier(card,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});funder.remove();}catch{ funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}}};
   const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts,funder);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities on this page · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
