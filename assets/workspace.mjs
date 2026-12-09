@@ -375,6 +375,54 @@ function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.r
   // back to a detail call so agency, ceiling, floor and eligibility
   // still render with history marked unavailable.
   try{const det=await call('grants-opportunities',{action:'detail',notice:p.grantNotice});renderBoardDossier(c,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});fb.remove();}catch(detailError){fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}}
+// "Your next step" checklist on the dashboard (Dec 9, 2026, UX first
+// slice, change 4): the same five saved-state steps as the project
+// Overview checklist, aggregated across the caller's organizations and
+// projects by the dashboardOnboarding action. It renders for every
+// signed-in user until their first proposal is sent, regardless of the
+// intelligence flag: this loader never reads featureFlags.intelligence
+// except to pick which bid tab the Continue button opens (the tab is
+// named "Bid assessment" with the flag off, "Should we bid?" with it
+// on). The flag still gates the Bid Intelligence tab, the Compliance
+// and Quality / Source metadata / Settings and Billing tabs, the
+// "Proposal Studio" naming and the One-click Proposal Studio panel.
+async function loadDashboardChecklist(){
+ const host=$('next-step');if(!host)return;
+ const areaLabel=a=>({'Bid Intelligence':'Should we bid?'}[a]||a);
+ const go=async area=>{
+  if(area==='Knowledge Library'){location.href='/knowledge.html';return;}
+  const id=host.dataset.projectId;
+  if(!id){$('create').scrollIntoView();return;}
+  if(area==='Bid Intelligence')tab=featureFlags.intelligence?'Bid Intelligence':'Bid assessment';
+  else if(area==='Proposal Studio')tab='Proposal editor';
+  else if(area==='RFP')tab='RFP';
+  else tab='Overview';
+  await open(id);
+ };
+ const showSteps=r=>{
+  host.replaceChildren();
+  const c=card(host,'Your next step');
+  const checking=r.steps.some(x=>x.done===null||x.done===undefined);
+  c.replaceChildren(node('h3',checking?'Checking setup progress…':'Your next step: '+areaLabel(r.next)),node('p',checking?'Setup progress comes from your saved project and organization sources.':r.completed+' of '+r.total+' setup steps complete'));
+  const ol=node('ol');
+  for(const x of r.steps)ol.append(node('li',(x.done===null?'Checking: ':x.done?'Complete: ':'Next: ')+x.label));
+  c.append(ol);
+  if(!checking)c.append(button('Continue: '+areaLabel(r.next),()=>go(r.next)),node('p','Progress comes from your saved project and organization sources.'));
+ };
+ try{
+  const r=await api({action:'dashboardOnboarding'});
+  if(r.sent){host.hidden=true;host.replaceChildren();return;}
+  host.dataset.projectId=r.projectId||'';
+  host.hidden=false;
+  showSteps(r);
+ }catch(e){
+  host.hidden=false;host.replaceChildren();
+  const c=card(host,'Your next step');
+  c.append(node('p','Could not load saved setup progress: '+e.message));
+  c.append(button('Retry setup progress',()=>{loadDashboardChecklist();},true));
+ }
+}
+
 async function loadClientUsage(){
  const host=$('client-usage'),status=$('client-usage-status'),list=$('client-usage-list');
  if(!host||!status||!list)return;
@@ -411,7 +459,7 @@ async function loadApprovalInbox(){
   if(status)status.textContent=total?total+' proposal'+(total===1?'':'s')+' awaiting your approval.':'Nothing awaiting your approval.';
  }catch(e){if(status)status.textContent='Approvals could not be loaded: '+e.message;}
 }
-function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
+function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadDashboardChecklist();loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
 function unresolvedCard(parent){const items=view.unresolved||[];if(!items.length)return;const c=card(parent,'Unresolved traceability items ('+items.length+')');c.append(node('p','Unsupported statements stay visible here until evidence coverage is confirmed and the response is approved. Coverage and response approval are separate: a well-supported requirement can still have an unapproved response.'));for(const item of items.slice(0,10))c.append(node('p',item.stableId+' · '+truncate(item.text,120)+' · '+item.reasons.join('; ')));if(items.length>10)c.append(node('p','Showing 10 of '+items.length+'. Open the Requirements tab for the full list.'));}
@@ -1105,7 +1153,7 @@ if(linked)await mutate('settings',settingsFields);}if(/^\d{4}-\d{2}-\d{2}$/.test
  // come from the person creating the project.
  const grantParams=new URLSearchParams(location.search);
  if(grantParams.get('grant')==='1'){const box=$('create').querySelector('[name=grant]');if(box)box.checked=true;}
- const grantTitle=grantParams.get('title');if(grantTitle){const titleInput=$('create').querySelector('[name=title]');if(titleInput)titleInput.value=grantTitle.slice(0,200);}if($('project-search'))$('project-search').onsubmit=e=>{e.preventDefault();projectQuery=$('project-query').value;message('Searching projects…');run(()=>projects());};const listed=await projects();void loadClientUsage();void loadGrantsBoard();void loadSavedSearches();void loadAnswersLibrary();void loadProposalGaps();void loadProposalUsage();let duplicateTitle=false;if(grantTitle){const wanted=grantTitle.trim().toLowerCase();duplicateTitle=listed.projects.some(p=>p.title.trim().toLowerCase()===wanted);let page=1,more=listed.hasMore;while(!duplicateTitle&&more&&page<=10){const next=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});duplicateTitle=next.projects.some(p=>p.title.trim().toLowerCase()===wanted);more=next.hasMore;page++;}}const prefill=new URLSearchParams(location.search).get('analysis');if(prefill&&/^[a-f0-9-]{36}$/i.test(prefill))prefillAnalysisId=prefill;const id=location.hash.slice(1);if(/^[a-f0-9-]{36}$/i.test(id))await open(id);
+ const grantTitle=grantParams.get('title');if(grantTitle){const titleInput=$('create').querySelector('[name=title]');if(titleInput)titleInput.value=grantTitle.slice(0,200);}if($('project-search'))$('project-search').onsubmit=e=>{e.preventDefault();projectQuery=$('project-query').value;message('Searching projects…');run(()=>projects());};const listed=await projects();void loadClientUsage();void loadGrantsBoard();void loadSavedSearches();void loadAnswersLibrary();void loadProposalGaps();void loadProposalUsage();void loadDashboardChecklist();let duplicateTitle=false;if(grantTitle){const wanted=grantTitle.trim().toLowerCase();duplicateTitle=listed.projects.some(p=>p.title.trim().toLowerCase()===wanted);let page=1,more=listed.hasMore;while(!duplicateTitle&&more&&page<=10){const next=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});duplicateTitle=next.projects.some(p=>p.title.trim().toLowerCase()===wanted);more=next.hasMore;page++;}}const prefill=new URLSearchParams(location.search).get('analysis');if(prefill&&/^[a-f0-9-]{36}$/i.test(prefill))prefillAnalysisId=prefill;const id=location.hash.slice(1);if(/^[a-f0-9-]{36}$/i.test(id))await open(id);
  // Nov 25 full-site review, logged-in #3: a Grants.gov feed link preselects
  // a grant project title. If a project with that title already exists
  // anywhere (all list pages are checked, up to 550 projects), warn instead

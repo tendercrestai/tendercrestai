@@ -133,6 +133,31 @@ function createHandler(adapters={}){return async event=>{
    const A=require('./lib/proposal-approval');
    return kb.reply(200,{approvals:list.map(r=>({...A.toApproval(r),projectTitle:titles[r.project_id]||'Proposal'}))});
   }
+  // Dashboard "Your next step" checklist (Dec 9, 2026, UX first slice,
+  // change 4): org-scoped read over projects the caller can already see
+  // (RLS through the caller token), aggregated by
+  // customer-intelligence.dashboardOnboarding. Runs before the project
+  // load below; it never depends on the intelligence flag, so the
+  // checklist renders for every signed-in user until their first proposal
+  // is sent. No pw_commit change: nothing is saved here.
+  if(action==='dashboardOnboarding'){
+   kb.exact(data,['action']);
+   const memberships=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role',{token});
+   const orgIds=[...new Set((Array.isArray(memberships)?memberships:[]).map(m=>m.org_id).filter(id=>typeof id==='string'))];
+   let projects=[],documents=0;
+   for(const orgId of orgIds){
+    const rows=await kb.database(config,'pw_projects?org_id=eq.'+orgId+'&select=id,org_id,title,created_at,updated_at,state&order=updated_at.desc&limit='+require('./lib/proposal-gaps').PROJECT_LIMIT,{token});
+    projects.push(...(Array.isArray(rows)?rows:[]));
+    const docs=await kb.database(config,'kb_documents?org_id=eq.'+orgId+'&status=eq.Ready&select=id&limit=1',{token});
+    if(Array.isArray(docs)&&docs.length)documents+=docs.length;
+   }
+   const ids=[...new Set(projects.map(p=>p.id).filter(id=>typeof id==='string'))];
+   let shares=[];
+   for(let i=0;i<ids.length;i+=100)shares.push(...await S.db(config,'proposal_shares?project_id=in.('+ids.slice(i,i+100).join(',')+')&select=project_id,first_viewed_at'));
+   const sent=shares.length>0||projects.some(p=>p.state&&p.state.finalApproval);
+   return kb.reply(200,require('./lib/customer-intelligence').dashboardOnboarding({orgCount:orgIds.length,documents,projects,sent}));
+
+  }
   const readActions=['browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport'];const p=await S.project(config,user,data.projectId,(readActions.includes(action)||upgrade.READ.has(action))?undefined:writable);const memberRows=await S.members(config,p,user),me=memberRows.find(m=>m.user_id===user.id);if(!me)kb.fail(403,'Project access was removed.');const reviewer=['manager','reviewer'].includes(me.role)&&['owner','reviewer'].includes(me.orgRole);
   const enhanced=await upgrade.handle(data,{config,user,p,me,reviewer,expected});if(enhanced)return enhanced;
   if(action==='referenceGuidance'){
