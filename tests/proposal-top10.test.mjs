@@ -155,3 +155,68 @@ test('feature 7: public view carries pricing and defaults; select event validate
  r=await run({action:'event',token,type:'select',selections:{bogus:{selected:true}}});assert.equal(r.statusCode,400);
 });
 
+// --- Feature 10: section engagement + unanswered-gap reporting ---
+
+test('feature 10: gaps list requirements with no accepted evidence, excluding procedural, excluded and grant projects',()=>{
+ const G=require('../netlify/functions/lib/proposal-gaps');
+ const s=core.initial('Fictional','Fictional');
+ s.requirements=[
+  {id:'r-gap',text:'Provide three past performance references.',mandatory:'Yes',category:'Past Performance',status:'Needs Review',support:'needs review',sources:[]},
+  {id:'r-covered',text:'Provide audited financial statements.',mandatory:'Yes',category:'Financial',status:'Needs Review',support:'needs review',sources:[]},
+  {id:'r-proc',text:'Submit the proposal by the stated deadline.',mandatory:'Yes',category:'Submission',status:'Needs Review',support:'needs review',sources:[]},
+  {id:'r-excl',text:'Out of scope item.',mandatory:'No',category:'Other',status:'Needs Review',support:'needs review',sources:[],disposition:'not applicable',reviewReason:'Not applicable to this proposal.',reviewedBy:'11111111-1111-4111-8111-111111111111'}];
+ s.evidence=[{id:'e1',requirementId:'r-covered',decision:'accepted',stale:false,expired:false,citations:[],facts:[],text:'Audited statements attached.'}];
+ const grant=core.initial('Grant X','Fictional',true);
+ grant.requirements=[{id:'r-grant-gap',text:'Show community need.',mandatory:'Yes',category:'Eligibility',status:'Needs Review',support:'needs review',sources:[]}];
+ const out=G.computeGaps([{id:'p1',state:s},{id:'p2',state:grant}]);
+ assert.equal(out.gaps.length,1);
+ assert.equal(out.gaps[0].requirementId,'r-gap');
+ assert.equal(out.gaps[0].projectTitle,'Fictional');
+ assert.equal(out.truncated,false);
+});
+test('feature 10: gaps cap at 200 and report truncation',()=>{
+ const G=require('../netlify/functions/lib/proposal-gaps');
+ const s=core.initial('Fictional','Fictional');
+ s.requirements=Array.from({length:250},(_,i)=>({id:'r'+i,text:'Requirement '+i,mandatory:'Yes',category:'Other',status:'Needs Review',support:'needs review',sources:[]}));
+ const out=G.computeGaps([{id:'p1',state:s}]);
+ assert.equal(out.gaps.length,200);
+ assert.equal(out.truncated,true);
+});
+test('feature 10: usage totals count shares, opens, drafted words and sign-offs with an honest average',()=>{
+ const G=require('../netlify/functions/lib/proposal-gaps');
+ const s=core.initial('Fictional','Fictional');
+ s.sections=[{id:'sec-a',title:'Intro',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];
+ s.finalApproval={actor:'11111111-1111-4111-8111-111111111111',reason:'Approved.',contentHash:'x',evidenceEpoch:0,createdAt:'2026-12-09T00:00:00Z'};
+ const s2=core.initial('Second','Fictional');
+ s2.sections=[{id:'sec-a',title:'Intro',text:'Hello world.',revision:0,status:'draft',claims:[],unverified:false}];
+ const shares=[{project_id:'p1',first_viewed_at:'2026-12-09T01:00:00Z'},{project_id:'p1',first_viewed_at:null},{project_id:'p2',first_viewed_at:'2026-12-09T01:00:00Z'}];
+ const u=G.computeUsage([{id:'p1',state:s,created_at:'2026-12-04T00:00:00Z'},{id:'p2',state:s2,created_at:'2026-12-08T00:00:00Z'}],shares);
+ assert.equal(u.projects,2);
+ assert.equal(u.shared,3);
+ assert.equal(u.viewed,2);
+ assert.equal(u.wordsDrafted,9);
+ assert.equal(u.signed,1);
+ assert.equal(u.avgTimeToSignature,5);
+ assert.ok(u.avgTimeToSignatureBasis.includes('1 signed proposal'));
+ const empty=G.computeUsage([{id:'p2',state:s2,created_at:'2026-12-08T00:00:00Z'}],[]);
+ assert.equal(empty.signed,0);
+ assert.equal(empty.avgTimeToSignature,null);
+ assert.equal(empty.avgTimeToSignatureBasis,null);
+});
+test('feature 10: gaps and usage actions read org projects the caller can see',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const s=core.initial('Fictional','Fictional');
+ s.requirements=[{id:'r-gap',text:'Provide three past performance references.',mandatory:'Yes',category:'Past Performance',status:'Needs Review',support:'needs review',sources:[]}];
+ s.sections=[{id:'sec-a',title:'Intro',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];
+ const orgId='22222222-2222-4222-8222-222222222222';
+ const projects=[{id:'11111111-1111-4111-8111-111111111111',org_id:orgId,title:'Fictional',created_at:'2026-12-04T00:00:00Z',state:s}];
+ const origConfig=S.kb.configuration,origAuth=S.kb.authenticate,origDb=S.kb.database,origRpc=S.rpc,origSdb=S.db;
+ S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id},token:'test'});S.kb.database=async()=>projects;S.rpc=async()=>{};S.db=async()=>[{project_id:projects[0].id,first_viewed_at:'2026-12-09T01:00:00Z'}];
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'gaps',orgId}));assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).gaps.length,1);
+  r=await P.createHandler()(ev({action:'usage',orgId}));assert.equal(r.statusCode,200);const u=JSON.parse(r.body);assert.equal(u.shared,1);assert.equal(u.viewed,1);assert.equal(u.wordsDrafted,7);
+ }finally{S.kb.configuration=origConfig;S.kb.authenticate=origAuth;S.kb.database=origDb;S.rpc=origRpc;S.db=origSdb;}
+});
+
+
