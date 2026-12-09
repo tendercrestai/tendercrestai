@@ -120,6 +120,21 @@ test('feature 1 fix: assistant match cards offer award amounts, like feed cards'
  assert.ok(fn.includes("grantStartLink(item,'Save to My Grants')"));
 });
 
+test('feature 5 fix: the sign-in check runs once instead of re-importing the auth client per click',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ const fn=src.match(/async function checkSignedIn\(\) \{[\s\S]*?\n\}/)[0];
+ // A known session answers immediately; an unknown one shares one
+ // in-flight promise and reuses the cached client.
+ assert.ok(fn.includes('if (signedIn !== null) return signedIn;'));
+ assert.ok(fn.includes('signedInCheckPromise'));
+ assert.ok(fn.includes('await supabaseClient()'));
+ assert.ok(!fn.includes("import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js"));
+ // The client itself is defined above checkSignedIn: the load-time
+ // check runs before later declarations evaluate, so a later `let`
+ // would be a temporal-dead-zone error on the first call.
+ assert.ok(src.indexOf('async function supabaseClient()')<src.indexOf('async function checkSignedIn()'));
+});
+
 test('feature 1: migration adds assistant.updated to the pw_commit allowlist and nothing else',()=>{
  const sql=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
  const prior=readFileSync(new URL('../supabase/migrations/20261207000000_pw_commit_pipeline_updated.sql',import.meta.url),'utf8');
@@ -325,10 +340,13 @@ test('feature 2 fix: a failed history step degrades to detail-only, never a fail
 
 test('feature 2 fix: migration adds the grants-dossier admission kind and nothing else',()=>{
  const sql=readFileSync(new URL('../supabase/migrations/20261208050000_ft_admit_grants_dossier.sql',import.meta.url),'utf8');
- const prior=readFileSync(new URL('../supabase/migrations/20261119230000_ft_admit_grants_bonfire.sql',import.meta.url),'utf8');
+ // Based on the latest ft_admit definition (20261120120000), not the
+ // older grants one: copying an older allowlist would silently revoke
+ // the webs, socrata and dc-pass kinds.
+ const prior=readFileSync(new URL('../supabase/migrations/20261120120000_ft_admit_socrata_dc_pass.sql',import.meta.url),'utf8');
  const allowlist=s=>s.match(/if p_kind not in \(([^)]*)\)/)[1];
  assert.ok(allowlist(sql).includes("'grants-dossier'"));
- assert.equal(allowlist(sql),allowlist(prior).replace("'bonfire'","'bonfire','grants-dossier'"));
+ assert.equal(allowlist(sql),allowlist(prior).replace("'dc-pass'","'dc-pass','grants-dossier'"));
  const body=s=>s.split('\n').filter(l=>!l.startsWith('--')).join('\n');
  assert.equal(body(sql).replace(allowlist(sql),allowlist(prior)),body(prior));
  assert.match(sql,/revoke all on function public\.ft_admit\(text,text,integer,integer\) from public,anon,authenticated/);

@@ -58,16 +58,39 @@ function money(value){return typeof value==='number'?('$'+value.toLocaleString('
 // at load; when it lands, every start link's href is rewritten to the
 // workspace URL, so hover, copy and the click all agree. Until then the
 // shredder href stays (and the click handler still routes correctly).
+// The shared Supabase client, cached per page load. It lives up here
+// (not in the Feature 5 section below) because checkSignedIn() runs at
+// load time, before the later declarations evaluate; a later `let`
+// would be a temporal-dead-zone error on the first call.
+let supabaseClientPromise=null;
+async function supabaseClient(){
+ if(supabaseClientPromise)return supabaseClientPromise;
+ supabaseClientPromise=(async()=>{
+  const {loadAuthConfig}=await import('./auth-journey.mjs');
+  const config=await loadAuthConfig();
+  const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
+  return createClient(config.url,config.key);
+ })();
+ return supabaseClientPromise;
+}
 let signedIn = null; // null = not yet known
+// The session check is cached: the first click used to re-import
+// supabase-js from the CDN plus loadAuthConfig() on every click, so it
+// sat on "Opening…" for seconds while the import resolved and looked
+// like the button would not click; the next click (import cached)
+// worked. The check now runs once and every later click reuses the
+// resolved value, or the one in-flight promise.
+let signedInCheckPromise = null;
 async function checkSignedIn() {
- try {
-  const {loadAuthConfig} = await import('./auth-journey.mjs');
-  const config = await loadAuthConfig();
-  const {createClient} = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
-  const client = createClient(config.url, config.key);
-  const {data} = await client.auth.getSession();
-  return !!data?.session;
- } catch { return false; }
+ if (signedIn !== null) return signedIn;
+ if (!signedInCheckPromise) signedInCheckPromise = (async () => {
+  try {
+   const client = await supabaseClient();
+   const {data} = await client.auth.getSession();
+   return !!data?.session;
+  } catch { return false; }
+ })();
+ return signedInCheckPromise;
 }
 function workspaceGrantUrl(item) {
  // The workspace link carries the close date and the funding agency, so
@@ -204,17 +227,6 @@ $('assistant-save-project').onclick=()=>{
 // the search on the feed. Saving, renaming and deleting need a sign-in:
 // the proposals actions check the session token, and the organization
 // list comes from the knowledge function the same way.
-let supabaseClientPromise=null;
-async function supabaseClient(){
- if(supabaseClientPromise)return supabaseClientPromise;
- supabaseClientPromise=(async()=>{
-  const {loadAuthConfig}=await import('./auth-journey.mjs');
-  const config=await loadAuthConfig();
-  const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm');
-  return createClient(config.url,config.key);
- })();
- return supabaseClientPromise;
-}
 async function authedCall(name,body){
  const client=await supabaseClient();
  const {data}=await client.auth.getSession();
