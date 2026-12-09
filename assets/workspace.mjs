@@ -610,6 +610,7 @@ function bid(parent,s){parent.append(node('p','Weighted fit is not a probability
  const c=card(parent,'Assessment history');for(const a of view.assessments)c.append(node('p',`Revision ${a.revision} · ${a.result.recommendation} · ${a.result.fitScore}/100 · input hash ${a.input_hash}`));}
 function editor(parent,s){if(featureFlags.intelligence)enhancement.studio(parent,s);recoverableJobs(parent,s);parent.append(node('p','Edit one section at a time. Autosave uses revision checks. A conflicting edit is kept on screen for copying; it never silently overwrites a teammate. Manual edits require evidence review.'));
  reviewPanel(parent,s);
+ checkerPanel(parent,s);
  sendWizard(parent,s);
  for(const archive of s.archivedResponses||[]){const d=node('details');d.append(node('summary','Previous amendment response · '+archive.archivedAt));d.append(node('p','Read-only historical text. Evidence may be stale. Verify it against current requirements before reuse.'));for(const sec of archive.sections){d.append(node('h4',sec.title),node('pre',sec.text));}parent.append(d);}
  const filter=field(parent,'Filter sections by title','search','');const picker=select(parent,'Section',s.sections.map(x=>[x.id,sectionOptionLabel(x,s)]),s.sections[0]?.id||'');filter.oninput=()=>{const q=filter.value.toLowerCase(),current=picker.value;picker.replaceChildren();for(const x of s.sections.filter(x=>!q||sectionSearchText(x,s).toLowerCase().includes(q)))picker.append(new Option(sectionOptionLabel(x,s),x.id));picker.value=[...picker.options].some(o=>o.value===current)?current:picker.options[0]?.value||'';if(picker.value!==current)show();};const area=node('div');parent.append(area);const show=()=>{area.replaceChildren();const section=s.sections.find(x=>x.id===picker.value);if(!section)return;const c=card(area,section.title);c.dataset.section=section.id;const reqLabels=section.requirementIds.map(id=>{const r=s.requirements.find(x=>x.id===id);return r?.stableId||id;});c.append(node('small',`Revision ${section.revision} · ${section.status} · requirements ${reqLabels.join(', ')}`));const input=field(c,'Proposal text','textarea',section.text);input.className='editor';input.disabled=!canWrite();const save=node('p','Saved');save.className='save-state';save.setAttribute('role','status');c.append(save);let saving=false;
@@ -692,6 +693,21 @@ function reviewPanel(parent,s){
  if(runs.length>1){const prev=card(c,'Previous runs ('+(runs.length-1)+')');for(const r of runs.slice(0,-1).reverse())prev.append(node('p',new Date(r.at).toLocaleString()+' · '+r.verdict+' · '+r.counts.nonCompliant+' non-compliant sections · '+r.counts.actions.critical+' critical actions'));}
 }
 
+// Pre-send Document Checker (Feature 5): a deterministic, advisory
+// grade of the draft. Each item is GOOD or NEEDS WORK with a one-line
+// fix. Advisory only: it never blocks sending and never edits the
+// draft. Only the latest run is kept.
+function checkerPanel(parent,s){
+ const c=card(parent,'Document Checker');
+ c.append(node('p','Grades the draft before sending: readability, "you" vs "we", images, numbers, pricing table, first-person consistency, length against any RFP limit, and missing evidence. Advisory only; it never blocks sending.'));
+ if(canWrite())c.append(button('Check document',async()=>{await mutate('checkDocument');render();message('Document check saved.');},true));
+ const result=s.checkerResult;
+ if(!result){c.append(node('p','No check run yet.'));return;}
+ c.append(node('p','Latest run '+new Date(result.at).toLocaleString()+' · '+result.counts.good+' GOOD · '+result.counts.needsWork+' NEEDS WORK.'));
+ for(const item of result.items)c.append(node('p',item.status+' · '+item.label+' · '+item.detail+(item.fix?' Fix: '+item.fix:'')));
+ if(result.note)c.append(node('p',result.note));
+}
+
 // Guided send wizard (Feature 4): four steps — recipients, email,
 // delivery, final review — then Send. Each send creates a share link
 // (or attaches the latest completed draft-package PDF) and records it
@@ -702,7 +718,7 @@ function sendWizard(parent,s){
  const c=card(parent,'Send proposal');
  c.append(node('p','Email this proposal to named recipients, either as a share link or with the draft-package PDF attached. Recipients can be asked to sign, in order if you number them. Every send is recorded in the Tracking tab.'));
  if(!canWrite()){c.append(node('p','Sending needs a manager or author role.'));return;}
- const wiz={step:1,recipients:[{name:'',email:'',signRequired:false,signOrder:0}],subject:'Proposal: '+s.title,message:'Please find our proposal at the link below.',delivery:'link',expiresAt:'',preview:null,results:null};
+ const wiz={step:1,recipients:[{name:'',email:'',signRequired:false,signOrder:0}],subject:'Proposal: '+s.title,message:'Please find our proposal at the link below.',delivery:'link',expiresAt:'',preview:null,results:null,checker:s.checkerResult||null};
  const verified=!!user?.email_confirmed_at;
  const draw=()=>{
   c.replaceChildren();c.append(node('h3','Send proposal'));
@@ -744,6 +760,10 @@ function sendWizard(parent,s){
    c.append(node('p','Delivery: '+(wiz.delivery==='link'?'Share link':'PDF attachment')+(wiz.expiresAt?' · link expires '+wiz.expiresAt:' · no expiry')));
    if(wiz.delivery==='attachment'&&pv&&!pv.exportAvailable)c.append(node('p','No completed export of the current revision exists. Send will fail until you export a draft package.'));
    const prev=card(c,'Email preview');prev.append(node('p','Subject: '+wiz.subject));prev.append(node('p',wiz.message));prev.append(node('p',wiz.delivery==='link'?'View the proposal: [share link]':'The proposal is attached as a PDF.'));
+   const chk=card(c,'Document Checker (advisory)');
+   if(wiz.checker){chk.append(node('p',wiz.checker.counts.good+' GOOD · '+wiz.checker.counts.needsWork+' NEEDS WORK.'));for(const item of wiz.checker.items)if(item.status==='NEEDS WORK')chk.append(node('p','NEEDS WORK · '+item.label+' · Fix: '+item.fix));chk.append(node('p','The checker never blocks sending.'));}
+   else chk.append(node('p','Not run yet.'));
+   chk.append(button('Run Document Checker',async()=>{const r=await mutate('checkDocument');wiz.checker=r.project.state.checkerResult;draw();message('Document check saved.');},true));
    c.append(button('Back',()=>{wiz.step=3;draw();},true));
    const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){message(e.message);sendBtn.disabled=false;}});
    if(!verified){sendBtn.disabled=true;c.append(node('p','Verify your email to send. The server rejects sends from an unverified sender.'));}

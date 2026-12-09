@@ -221,3 +221,74 @@ test('feature 4: hub shows signed status from sign events',()=>{
  assert.ok(hub.feed.some(f=>f.kind==='sent'));
  assert.ok(hub.feed.some(f=>f.kind==='sign'));
 });
+
+// --- Feature 5: pre-send Document Checker ---
+
+function checkerFixture(){
+ const s=core.initial('Fictional','Fictional');
+ s.requirements=[
+  {id:'r1',text:'Provide three past performance references.',mandatory:'Yes',category:'Past Performance',evaluationWeight:null,status:'Needs Review',support:'needs review',sources:[],trace:trace('supported',true)},
+  {id:'r2',text:'Provide audited financial statements.',mandatory:'Yes',category:'Financial',evaluationWeight:null,status:'Needs Review',support:'needs review',sources:[],trace:trace('missing-evidence',false)}];
+ s.sections=[
+  {id:'sec-a',title:'Past performance',requirementIds:['r1'],text:'You asked for proof. We delivered three similar projects on time. Figure 1 shows the results. We saved you $2M.',revision:0,status:'draft',claims:[],unverified:false},
+  {id:'sec-b',title:'Financial',requirementIds:['r2'],text:'Your financial position is strong.',revision:0,status:'draft',claims:[],unverified:false}];
+ s.pricing={rows:[{id:'l1'}],choiceGroups:{}};
+ return s;
+}
+const checkerItem=(result,id)=>result.items.find(i=>i.id===id);
+test('feature 5: checker grades each item GOOD or NEEDS WORK with a one-line fix',()=>{
+ const result=core.checkDocument(checkerFixture(),'11111111-1111-4111-8111-111111111111');
+ assert.equal(result.items.length,8);
+ assert.equal(checkerItem(result,'readability').status,'GOOD');
+ assert.equal(checkerItem(result,'you-we').status,'GOOD');
+ assert.equal(checkerItem(result,'images').status,'GOOD');
+ assert.equal(checkerItem(result,'numbers').status,'GOOD');
+ assert.equal(checkerItem(result,'pricing-table').status,'GOOD');
+ assert.equal(checkerItem(result,'first-person').status,'GOOD');
+ assert.equal(checkerItem(result,'length').status,'GOOD');
+ assert.equal(checkerItem(result,'missing-evidence').status,'NEEDS WORK');
+ assert.equal(checkerItem(result,'missing-evidence').detail,'1 linked requirement(s) without accepted evidence.');
+ assert.ok(checkerItem(result,'missing-evidence').fix.includes('Gaps'));
+ assert.equal(result.counts.good,7);
+ assert.equal(result.counts.needsWork,1);
+ assert.ok(result.note.includes('never blocks'));
+});
+test('feature 5: long sentences, mixed first person, and no numbers or images all need work',()=>{
+ const s=checkerFixture();
+ s.sections[0].text='I believe that the comprehensive and fully integrated approach that we have developed over many years of continuous delivery across multiple complex federal programs will provide substantial and measurable benefits to your organization in every respect.';
+ s.sections[1].text='We are strong and we have done this work for many years.';
+ s.pricing={rows:[],choiceGroups:{}};
+ const result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'readability').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'readability').fix.includes('20 words'));
+ assert.equal(checkerItem(result,'you-we').status,'NEEDS WORK');
+ assert.equal(checkerItem(result,'images').status,'NEEDS WORK');
+ assert.equal(checkerItem(result,'numbers').status,'NEEDS WORK');
+ assert.equal(checkerItem(result,'pricing-table').status,'NEEDS WORK');
+ assert.equal(checkerItem(result,'first-person').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'first-person').fix.includes('Pick one voice'));
+});
+test('feature 5: a stated word limit is compared directly; a stated page limit is never guessed',()=>{
+ const s=checkerFixture();
+ s.requirements[0].sources=[{quote:'The proposal must be a maximum of 10 words.',documentId:'d1'}];
+ let result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').fix.includes('10 words'));
+ s.requirements[0].sources=[{quote:'The proposal must be a maximum of 5 pages.',documentId:'d1'}];
+ result=core.checkDocument(s,'11111111-1111-4111-8111-111111111111');
+ assert.equal(checkerItem(result,'length').status,'NEEDS WORK');
+ assert.ok(checkerItem(result,'length').fix.includes('Render the saved proposal to measure PDF pages'));
+});
+test('feature 5: checkDocument saves only the latest run and never edits the draft',()=>{
+ const s=checkerFixture();
+ const actor='11111111-1111-4111-8111-111111111111';
+ let saved=core.apply(s,'checkDocument',{},actor,{});
+ assert.ok(saved.checkerResult);
+ assert.equal(saved.checkerResult.counts.needsWork,1);
+ assert.equal(saved.sections[0].text,'You asked for proof. We delivered three similar projects on time. Figure 1 shows the results. We saved you $2M.');
+ saved.sections[1].text='The gap is fixed.';
+ saved.requirements[1].trace=trace('supported',true);
+ const second=core.apply(saved,'checkDocument',{},actor,{});
+ assert.equal(second.checkerResult.counts.needsWork,0);
+ assert.ok(second.checkerResult.at>=saved.checkerResult.at);
+});
