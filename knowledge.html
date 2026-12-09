@@ -50,6 +50,7 @@
       </section>
       <section id="answer-section" aria-labelledby="answers-title">
         <h2 id="answers-title">Human-written answers</h2>
+        <p>Approved answers can be saved to <a href="/workspace.html">My answers on the proposal workspace</a> and reused across grant projects. Editing an entry there creates a new revision; projects using the older revision keep it.</p>
         <form id="answer-form"><input id="answer-id" type="hidden"><input id="answer-revision" type="hidden" value="0"><label>Question<input id="answer-question" maxlength="1000" required></label><label>Answer<textarea id="answer-text" maxlength="12000" required></textarea></label><p id="citation-count">0 citations selected</p><button id="clear-citations" type="button" class="secondary">Clear selected citations</button><button id="save-answer">Save draft</button><button id="new-answer" type="button" class="secondary">New answer</button><p class="hint">Choose source citations in Search first. Saving an edit clears approval. Owners and reviewers approve the exact saved revision.</p></form>
         <form id="answer-filter-form" class="filter-grid"><label>Find question or answer text<input id="answer-query" type="search" maxlength="2000"></label><label>Answer status<select id="answer-status"><option value="">Drafts and approved</option><option value="draft">Drafts only</option><option value="approved">Approved only</option></select></label><button>Apply answer filters</button></form><ul id="answers"></ul><div id="answer-pages" class="pagination"></div>
       </section>

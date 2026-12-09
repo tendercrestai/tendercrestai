@@ -54,6 +54,14 @@
 [functions."workspace-reminders-scheduled"]
   schedule = "0 * * * *"
 
+# Saved-search grant alerts (Feature 5, Dec 8, 2026): one daily run at
+# 7:00 AM Pacific. Netlify cron is UTC, so 15:00 UTC is 7:00 AM Pacific
+# Standard Time and 8:00 AM Pacific Daylight Time; the runner itself
+# enforces one alert per saved search per day, so the DST shift changes
+# the hour, never the daily cap.
+[functions."grant-alerts-scheduled"]
+  schedule = "0 15 * * *"
+
 [[headers]]
   for = "/assets/product-film/*.vtt"
   [headers.values]

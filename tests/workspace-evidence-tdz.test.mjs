@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import {truncate, matchEvidenceOutcome, countText, searchListItems, paginateList, pageRangeText, evidenceSupportValue} from "../assets/ui-helpers.mjs";
+import {truncate, matchEvidenceOutcome, countText, searchListItems, paginateList, pageRangeText, evidenceSupportValue, answerCategory, ANSWER_CATEGORIES} from "../assets/ui-helpers.mjs";
 
 // Regression test for the Nov 18, 2026 Evidence-tab outage: the shipped
 // evidence() renderer in assets/workspace.mjs read `t.coverage` in the
@@ -54,6 +54,20 @@ async function loadEvidence() {
     // follow-up fixes); the pager only appends its range line here because
     // the test never clicks Previous/Next.
     appendPager: (container, page) => { container.append(makeEl("p", pageRangeText(page))); },
+    // Reusable answers library (Feature 6): the tab warms the org's
+    // library cache, offers the picker on grant projects and a Save
+    // button on approved-answer mappings. The states under test carry
+    // no grant flag and no library entries, so the picker never runs
+    // and no newer revision is reported; the stubs only keep the
+    // renderer from touching module state the harness does not load.
+    view: {project: {org_id: "org-1"}},
+    tab: "Evidence",
+    libraryCache: {},
+    libraryForOrg: async () => [],
+    knowledge: async () => ({entries: []}),
+    newerLibraryRevision: () => null,
+    libraryEntryById: () => null,
+    clearLibraryCache: () => {},
   };
   const evidenceFn = new Function("node", "button", "card", "form", "select", "field", "sources",
     "canWrite", "canReview", "mutate", "message", "render", "submit",
@@ -61,12 +75,18 @@ async function loadEvidence() {
     "searchListItems", "paginateList", "appendPager",
     "evListQuery", "evListCoverage", "evListPage", "lastMatchOutcome",
     "evidenceSupportValue",
+    "view", "tab", "libraryCache", "libraryForOrg", "knowledge",
+    "newerLibraryRevision", "libraryEntryById", "clearLibraryCache",
+    "answerCategory", "ANSWER_CATEGORIES",
     line + "; return evidence;")(
     stubs.node, stubs.button, stubs.card, stubs.form, stubs.select, stubs.field,
     stubs.sources, stubs.canWrite, stubs.canReview, stubs.mutate, stubs.message,
     stubs.render, stubs.submit, truncate, matchEvidenceOutcome, countText,
     searchListItems, paginateList, stubs.appendPager, "", "", 0, null,
-    evidenceSupportValue);
+    evidenceSupportValue,
+    stubs.view, stubs.tab, stubs.libraryCache, stubs.libraryForOrg, stubs.knowledge,
+    stubs.newerLibraryRevision, stubs.libraryEntryById, stubs.clearLibraryCache,
+    answerCategory, ANSWER_CATEGORIES);
   evidenceFn.selects = selects;
   return evidenceFn;
 }

@@ -15,3 +15,35 @@ test('live queries exclude the old notification backlog and use the approved sen
 test('a preference revoked after claiming prevents a provider send',async()=>{const db=S.db;S.db=async(c,p,o)=>p.startsWith('pw_members?')?[]:db(c,p,o);await maintenance.run({}, {send});assert.equal(sends.length,0);assert.equal(state,'Suppressed');});
 
 test('exhausted daily reminder budget defers without a provider send',async()=>{process.env.PROPOSAL_EMAIL_LIVE='true';process.env.PROPOSAL_EMAIL_START_AT='2026-10-26T07:00:00Z';budget.admit=async()=>false;await maintenance.run({}, {send});assert.equal(sends.length,0);assert.equal(state,'Pending');});
+
+// Grant deadline reminders (Feature 4, Dec 8, 2026): a grant-due
+// notification goes out through the same hourly run and Resend path, with
+// its own subject and threshold wording, still with no project or grant
+// title in the email, and a link back to the project Overview where the
+// organization toggle lives.
+test('grant close date reminder email names the threshold and links to the workspace, with no title',async()=>{
+ row.kind='grant-due';row.event_key='grant-due:'+id+':7';
+ S.rpc=async(c,name)=>{if(name==='orphan_files')return [];if(name==='reminders')return 0;return {id,projectId:id,email:'delivered@resend.dev',kind:'grant-due'};};
+ await maintenance.run({}, {send});
+ assert.equal(state,'Sent');assert.equal(sends.length,1);
+ const body=JSON.parse(sends[0].body);
+ assert.equal(body.subject,'TenderCrest AI: grant close date reminder');
+ assert.equal(body.from,'TenderCrest AI <hello@tendercrestai.com>');
+ assert.ok(body.text.includes('is 7 days away'));
+ assert.ok(body.text.includes('/workspace.html#'+id));
+ assert.ok(body.text.includes('turn off grant deadline reminders for this organization in the project Overview'));
+ assert.ok(!body.text.includes('Grant X'));
+ assert.equal(sends[0].headers['Idempotency-Key'],'pw-'+id);
+});
+
+test('grant close date reminder email uses singular wording at 1 day and passed wording after the close date',async()=>{
+ for(const [key,phrase] of [['grant-due:'+id+':1','is 1 day away'],['grant-due:'+id+':3','is 3 days away'],['grant-due:'+id+':passed','has passed']]){
+  row.kind='grant-due';row.event_key=key;state='Pending';sends=[];
+  S.rpc=async(c,name)=>{if(name==='orphan_files')return [];if(name==='reminders')return 0;return {id,projectId:id,email:'delivered@resend.dev',kind:'grant-due'};};
+  await maintenance.run({}, {send});
+  assert.equal(sends.length,1);
+  const body=JSON.parse(sends[0].body);
+  assert.equal(body.subject,'TenderCrest AI: grant close date reminder');
+  assert.ok(body.text.includes(phrase),key);
+ }
+});
