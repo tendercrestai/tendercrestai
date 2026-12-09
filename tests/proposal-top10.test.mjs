@@ -331,3 +331,128 @@ test('feature 3: export package includes sentence-shred.xlsx once a shred is sav
  assert.ok(files.files['sentence-shred.xlsx'].subarray(0,2).equals(Buffer.from('PK')));
  assert.ok(files.manifest.files.some(f=>f.name==='sentence-shred.xlsx'));
 });
+
+// --- Feature 8: template gallery + reusable content library ---
+
+const T=require('../netlify/functions/lib/proposal-templates');
+const L=require('../netlify/functions/lib/proposal-library');
+test('feature 8: a template structure becomes unverified draft sections with no claims or requirement links',()=>{
+ const sections=T.sectionsFromTemplate([{title:'Cover letter',text:'[NEEDS INPUT: address the buyer.]'},{title:'Pricing',text:'See the pricing table.'}],'11111111-1111-4111-8111-111111111111');
+ assert.equal(sections.length,2);
+ assert.ok(sections.every(x=>x.status==='draft'&&x.unverified===true&&x.claims.length===0&&x.requirementIds.length===0&&x.revision===0));
+ assert.equal(sections[0].title,'Cover letter');
+ assert.throws(()=>T.normalizeTemplate({name:'Bad',type:'unknown',sections:[{title:'A',text:'x'}]}),e=>/template type/.test(e.message));
+ assert.throws(()=>T.normalizeTemplate({name:'Bad',type:'cover',sections:[]}),e=>/1 to 50 sections/.test(e.message));
+});
+test('feature 8: block validation rejects bad types and bad pricing payloads, and caps at 200 per org',()=>{
+ assert.throws(()=>L.normalizeBlock({name:'Bad',type:'unknown',content:{sections:[{title:'A',text:'x'}]}}),e=>/block type/.test(e.message));
+ assert.throws(()=>L.normalizeBlock({name:'Bad',type:'standard-section',content:{sections:[]}}),e=>/at least one section/.test(e.message));
+ assert.throws(()=>L.normalizeBlock({name:'Bad',type:'pricing-table',content:{sections:[],pricing:{rows:[{id:'x',description:'Bad',amount:-1}]}}}),e=>/0 to 1,000,000,000/.test(e.message));
+ const ok=L.normalizeBlock({name:'Pricing',type:'pricing-table',content:{sections:[{title:'Pricing',text:'See table.'}],pricing:{rows:[{id:'r1',description:'Implementation',amount:1000}],choiceGroups:{}}}});
+ assert.equal(ok.content.pricing.rows.length,1);
+ assert.equal(L.LIBRARY_LIMIT,200);
+});
+test('feature 8: block matching ranks name hits first and falls back to most recent with no keyword hit',()=>{
+ const entries=[
+  {id:'b1',name:'Standard signature',type:'signature-block',content:{sections:[{title:'Signature',text:'Best regards, the team'}]},updatedAt:'2026-12-08T00:00:00Z'},
+  {id:'b2',name:'Pricing intro',type:'standard-section',content:{sections:[{title:'Pricing',text:'Our signature pricing approach'}]},updatedAt:'2026-12-09T00:00:00Z'},
+ ];
+ const ranked=L.matchBlocks('signature block for the proposal',entries);
+ assert.equal(ranked[0].id,'b1');
+ assert.ok(ranked[0].score>ranked[1].score);
+ const fallback=L.matchBlocks('zzzqqq',entries);
+ assert.equal(fallback[0].id,'b2');
+ assert.equal(fallback[0].score,0);
+});
+test('feature 8: inserting a block adds unverified draft sections and applies its pricing table; review still requires evidence confirmation',()=>{
+ const s=core.initial('Fictional','Fictional');
+ const after=core.apply(s,'insertContentBlock',{block:{sections:[{title:'Signature block',text:'Best regards.'}],pricing:{rows:[{id:'r1',description:'Implementation',amount:1000}],choiceGroups:{}}}},'11111111-1111-4111-8111-111111111111',{});
+ assert.equal(after.sections.length,1);
+ assert.equal(after.sections[0].status,'draft');
+ assert.equal(after.sections[0].unverified,true);
+ assert.deepEqual(after.sections[0].claims,[]);
+ assert.equal(after.pricing.rows.length,1);
+ assert.throws(()=>core.apply(after,'reviewSection',{sectionId:after.sections[0].id,sectionRevision:0,status:'approved',reason:'Looks fine.',confirmEvidence:false},'11111111-1111-4111-8111-111111111111',{reviewer:true,members:[]}),e=>/Resolve placeholders and confirm/.test(e.message));
+});
+function feature8Stubs({templateRow=null,blockRow=null,blockCount=0}={}){
+ const savedRpc=S.rpc,savedKbRpc=S.kb.rpc,savedDb=S.db,savedProject=S.project,savedDatabase=S.kb.database;
+ const calls=[];
+ S.rpc=async(c,n,args)=>{calls.push([n,args]);if(n==='admit')return;if(n==='people')return [];if(n==='create')return '66666666-6666-4666-8666-666666666666';throw Error('unexpected rpc '+n);};
+ S.kb.rpc=async(c,n,args)=>{if(n==='pw_admit')return;if(n==='pw_people')return [];if(n==='pw_commit')return {...projectRow,revision:projectRow.revision+1,state:args.p_state,evidence_epoch:0};throw Error('unexpected kb rpc '+n);};
+ S.kb.database=async(c,path)=>{if(String(path).startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(String(path).startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
+ S.db=async(c,path,options)=>{
+  if(String(path).startsWith('kb_memberships'))return [{user_id:id}];
+  if(String(path).startsWith('proposal_templates?id=eq.'))return templateRow?[templateRow]:[];
+  if(String(path).startsWith('proposal_templates?select='))return templateRow?[templateRow]:[];
+  if(String(path).startsWith('proposal_content_blocks?id=eq.'))return blockRow?[blockRow]:[];
+  if(String(path).startsWith('proposal_content_blocks?org_id=eq.')&&String(path).includes('select=id&limit=201'))return Array.from({length:blockCount},(_,i)=>({id:'b'+i}));
+  if(String(path).startsWith('proposal_content_blocks?org_id=eq.'))return blockRow?[blockRow]:[];
+  if(options&&options.method==='POST')return [{...(options.body||{}),id:'77777777-7777-4777-8777-777777777777'}];
+  return [];
+ };
+ S.project=async()=>projectRow;
+ return {savedRpc,savedKbRpc,savedDb,savedProject,savedDatabase,calls,restore(){S.rpc=savedRpc;S.kb.rpc=savedKbRpc;S.db=savedDb;S.project=savedProject;S.kb.database=savedDatabase;}};
+}
+test('feature 8: templateCreate builds a new draft project from a built-in template',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const templateRow={id:'88888888-8888-4888-8888-888888888888',org_id:null,name:'Cover letter',type:'cover',structure:{sections:[{title:'Cover letter',text:'[NEEDS INPUT: address the buyer.]'},{title:'Contact',text:'[NEEDS INPUT: point of contact.]'}]},created_at:'2026-12-09T00:00:00Z'};
+ const h=feature8Stubs({templateRow});
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const r=await P.createHandler()(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:templateRow.id,title:'Acme proposal'}));
+  assert.equal(r.statusCode,200);
+  assert.equal(JSON.parse(r.body).id,'66666666-6666-4666-8666-666666666666');
+  const created=h.calls.find(([n])=>n==='create');
+  assert.equal(created[1].p_state.sections.length,2);
+  assert.ok(created[1].p_state.sections.every(x=>x.status==='draft'&&x.unverified===true));
+  assert.equal(created[1].p_title,'Acme proposal');
+ }finally{h.restore();}
+});
+test('feature 8: templateList returns built-ins plus the org templates, and a foreign org template cannot start a project',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const templateRow={id:'88888888-8888-4888-8888-888888888888',org_id:null,name:'Cover letter',type:'cover',structure:{sections:[{title:'Cover letter',text:'x'}]},created_at:'2026-12-09T00:00:00Z'};
+ const h=feature8Stubs({templateRow});
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'templateList',orgId:'22222222-2222-4222-8222-222222222222'}));
+  assert.equal(r.statusCode,200);
+  assert.equal(JSON.parse(r.body).templates.length,1);
+  assert.equal(JSON.parse(r.body).templates[0].typeLabel,'Cover');
+  const foreign={...templateRow,org_id:'99999999-9999-4999-8999-999999999999'};
+  const h2=feature8Stubs({templateRow:foreign});
+  try{
+   r=await P.createHandler()(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:foreign.id,title:'Acme proposal'}));
+   assert.equal(r.statusCode,404);
+  }finally{h2.restore();}
+ }finally{h.restore();}
+});
+test('feature 8: contentBlockSave enforces the 200-entry cap and contentBlockInsert commits the block as draft sections',async()=>{
+ const P=require('../netlify/functions/proposals');
+ const blockRow={id:'77777777-7777-4777-8777-777777777777',org_id:'22222222-2222-4222-8222-222222222222',name:'Signature',type:'signature-block',content:{sections:[{title:'Signature',text:'Best regards.'}]},created_at:'2026-12-09T00:00:00Z',updated_at:'2026-12-09T00:00:00Z'};
+ const state=core.initial('Fictional','Fictional');
+ projectRow={...projectFixture(),state,revision:4,evidence_epoch:0};
+ process.env.PROPOSAL_BUILDER_ENABLED='true';
+ const h=feature8Stubs({blockRow,blockCount:200});
+ try{
+  const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  let r=await P.createHandler()(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Extra',type:'standard-section',content:{sections:[{title:'A',text:'x'}]}}));
+  assert.equal(r.statusCode,400);
+  const h2=feature8Stubs({blockRow,blockCount:0});
+  try{
+   r=await P.createHandler()(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Signature',type:'signature-block',content:{sections:[{title:'Signature',text:'Best regards.'}]}}));
+   assert.equal(r.statusCode,200);
+   assert.equal(JSON.parse(r.body).block.name,'Signature');
+   let committed=null;
+   const origKbRpc=S.kb.rpc;
+   S.kb.rpc=async(c,n,args)=>{if(n==='pw_admit')return;if(n==='pw_people')return [];if(n==='pw_commit'){committed=args;return {...projectRow,revision:5,state:args.p_state,evidence_epoch:0};}throw Error('unexpected kb rpc '+n);};
+   try{
+    r=await P.createHandler()(ev({action:'contentBlockInsert',projectId:id,revision:4,evidenceEpoch:0,blockId:blockRow.id}));
+    assert.equal(r.statusCode,200);
+    assert.equal(committed.p_operation,'section.saved');
+    assert.equal(committed.p_state.sections.length,1);
+    assert.equal(committed.p_state.sections[0].title,'Signature');
+    assert.equal(committed.p_state.sections[0].unverified,true);
+   }finally{S.kb.rpc=origKbRpc;}
+  }finally{h2.restore();}
+ }finally{h.restore();delete process.env.PROPOSAL_BUILDER_ENABLED;}
+});

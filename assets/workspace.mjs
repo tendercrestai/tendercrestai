@@ -221,6 +221,73 @@ async function loadAnswersLibrary(){
   if(status)status.textContent=total?total+' reusable answer'+(total===1?'':'s')+' across '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.':'No reusable answers yet. Save an approved answer from a project, or write one below.';
  }catch(e){if(status)status.textContent='My answers could not be loaded: '+e.message;}
 }
+// Template gallery + reusable content library (Feature 8): org-level,
+// listed on the dashboard. Templates are built-ins plus the
+// organization's own saved templates; choosing one creates a new draft
+// project pre-filled with that structure. Blocks are per organization,
+// at most 200 entries, and are written here or saved from a draft.
+const BLOCK_TYPES=[['pricing-table','Pricing table'],['signature-block','Signature block'],['multi-column','Multi-column layout'],['product-table','Product table'],['full-width-image','Full-width image'],['standard-section','Standard section']];
+async function loadTemplates(){
+ const host=$('template-gallery-list'),status=$('template-gallery-status');
+ if(!host)return;
+ host.replaceChildren();
+ const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
+ if(!orgs.length){if(status)status.textContent='No organizations yet. Create one in Knowledge base first.';return;}
+ try{
+  let total=0;
+  for(const org of orgs){
+   const data=await api({action:'templateList',orgId:org.org_id});
+   const templates=data.templates||[];total+=templates.length;
+   if(!templates.length)continue;
+   const orgCard=card(host,'Templates · '+org.kb_organizations.name);
+   for(const t of templates){
+    const c=card(orgCard,t.name+' · '+(t.typeLabel||t.type)+(t.orgId?'':' · Built-in'));
+    c.append(node('p',t.sections.length+' section'+(t.sections.length===1?'':'s')+': '+t.sections.map(x=>x.title).join(' · ')));
+    const titleInput=node('input');titleInput.value=t.name+' proposal';titleInput.maxLength=200;titleInput.setAttribute('aria-label','Project title for '+t.name);
+    c.append(titleInput,button('Start a proposal from this template',async()=>{
+     const title=titleInput.value.trim();if(!title){message('Enter a project title first.',true);return;}
+     const created=await api({action:'templateCreate',orgId:org.org_id,templateId:t.id,title});
+     message('Proposal started from '+t.name+'.');await open(created.id);
+    },true));
+   }
+  }
+  if(status)status.textContent=total?total+' template'+(total===1?'':'s')+' across '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.':'No templates yet.';
+ }catch(e){if(status)status.textContent='Templates could not be loaded: '+e.message;}
+}
+async function loadContentLibrary(){
+ const host=$('content-library-list'),status=$('content-library-status');
+ if(!host)return;
+ host.replaceChildren();
+ const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
+ if(!orgs.length){if(status)status.textContent='No organizations yet. Create one in Knowledge base first.';return;}
+ try{
+  let total=0;
+  for(const org of orgs){
+   const data=await api({action:'contentBlockList',orgId:org.org_id});
+   const blocks=data.blocks||[];total+=blocks.length;
+   const orgCard=card(host,'Content library · '+org.kb_organizations.name);
+   orgCard.append(node('p',blocks.length+' of '+(data.limit||200)+' entries.'));
+   for(const b of blocks){
+    const c=card(orgCard,b.name+' · '+(b.typeLabel||b.type));
+    for(const sec of b.content.sections||[])c.append(node('p',sec.title),node('blockquote',sec.text));
+    if(b.content.pricing)c.append(node('p','Carries a pricing table ('+(b.content.pricing.rows||[]).length+' lines) that inserts with the block.'));
+    c.append(button('Delete',async()=>{if(!await askConfirm('Delete library block \"'+b.name+'\"? Drafts that already inserted it keep their text.'))return;await api({action:'contentBlockDelete',orgId:org.org_id,blockId:b.id});await loadContentLibrary();message('Library block deleted.');},true));
+   }
+   const createForm=form(orgCard,'Write a new block',async f=>{
+    const name=f.querySelector('[data-name]').value.trim(),title=f.querySelector('[data-title]').value.trim(),text=f.querySelector('[data-text]').value;
+    if(!name||!title)throw Error('Enter a block name and a section title first.');
+    await api({action:'contentBlockSave',orgId:org.org_id,name,type:f.querySelector('[data-type]').value,content:{sections:[{title,text}]}});
+    await loadContentLibrary();message('Block saved to the content library.');
+   });
+   const nField=field(createForm,'Block name','text','');nField.setAttribute('data-name','');
+   const tField=select(createForm,'Block type',BLOCK_TYPES,'standard-section');tField.setAttribute('data-type','');
+   const sField=field(createForm,'Section title','text','');sField.setAttribute('data-title','');
+   const xField=field(createForm,'Section text','textarea','');xField.setAttribute('data-text','');
+   submit(createForm,'Save block');
+  }
+  if(status)status.textContent=total?total+' library block'+(total===1?'':'s')+' across '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.':'No library blocks yet. Save one from a draft, or write one below.';
+ }catch(e){if(status)status.textContent='Content library could not be loaded: '+e.message;}
+}
 // Gaps report + usage totals (Feature 10): org-level, listed on the
 // dashboard. Gaps are requirements with no accepted evidence across RFP
 // proposals; usage totals count only what exists (shared, viewed, words
@@ -318,7 +385,7 @@ async function loadClientUsage(){
  }catch(e){status.textContent='Client usage could not be loaded: '+e.message;}
 }
 async function open(id){view=await api({action:'get',projectId:id});lastOpenedId=id;history.replaceState(null,'','#'+id);analysis=null;const fromList=!$('dashboard').hidden;$('dashboard').hidden=true;render();if(fromList)$('project').scrollIntoView();message('Saved project loaded.');}
-function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
+function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
 function unresolvedCard(parent){const items=view.unresolved||[];if(!items.length)return;const c=card(parent,'Unresolved traceability items ('+items.length+')');c.append(node('p','Unsupported statements stay visible here until evidence coverage is confirmed and the response is approved. Coverage and response approval are separate: a well-supported requirement can still have an unapproved response.'));for(const item of items.slice(0,10))c.append(node('p',item.stableId+' · '+truncate(item.text,120)+' · '+item.reasons.join('; ')));if(items.length>10)c.append(node('p','Showing 10 of '+items.length+'. Open the Requirements tab for the full list.'));}
@@ -677,11 +744,19 @@ function editor(parent,s){if(featureFlags.intelligence)enhancement.studio(parent
  reviewPanel(parent,s);
  checkerPanel(parent,s);
  sendWizard(parent,s);
+ libraryPanel(parent,s);
  for(const archive of s.archivedResponses||[]){const d=node('details');d.append(node('summary','Previous amendment response · '+archive.archivedAt));d.append(node('p','Read-only historical text. Evidence may be stale. Verify it against current requirements before reuse.'));for(const sec of archive.sections){d.append(node('h4',sec.title),node('pre',sec.text));}parent.append(d);}
  const filter=field(parent,'Filter sections by title','search','');const picker=select(parent,'Section',s.sections.map(x=>[x.id,sectionOptionLabel(x,s)]),s.sections[0]?.id||'');filter.oninput=()=>{const q=filter.value.toLowerCase(),current=picker.value;picker.replaceChildren();for(const x of s.sections.filter(x=>!q||sectionSearchText(x,s).toLowerCase().includes(q)))picker.append(new Option(sectionOptionLabel(x,s),x.id));picker.value=[...picker.options].some(o=>o.value===current)?current:picker.options[0]?.value||'';if(picker.value!==current)show();};const area=node('div');parent.append(area);const show=()=>{area.replaceChildren();const section=s.sections.find(x=>x.id===picker.value);if(!section)return;const c=card(area,section.title);c.dataset.section=section.id;const reqLabels=section.requirementIds.map(id=>{const r=s.requirements.find(x=>x.id===id);return r?.stableId||id;});c.append(node('small',`Revision ${section.revision} · ${section.status} · requirements ${reqLabels.join(', ')}`));const input=field(c,'Proposal text','textarea',section.text);input.className='editor';input.disabled=!canWrite();const save=node('p','Saved');save.className='save-state';save.setAttribute('role','status');c.append(save);let saving=false;
  async function autosave(){if(!dirty||saving)return;const savedText=input.value;saving=true;busy=true;save.textContent='Saving…';try{await mutate('saveSection',{sectionId:section.id,sectionRevision:section.revision,text:savedText});const updated=view.project.state.sections.find(x=>x.id===section.id);Object.assign(section,updated);dirty=input.value!==savedText;save.textContent=dirty?'Unsaved changes':'Saved · revision '+view.project.revision;if(dirty)saveTimer=setTimeout(autosave,900);$('identity').textContent=`Project ${view.project.id} · saved revision ${view.project.revision} · your role: ${view.role}`;}catch(e){save.textContent=e.status===409?'Conflict: your text is preserved here. Copy it, reload the saved version, then reconcile.':'Save failed: '+e.message;save.classList.add('error');message(save.textContent,true);}finally{saving=false;if(!actionQueue.isRunning()){busy=false;actionQueue.drain();}}}
  input.oninput=()=>{dirty=true;save.textContent='Unsaved changes';clearTimeout(saveTimer);saveTimer=setTimeout(autosave,900);};const saveButton=button('Save now',()=>{},true);saveButton.onclick=autosave;const copyButton=button('Copy current text',()=>{},true);copyButton.onclick=async()=>{try{await navigator.clipboard.writeText(input.value);message('Text copied.');}catch{input.select();message('Select and copy your text with the browser controls.');}};c.append(saveButton,copyButton); // Copy is also available via normal text selection when save is blocked.
- if(canWrite()){c.append(button('Generate a section preview',async()=>{const r=await mutate('generate',{sectionId:section.id,requestKey:crypto.randomUUID()});await waitJob(r.job.id);}),button('Request review',async()=>{await mutate('requestReview',{sectionId:section.id});render();message('Review requested.');}));}
+ if(canWrite()){c.append(button('Generate a section preview',async()=>{const r=await mutate('generate',{sectionId:section.id,requestKey:crypto.randomUUID()});await waitJob(r.job.id);}),button('Request review',async()=>{await mutate('requestReview',{sectionId:section.id});render();message('Review requested.');}));
+  const libForm=form(c,'Save this section to the library',async()=>{
+   await api({action:'contentBlockSave',orgId:view.project.org_id,name:libName.value.trim(),type:libType.value,content:{sections:[{title:section.title,text:input.value}]}});
+   message('Section saved to the content library.');
+  });
+  const libName=field(libForm,'Block name','text',section.title),libType=select(libForm,'Block type',BLOCK_TYPES,'standard-section');
+  libName.required=true;submit(libForm,'Save to library');
+ }
  if(canWrite()&&featureFlags.intelligence){const f=form(c,'Optional AI writing assistance',async()=>{if(!consent.checked)throw Error('Confirm the provider data sharing first.');message('Generating AI preview…');const r=await mutate('generate',{sectionId:section.id,requestKey:crypto.randomUUID(),mode:mode.value,consent:true});await waitJob(r.job.id);});const mode=select(f,'Writing action',[['regenerate','Regenerate selected section'],['clarify','Improve clarity'],['shorten','Shorten response'],['expand','Expand response']],'clarify'),lang=select(f,'Draft language',[['en','English'],['es','Español (Spanish)']],s.draftLanguage||'en'),label=node('label'),consent=node('input');lang.onchange=async()=>{await mutate('settings',{title:s.title,company:s.company.name,accent:s.company.accent,draftLanguage:lang.value});message('Draft language saved. New AI previews for this project will use it.');};consent.type='checkbox';consent.checked=aiConsent;consent.onchange=()=>{aiConsent=consent.checked;};label.append(consent,node('span',' Send saved section text, linked requirements and accepted source excerpts to the existing AI provider. Output requires human review.'));f.append(label,node('p','Only the generated draft prose follows this language. Requirement text, evidence and the compliance matrix stay in the source language.'));submit(f,'Generate AI preview');}
  for(const id of section.requirementIds){const r=s.requirements.find(r=>r.id===id);const rt=r.trace||{};c.append(node('p',r.text+' · '+r.support),node('p',`Trace ${r.stableId||r.id} · coverage ${rt.coverage||'not-assessed'} (${rt.coverageSource||'unrecorded'}) · response approval ${((rt.responseApproval||{}).status||'not-approved')}`));for(const e of s.evidence.filter(e=>e.requirementId===id))sources(c,e.citations);}assignment(c,section);};picker.onchange=()=>{if(dirty){message('Save or copy your changes first.',true);picker.value=area.querySelector('article')?.dataset.section||s.sections.find(x=>x.text)?.id;return;}show();};show();}
 function referenceGuidance(parent,s){
@@ -728,6 +803,36 @@ function reviews(parent,s){const team=card(parent,'Explicit project access');for
  const historyCard=card(parent,'Revision comparisons and approval history');let historyPage=0;const historyButton=button('Load revision history',async()=>{const r=await api({action:'history',projectId:view.project.id,page:historyPage});historyPage++;historyButton.textContent=r.revisions.length===25?'Load older revisions':'All available revisions loaded';historyButton.disabled=r.revisions.length<25;for(const x of r.revisions){historyCard.append(button(`Compare revision ${x.revision} · ${x.operation}`,async()=>{const old=await api({action:'revision',projectId:view.project.id,revision:x.revision});const out=card(historyCard,'Then / current');for(const sec of s.sections){const prev=old.revision.state.sections.find(y=>y.id===sec.id);if(prev?.text!==sec.text)out.append(node('h4',sec.title),node('pre','THEN:\n'+(prev?.text||'(not present)')+'\n\nCURRENT:\n'+sec.text));}if(!out.querySelector('pre'))out.append(node('p','No section text changes. Metadata or reviews may differ.'));},true));}});historyCard.append(historyButton);for(const a of view.approvals)historyCard.append(node('p',`Immutable approval snapshot · revision ${a.revision} · ${a.section_id||'final project'} · ${memberLabel(view.members,a.actor_id)}`));const feed=card(parent,'Project activity');for(const e of view.events)feed.append(node('p',formatActivityDate(e.created_at)+' · '+e.action+' · revision '+e.revision+' · '+memberLabel(view.members,e.actor_id)));
  const revSearch=field(parent,'Search section reviews','search',revListQuery);const revStatusFilter=select(parent,'Status',[['','All statuses'],['changes requested','Changes requested'],['approved','Approved']],revListStatus);const revList=node('div');parent.append(revList);const drawReviews=()=>{const filtered=searchListItems(s.sections,revListQuery,x=>sectionSearchText(x,s)).filter(x=>!revListStatus||x.status===revListStatus);const page=paginateList(filtered,revListPage,25);revList.replaceChildren();for(const section of page.items){const c=node('details');c.append(node('summary',section.title+' · '+section.status));revList.append(c);c.append(node('p',section.status+' · section revision '+section.revision),node('blockquote',section.text),node('p',section.reviewReason||''));if(canReview()){const f=form(c,'Review saved text',async()=>{await mutate('reviewSection',{sectionId:section.id,sectionRevision:section.revision,status:status.value,reason:reason.value,confirmEvidence:checked.checked});render();});const status=select(f,'Decision',['changes requested','approved'],section.status),reason=field(f,'Review explanation','textarea');reason.required=true;const l=node('label'),checked=node('input');checked.type='checkbox';l.append(checked,node('span',' I verified factual claims against eligible sources and checked submission instructions.'));f.append(l);submit(f,'Record revision review');}}appendPager(revList,page,p=>{revListPage=p;},drawReviews);};revSearch.oninput=()=>{revListQuery=revSearch.value;revListPage=0;drawReviews();};revStatusFilter.onchange=()=>{revListStatus=revStatusFilter.value;revListPage=0;drawReviews();};drawReviews();}
 
+// Content library picker + save-as-template (Feature 8): insert a block
+// from the organization library into this draft, or save this project's
+// structure as an organization template. Inserted blocks arrive as new
+// draft sections that still go through evidence review.
+function libraryPanel(parent,s){
+ const c=card(parent,'Content library and templates');
+ c.append(node('p','Insert a reusable block into this draft, or save this project structure as a template for the organization. Inserted blocks arrive as new draft sections and still go through evidence review.'));
+ if(!canWrite()){c.append(node('p','Sign in as a writer to insert blocks or save templates.'));return;}
+ const box=node('div');c.append(box);
+ const draw=async()=>{
+  box.replaceChildren(node('p','Loading library blocks…'));
+  try{
+   const data=await api({action:'contentBlockList',orgId:view.project.org_id});
+   const blocks=data.blocks||[];
+   box.replaceChildren();
+   if(!blocks.length){box.append(node('p','No library blocks yet. Save one from a section below, or write one in the Content library on the dashboard.'));}
+   else{
+    const sel=select(box,'Library block',blocks.map(b=>[b.id,b.name+' · '+(b.typeLabel||b.type)]),blocks[0].id);
+    box.append(button('Insert block into this draft',async()=>{await mutate('contentBlockInsert',{blockId:sel.value});render();message('Library block inserted as new draft sections. Review them before accepting.');},true));
+   }
+  }catch(e){box.replaceChildren(node('p','Content library could not be loaded: '+e.message));}
+ };
+ void draw();
+ const f=form(c,'Save this project as a template',async()=>{
+  await mutate('templateSave',{name:name.value.trim(),type:type.value});
+  render();message('Template saved for the organization.');
+ });
+ const name=field(f,'Template name','text',s.title+' template'),type=select(f,'Template type',[['rfp-response','RFP response'],['cover','Cover'],['executive-summary','Executive summary'],['pricing','Pricing'],['terms','Terms']],'rfp-response');
+ name.required=true;submit(f,'Save as template');
+}
 // Evaluator-style proposal reviewer (Feature 2): a deterministic review
 // over the compliance mapping and draft text. No AI call runs here; the
 // review says explicitly where evidence is missing and never assumes a
