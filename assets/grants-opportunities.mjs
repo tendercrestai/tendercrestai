@@ -160,7 +160,13 @@ function renderAssistantResults(d){
   card.append(node('p','Why we matched this grant to you:'));
   const reasons=node('ul');for(const reason of match.reasons)reasons.append(node('li',reason));card.append(reasons);
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';
-  const actions=node('div');actions.className='actions';actions.append(original,grantStartLink(item,'Save to My Grants'));card.append(actions);box.append(card);
+  const start=grantStartLink(item,'Save to My Grants');
+  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
+  // Same stash as the feed card: the detail-stated ceiling rides on the
+  // match item so the Save link carries it to the workspace.
+  if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
+  const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
+  const actions=node('div');actions.className='actions';actions.append(original,start,amounts);card.append(actions);box.append(card);
  }
 }
 $('assistant-description').oninput=()=>{$('assistant-count').textContent=$('assistant-description').value.length+' of 2,000 characters';};

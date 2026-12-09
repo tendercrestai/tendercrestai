@@ -100,12 +100,24 @@ test('feature 1: assistant run end to end over the mocked feed',async()=>{
   const out=await G.assistant({}, {headers:{'x-nf-client-connection-ip':'192.0.2.1'}}, input({answers:{orgType:'Nonprofit',size:'100k+'}}));
   assert.equal(out.matches.length,1);
   assert.equal(out.matches[0].item.id,'1234567');
+  // The detail fetched for scoring carries its ceiling into the match,
+  // so a saved match can carry the Amount to the board.
+  assert.equal(out.matches[0].item.awardCeiling,200000);
+  assert.equal(out.matches[0].item.awardFloor,50000);
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Title matches your words')));
   assert.ok(out.matches[0].reasons.some(r=>r==='Eligibility lists nonprofits'));
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Award ceiling $200,000 is inside your $100k+ band')));
   assert.equal(out.suggestedName,'A shelter and transitional housing program for young');
   assert.equal(out.matches[0].item.title,'Youth housing shelter program');
  }finally{global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}
+});
+
+test('feature 1 fix: assistant match cards offer award amounts, like feed cards',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ const fn=src.match(/function renderAssistantResults\(d\)\{[\s\S]*?\n\}/)[0];
+ assert.ok(fn.includes("node('button','Award amounts and eligibility')"));
+ assert.ok(fn.includes("item.awardCeiling=d.item.awardCeiling"));
+ assert.ok(fn.includes("grantStartLink(item,'Save to My Grants')"));
 });
 
 test('feature 1: migration adds assistant.updated to the pw_commit allowlist and nothing else',()=>{
@@ -481,16 +493,17 @@ test('feature 3: CSV builder exports exactly the filtered rows with nine columns
   {title:'Grant Y, "quoted"',agency:'',grantNotice:'',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount:null,nextTask:null}},
  ];
  const csv=buildGrantsCsv(rows);
+ assert.ok(csv.startsWith('\uFEFF'));
  assert.ok(csv.endsWith('\r\n'));
- const lines=csv.slice(0,-2).split('\r\n');
+ const lines=csv.slice(1,-2).split('\r\n');
  assert.equal(lines.length,3);
  assert.equal(lines[0],'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total');
  assert.equal(lines[1],'Grant X,Fictional Agency Name,123456,Application In Progress,2026-12-15,'+left+',200000,"Write LOI, draft 2 (due 2026-12-01)",1/2');
  assert.equal(lines[2],'"Grant Y, ""quoted""",,,Considering,,,,,0/0');
  // An empty board exports the header only, and a missing pipeline reads
  // as a blank row, never as an error.
- assert.equal(buildGrantsCsv([]),'Title,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
- const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(0,-2).split('\r\n');
+ assert.equal(buildGrantsCsv([]),'\uFEFFTitle,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
+ const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(1,-2).split('\r\n');
  assert.equal(blank[1],'Grant Z,,,,,,,,0/0');
 });
 
@@ -500,6 +513,10 @@ test('feature 3: board and Pipeline card show amount and next task, and the stag
  assert.ok(ws.includes("PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'}"));
  assert.ok(ws.includes("if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)))"));
  assert.ok(ws.includes("if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.type+' · '+pl.nextTask.title"));
+ // Fix 3: blank values render as visible "not stated"/"none" lines, so a
+ // missing amount or task is distinguishable from a broken board.
+ assert.ok(ws.includes("else c.append(node('p','Amount: not stated'))"));
+ assert.ok(ws.includes("else c.append(node('p','Next task: none'))"));
  assert.ok(ws.includes("Award ceiling (USD)"));
  assert.ok(ws.includes("grantAwardCeiling:value"));
  assert.ok(ws.includes("nextPipelineTask(pl.tasks)"));

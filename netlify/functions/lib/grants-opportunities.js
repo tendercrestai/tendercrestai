@@ -365,7 +365,19 @@ function matchAssistant(items, input, detailsById) {
  const details = detailsById && typeof detailsById === 'object' ? detailsById : {};
  const scored = (Array.isArray(items) ? items : []).map(item => scoreAssistantItem(item, norm, details[item.id] || null)).filter(x => x.keywordScore > 0 || x.eligibilityScore > 0 || x.sizeScore > 0);
  scored.sort((a, b) => b.score - a.score || (a.item.deadline || '9999').localeCompare(b.item.deadline || '9999') || b.item.posted.localeCompare(a.item.posted));
- return scored.slice(0, ASSISTANT_MAX_MATCHES).map(({item, score, reasons}) => ({item, score, reasons}));
+ return scored.slice(0, ASSISTANT_MAX_MATCHES).map(({item, score, reasons}) => {
+  // The detail is already fetched for scoring: merge its ceiling and
+  // floor into the returned match, so a saved match carries the award
+  // ceiling to the workspace and the board can show the Amount. Without
+  // this an assistant-saved grant could never carry a ceiling.
+  const merged = {...item};
+  const d = details[item.id];
+  if (d) {
+   if (typeof d.awardCeiling === 'number') merged.awardCeiling = d.awardCeiling;
+   if (typeof d.awardFloor === 'number') merged.awardFloor = d.awardFloor;
+  }
+  return {item: merged, score, reasons};
+ });
 }
 async function assistant(c, event, input) {
  const norm = normalizeAssistantInput(input);

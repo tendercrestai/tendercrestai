@@ -338,7 +338,8 @@ export function buildGrantsCsv(rows) {
       (pl.done ?? 0) + "/" + (pl.total ?? 0),
     ].map(csvCell).join(","));
   }
-  return lines.join("\r\n") + "\r\n";
+  // UTF-8 BOM so Excel opens the file as UTF-8 instead of mojibake.
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 export const BID_FACTOR_LABELS = {
   eligibility: "Eligibility",
