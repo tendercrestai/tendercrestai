@@ -562,7 +562,7 @@ function applyAmendmentChange(s,amendment,change,actor){
   const t=ensureTrace(r);traceHistoryPush(t,{action:'amendment-removal-confirmed',actor,reason:'Removal confirmed in amendment version '+version+'. The requirement and its history are kept in this project.',requirementRevision:r.revision});
  }
 }
-function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,grantAwardCeiling:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
+function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,grantAwardCeiling:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''},pricing:{rows:[],choiceGroups:{}}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
 // A Submission/Attachment/Evaluation requirement is procedural (satisfied
 // by describing how the instruction is met, not by Knowledge Library
 // evidence) only when its text names no substantive company content. The
@@ -726,6 +726,124 @@ function countBlockers(blockers){
 function assessment(s,epoch){
  const factors=[];let numerator=0,denominator=0,known=0;for(const key of Object.keys(s.weights)){const w=s.weights[key];if(!Number.isInteger(w)||w<0||w>100)kb.fail(400,'Weights must be whole numbers from 0 to 100.');denominator+=w;let input=s.bidInputs[key]||{value:'unknown',reason:'No verified input supplied.'};if(input.sources?.some(id=>!s.evidence.some(e=>e.id===id&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution))))input={value:'unknown',reason:'Referenced evidence changed or is no longer eligible.'};if(['yes','partial'].includes(input.value)&&!input.sources?.length&&!input.explicitInput)input={value:'unknown',reason:'Supply eligible evidence or explicitly record this as a human input.'};if(!['yes','partial','no','unknown'].includes(input.value))kb.fail(400,'Invalid bid factor.');const score={yes:100,partial:50,no:0,unknown:0}[input.value];numerator+=w*score;if(input.value!=='unknown')known+=w;factors.push({key,weight:w,value:input.value,score,reason:input.reason||'No rationale supplied.',sources:input.sources||[],assumption:input.assumption===true});}
  if(!denominator)kb.fail(400,'At least one factor weight must be positive.');const hard=s.requirements.filter(r=>!excluded(r)&&r.mandatory==='Yes'&&r.status==='Non-Compliant').map(r=>({requirementId:r.id,reason:r.reviewReason,sources:r.sources}));const unknown=s.requirements.filter(r=>!excluded(r)&&r.mandatory!=='No'&&(r.status!=='Compliant'||r.support!=='supported'||(!procedural(r)&&!activeEvidence(s,r.id).length))).map(r=>r.id);const score=Math.floor(numerator/denominator);const result={recommendation:hard.length?'pass':unknown.length||known<denominator?'review':score>=70?'pursue':score<40?'pass':'review',fitScore:score,knownWeightPercent:Math.floor(100*known/denominator),hardDisqualifiers:hard,unknownRequirements:unknown,factors,nextActions:[...(hard.length?['Resolve explicit eligibility blockers before pursuing.']:[]),...(unknown.length?['Supply evidence and review the listed mandatory requirements.']:[]),...(known<denominator?['Complete unknown fit factors; unknown values contribute zero to the total.']:[])],rulesVersion:'fit-v1',evidenceEpoch:epoch,contentHash:contentHash(s),stale:false,notWinProbability:true};return {...result,inputHash:hash({requirements:s.requirements,evidence:s.evidence,inputs:s.bidInputs,weights:s.weights,rulesVersion:result.rulesVersion})};
+}
+// Interactive pricing tables (Feature 7, Dec 9, 2026): structured line
+// items stored on the project state JSON, like the grant budget. A row
+// is a fixed amount or a percent of the same-billing amount subtotal,
+// billed one-off, monthly, quarterly or annually, with a fixed quantity
+// or a client-set quantity bounded by min/max, an optional flag, a
+// per-row discount percent, and an optional choice group. A choice group
+// with forceChoice requires at least one selected row. Totals are always
+// computed server-side from the saved table plus the recipient's
+// selections; the client never supplies a total. Defaults: optional rows
+// start unselected, a forced-choice group starts with its first row
+// selected, client quantities start at their minimum.
+const PRICING_BILLINGS=['one-off','monthly','quarterly','annually'];
+const PRICING_MAX_ROWS=50,PRICING_MAX_GROUPS=20;
+function pricingState(s){const p=s&&s.pricing&&typeof s.pricing==='object'&&!Array.isArray(s.pricing)?s.pricing:{};return {rows:Array.isArray(p.rows)?p.rows:[],choiceGroups:p.choiceGroups&&typeof p.choiceGroups==='object'&&!Array.isArray(p.choiceGroups)?p.choiceGroups:{}};}
+function normalizePricing(value){
+ if(!value||typeof value!=='object'||Array.isArray(value))kb.fail(400,'Pricing table is missing.');
+ if(!Array.isArray(value.rows)||value.rows.length>PRICING_MAX_ROWS)kb.fail(400,'Enter at most 50 pricing lines.');
+ const ids=new Set();
+ const rows=value.rows.map(r=>{
+  if(!r||typeof r!=='object'||Array.isArray(r))kb.fail(400,'Each pricing line needs a description and an amount.');
+  if(typeof r.id!=='string'||!r.id.trim()||r.id.length>200||ids.has(r.id))kb.fail(400,'Each pricing line needs a unique id up to 200 characters.');
+  ids.add(r.id);
+  const amount=Number(r.amount);
+  if(!Number.isFinite(amount)||amount<0||amount>1000000000)kb.fail(400,'Pricing amounts must be numbers from 0 to 1,000,000,000.');
+  const amountType=r.amountType===undefined||r.amountType===null?'amount':r.amountType;
+  if(!['amount','percent'].includes(amountType))kb.fail(400,'Pricing amount type must be amount or percent.');
+  if(amountType==='percent'&&amount>100)kb.fail(400,'Percent lines must be 0 to 100.');
+  const billing=r.billing===undefined||r.billing===null?'one-off':r.billing;
+  if(!PRICING_BILLINGS.includes(billing))kb.fail(400,'Billing must be one-off, monthly, quarterly or annually.');
+  const quantityMode=r.quantityMode===undefined||r.quantityMode===null?'fixed':r.quantityMode;
+  if(!['fixed','client'].includes(quantityMode))kb.fail(400,'Quantity must be fixed or client-set.');
+  const quantity=Number(r.quantity===undefined||r.quantity===null?1:r.quantity);
+  if(!Number.isFinite(quantity)||quantity<0||quantity>1000000)kb.fail(400,'Quantity must be a number from 0 to 1,000,000.');
+  let quantityMin=null,quantityMax=null;
+  if(quantityMode==='client'){
+   quantityMin=r.quantityMin===undefined||r.quantityMin===null?0:Number(r.quantityMin);
+   quantityMax=r.quantityMax===undefined||r.quantityMax===null?null:Number(r.quantityMax);
+   if(!Number.isFinite(quantityMin)||quantityMin<0||quantityMin>1000000)kb.fail(400,'Client quantity minimum must be a number from 0 to 1,000,000.');
+   if(quantityMax!==null&&(!Number.isFinite(quantityMax)||quantityMax<quantityMin||quantityMax>1000000))kb.fail(400,'Client quantity maximum must be at least the minimum and at most 1,000,000.');
+  }
+  const discount=Number(r.discount===undefined||r.discount===null?0:r.discount);
+  if(!Number.isFinite(discount)||discount<0||discount>100)kb.fail(400,'Discount must be 0 to 100 percent.');
+  const choiceGroup=r.choiceGroup===undefined||r.choiceGroup===null||r.choiceGroup==='' ? null : r.choiceGroup;
+  if(choiceGroup!==null&&(typeof choiceGroup!=='string'||choiceGroup.length>100))kb.fail(400,'Choice group names are up to 100 characters.');
+  return {id:r.id,description:text(r.description,200),amount,amountType,billing,quantity,quantityMode,quantityMin,quantityMax,optional:r.optional===true,discount,choiceGroup};
+ });
+ const cg=value.choiceGroups===undefined||value.choiceGroups===null?{}:value.choiceGroups;
+ if(!cg||typeof cg!=='object'||Array.isArray(cg))kb.fail(400,'Choice groups must be an object.');
+ const names=Object.keys(cg);
+ if(names.length>PRICING_MAX_GROUPS)kb.fail(400,'Enter at most 20 pricing choice groups.');
+ const choiceGroups={};
+ for(const name of names){
+  if(name.length>100)kb.fail(400,'Choice group names are up to 100 characters.');
+  if(!rows.some(r=>r.choiceGroup===name))kb.fail(400,'Choice group "'+name+'" has no pricing lines.');
+  choiceGroups[name]={forceChoice:!!(cg[name]&&cg[name].forceChoice)};
+ }
+ return {rows,choiceGroups};
+}
+function defaultPricingSelections(pricing){
+ const sel={};const groups={};
+ for(const row of pricing.rows){if(row.choiceGroup)(groups[row.choiceGroup]=groups[row.choiceGroup]||[]).push(row);}
+ for(const [name,members] of Object.entries(groups)){if(pricing.choiceGroups[name]&&pricing.choiceGroups[name].forceChoice&&members.length)sel[members[0].id]={selected:true};}
+ for(const row of pricing.rows){if(row.quantityMode==='client')sel[row.id]={...(sel[row.id]||{}),quantity:row.quantityMin===null||row.quantityMin===undefined?1:row.quantityMin};}
+ return sel;
+}
+function pricingTotals(pricing,selections){
+ const p=normalizePricing(pricing);
+ const sel=selections&&typeof selections==='object'&&!Array.isArray(selections)?selections:{};
+ const defaults=defaultPricingSelections(p);
+ const merged={};
+ for(const row of p.rows){
+  const s=sel[row.id]&&typeof sel[row.id]==='object'&&!Array.isArray(sel[row.id])?sel[row.id]:{};
+  let selected;
+  if(row.optional||row.choiceGroup)selected=s.selected===undefined?!!(defaults[row.id]&&defaults[row.id].selected):s.selected===true;
+  else selected=true;
+  let quantity=row.quantity;
+  if(row.quantityMode==='client'){
+   const q=s.quantity===undefined?(defaults[row.id]&&defaults[row.id].quantity)??(row.quantityMin===null||row.quantityMin===undefined?1:row.quantityMin):s.quantity;
+   const n=Number(q);
+   quantity=Number.isFinite(n)?Math.min(row.quantityMax===null||row.quantityMax===undefined?Infinity:row.quantityMax,Math.max(row.quantityMin===null||row.quantityMin===undefined?0:row.quantityMin,n)):(row.quantityMin===null||row.quantityMin===undefined?1:row.quantityMin);
+  }
+  merged[row.id]={selected,quantity};
+ }
+ for(const [name,g] of Object.entries(p.choiceGroups)){
+  if(g.forceChoice){const members=p.rows.filter(r=>r.choiceGroup===name);if(members.length&&!members.some(r=>merged[r.id].selected))kb.fail(400,'Choose at least one option in "'+name+'".');}
+ }
+ const lines=[],subtotalByBilling={};
+ for(const row of p.rows){
+  if(row.amountType!=='amount')continue;
+  if(!merged[row.id].selected){lines.push({rowId:row.id,description:row.description,billing:row.billing,amountType:'amount',included:false,quantity:merged[row.id].quantity,unitAmount:row.amount,discount:row.discount,lineTotal:0});continue;}
+  const lineTotal=row.amount*merged[row.id].quantity*(1-row.discount/100);
+  subtotalByBilling[row.billing]=(subtotalByBilling[row.billing]||0)+lineTotal;
+  lines.push({rowId:row.id,description:row.description,billing:row.billing,amountType:'amount',included:true,quantity:merged[row.id].quantity,unitAmount:row.amount,discount:row.discount,lineTotal});
+ }
+ for(const row of p.rows){
+  if(row.amountType!=='percent')continue;
+  if(!merged[row.id].selected){lines.push({rowId:row.id,description:row.description,billing:row.billing,amountType:'percent',included:false,quantity:merged[row.id].quantity,unitAmount:row.amount,discount:row.discount,lineTotal:0});continue;}
+  const base=subtotalByBilling[row.billing]||0;
+  const lineTotal=base*row.amount/100*(1-row.discount/100);
+  lines.push({rowId:row.id,description:row.description,billing:row.billing,amountType:'percent',included:true,quantity:merged[row.id].quantity,unitAmount:row.amount,discount:row.discount,lineTotal});
+ }
+ const totals={'one-off':0,monthly:0,quarterly:0,annually:0};
+ for(const l of lines)if(l.included)totals[l.billing]+=l.lineTotal;
+ const round=n=>Math.round(n*100)/100;
+ return {lines:lines.map(l=>({...l,lineTotal:round(l.lineTotal)})),totals:Object.fromEntries(Object.entries(totals).map(([k,v])=>[k,round(v)]))};
+}
+function validatePricingSelections(pricing,selections){
+ const p=normalizePricing(pricing);
+ if(!selections||typeof selections!=='object'||Array.isArray(selections))kb.fail(400,'Pricing selections must be an object.');
+ const known=new Set(p.rows.map(r=>r.id));
+ for(const [id,s] of Object.entries(selections)){
+  if(!known.has(id))kb.fail(400,'Unknown pricing line in selections.');
+  if(!s||typeof s!=='object'||Array.isArray(s))kb.fail(400,'Each pricing selection needs selected and quantity fields.');
+  if(s.selected!==undefined&&typeof s.selected!=='boolean')kb.fail(400,'Pricing selection "selected" must be true or false.');
+  if(s.quantity!==undefined){const q=Number(s.quantity);if(!Number.isFinite(q)||q<0)kb.fail(400,'Pricing selection quantity must be a number from 0 up.');}
+ }
+ return pricingTotals(p,selections);
 }
 function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}){
  s=clone(s);const beforeSectionText=new Map(s.sections.map(x=>[x.id,x.text]));const findSection=()=>{const x=s.sections.find(x=>x.id===p.sectionId);if(!x)kb.fail(404,'Section not found.');return x;};
@@ -980,6 +1098,10 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  // justification narrative only. No indirect-cost rates, modular budgets,
  // multi-year schedules or sub-awards. Stored on the project state JSON.
  else if(action==='budget'){if(!Array.isArray(p.rows)||p.rows.length>50)kb.fail(400,'Enter at most 50 budget lines.');const rows=p.rows.map(r=>{if(!r||typeof r!=='object'||Array.isArray(r))kb.fail(400,'Each budget line needs an item and an amount.');const amount=Number(r.amount);if(!Number.isFinite(amount)||amount<0||amount>1000000000)kb.fail(400,'Budget amounts must be numbers from 0 to 1,000,000,000.');return {item:text(r.item,200),amount,note:r.note===undefined?'':text(r.note,500,true)};});s.budget={rows,narrative:p.narrative===undefined?'':text(p.narrative,10000,true),updatedBy:user,updatedAt:new Date().toISOString()};}
+ // Interactive pricing table (Feature 7): the whole table is replaced on
+ // save, like the budget. Validation lives in normalizePricing; totals
+ // are never stored, they are computed server-side on every read.
+ else if(action==='pricing'){s.pricing={...normalizePricing(p),updatedBy:user,updatedAt:new Date().toISOString()};}
  else if(action==='bidDecision'){if(!['pursue','review','pass'].includes(p.decision)||!s.assessment||s.assessment.stale)kb.fail(400,'Run a current assessment before deciding.');s.decision={value:p.decision,reason:text(p.reason,3000),actor:user,assessmentHash:s.assessment.inputHash,createdAt:new Date().toISOString()};}
  else kb.fail(400,'Unknown project operation.');
  if(['reviewEvidence','reviewRequirement'].includes(action)){const req=action==='reviewEvidence'?s.evidence.find(e=>e.id===p.evidenceId)?.requirementId:p.requirementId;for(const section of s.sections.filter(x=>x.requirementIds.includes(req))){section.status='changes requested';section.unverified=true;}}
@@ -988,4 +1110,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};

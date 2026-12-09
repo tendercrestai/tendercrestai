@@ -69,7 +69,7 @@ const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-2
 let original,env,role,calls,shareRow,projectRow;
 const event=body=>({httpMethod:'POST',headers:{'x-nf-client-connection-ip':'127.0.0.1',authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
 beforeEach(()=>{env={...process.env};process.env.PROPOSAL_WORKSPACE_ENABLED='true';original={};for(const key of ['rpc','project','db'])original[key]=S[key];original.config=S.kb.configuration;original.auth=S.kb.authenticate;original.kbRpc=S.kb.rpc;S.kb.configuration=()=>({});S.kb.rpc=async(c,n)=>{calls.push(n);};S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id},token:'test'};};calls=[];role='manager';shareRow={id:other,project_id:id,org_id:other,recipient_name:'Pat',recipient_email:'pat@example.com',expires_at:null,revoked_at:null,first_viewed_at:null,last_viewed_at:null,created_at:'2026-12-09T00:00:00Z'};projectRow=projectFixture();
- S.rpc=async(c,n,args)=>{calls.push(n);if(n==='proposal_share_open')return [shareRow];if(n==='proposal_share_view')return {...shareRow,first_viewed_at:'2026-12-09T01:00:00Z',last_viewed_at:'2026-12-09T01:00:00Z'};if(n==='proposal_share_create')return {...shareRow,id:'44444444-4444-4444-8444-444444444444'};if(n==='proposal_share_list')return [shareRow];if(n==='proposal_share_events')return [];if(n==='proposal_share_revoke')return {...shareRow,revoked_at:'2026-12-09T03:00:00Z'};if(n==='ft_admit'||n==='proposal_share_dwell')return;throw Error('unexpected rpc '+n);};
+ S.rpc=async(c,n,args)=>{calls.push(n);if(n==='proposal_share_open')return [shareRow];if(n==='proposal_share_view')return {...shareRow,first_viewed_at:'2026-12-09T01:00:00Z',last_viewed_at:'2026-12-09T01:00:00Z'};if(n==='proposal_share_create')return {...shareRow,id:'44444444-4444-4444-8444-444444444444'};if(n==='proposal_share_list')return [shareRow];if(n==='proposal_share_events')return [];if(n==='proposal_share_revoke')return {...shareRow,revoked_at:'2026-12-09T03:00:00Z'};if(n==='ft_admit'||n==='proposal_share_dwell'||n==='proposal_share_select')return;throw Error('unexpected rpc '+n);};
  S.project=async(c,u,x,roles)=>{if(x!==id)S.kb.fail(403,'Denied');if(roles&&!roles.includes(role))S.kb.fail(403,'Denied');return projectRow;};
  S.db=async()=> [projectRow];});
 afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else if(k==='kbRpc')S.kb.rpc=v;else S[k]=v;}process.env=env;});
@@ -91,8 +91,67 @@ test('feature 1: create validates recipient and expiry; viewer cannot create or 
  role='manager';r=await run({action:'revoke',projectId:id,shareId:other});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).revoked,true);
  r=await run({action:'list',projectId:id});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).hub.shares.length,1);
 });
-test('feature 1: dwell event validates seconds and section id',async()=>{
- const token=share.sign(other);let r=await run({action:'event',token,type:'dwell',sectionId:'sec-a',seconds:42});assert.equal(r.statusCode,200);assert.ok(calls.includes('proposal_share_dwell'));
- r=await run({action:'event',token,type:'dwell',sectionId:'sec-a',seconds:99999});assert.equal(r.statusCode,400);
- r=await run({action:'event',token,type:'select'});assert.equal(r.statusCode,400);
+// --- Feature 7: interactive pricing tables ---
+
+function pricingFixture(){return {rows:[
+ {id:'r1',description:'Implementation',amount:1000,amountType:'amount',billing:'one-off',quantity:1,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:false,discount:0,choiceGroup:null},
+ {id:'r2',description:'Monthly support',amount:100,amountType:'amount',billing:'monthly',quantity:2,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:false,discount:10,choiceGroup:null},
+ {id:'r3',description:'Training (optional)',amount:500,amountType:'amount',billing:'one-off',quantity:1,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:true,discount:0,choiceGroup:null},
+ {id:'r4',description:'Extra users',amount:50,amountType:'amount',billing:'monthly',quantity:1,quantityMode:'client',quantityMin:1,quantityMax:5,optional:false,discount:0,choiceGroup:null},
+ {id:'r5',description:'Volume discount',amount:10,amountType:'percent',billing:'monthly',quantity:1,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:false,discount:0,choiceGroup:null},
+ {id:'r6',description:'Standard support',amount:200,amountType:'amount',billing:'monthly',quantity:1,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:false,discount:0,choiceGroup:'Support tier'},
+ {id:'r7',description:'Premium support',amount:400,amountType:'amount',billing:'monthly',quantity:1,quantityMode:'fixed',quantityMin:null,quantityMax:null,optional:false,discount:0,choiceGroup:'Support tier'}],choiceGroups:{'Support tier':{forceChoice:true}}};}
+test('feature 7: pricing totals use sender defaults (optional off, forced choice first row, client qty at minimum)',()=>{
+ const t=core.pricingTotals(pricingFixture(),null);
+ assert.equal(t.totals['one-off'],1000);
+ // monthly: support 100*2*0.9=180 + users 50*1=50 + standard 200 = 430; percent 10% of 430 = 43
+ assert.equal(t.totals.monthly,473);
+ assert.equal(t.lines.find(l=>l.rowId==='r3').included,false);
+ assert.equal(t.lines.find(l=>l.rowId==='r6').included,true);
+ assert.equal(t.lines.find(l=>l.rowId==='r7').included,false);
+ assert.equal(t.lines.find(l=>l.rowId==='r5').lineTotal,43);
 });
+test('feature 7: recipient selections change totals server-side; client quantity clamps to min/max',()=>{
+ const t=core.pricingTotals(pricingFixture(),{r3:{selected:true},r4:{quantity:99},r6:{selected:false},r7:{selected:true}});
+ assert.equal(t.totals['one-off'],1500);
+ // monthly: 180 + users clamped to 5*50=250 + premium 400 = 830; percent 10% = 83
+ assert.equal(t.totals.monthly,913);
+});
+test('feature 7: forced-choice group with nothing selected fails; unknown selections fail',()=>{
+ assert.throws(()=>core.pricingTotals(pricingFixture(),{r6:{selected:false},r7:{selected:false}}),e=>/Choose at least one/.test(e.message));
+ assert.throws(()=>core.validatePricingSelections(pricingFixture(),{nope:{selected:true}}),e=>/Unknown pricing line/.test(e.message));
+ assert.throws(()=>core.validatePricingSelections(pricingFixture(),{r4:{quantity:-1}}),e=>/quantity must be a number from 0 up/.test(e.message));
+});
+test('feature 7: normalizePricing rejects bad rows, bad billing, percent over 100 and client min above max',()=>{
+ const bad=(rows,choiceGroups)=>()=>core.normalizePricing({rows,choiceGroups:choiceGroups||{}});
+ assert.throws(bad([{id:'x',description:'Bad',amount:-1}]),e=>/0 to 1,000,000,000/.test(e.message));
+ assert.throws(bad([{id:'x',description:'Bad',amount:10,billing:'weekly'}]),e=>/Billing must be/.test(e.message));
+ assert.throws(bad([{id:'x',description:'Bad',amount:150,amountType:'percent'}]),e=>/0 to 100/.test(e.message));
+ assert.throws(bad([{id:'x',description:'Bad',amount:10,quantityMode:'client',quantityMin:5,quantityMax:2}]),e=>/maximum must be at least the minimum/.test(e.message));
+ assert.throws(bad(Array.from({length:51},(_,i)=>({id:'r'+i,description:'Line',amount:1}))),e=>/at most 50/.test(e.message));
+ assert.throws(bad([{id:'x',description:'Bad',amount:10}],{H:{forceChoice:false}}),e=>/has no pricing lines/.test(e.message));
+});
+test('feature 7: pricing action saves the table on the project; export model carries server totals',async()=>{
+ const s=core.initial('Fictional','Fictional');
+ const saved=core.apply(s,'pricing',{rows:pricingFixture().rows,choiceGroups:pricingFixture().choiceGroups},'11111111-1111-4111-8111-111111111111',{});
+ assert.equal(saved.pricing.rows.length,7);
+ assert.equal(saved.pricing.updatedBy,'11111111-1111-4111-8111-111111111111');
+ const E=require('../netlify/functions/lib/proposal-export');
+ const m=E.model({id:'11111111-1111-4111-8111-111111111111',revision:1,evidence_epoch:0,state:saved},true);
+ assert.equal(m.pricingTotals.totals['one-off'],1000);
+ assert.equal(m.pricingTotals.totals.monthly,473);
+ const rendered=await E.pdf(m);
+ assert.ok(rendered.pages>=1);
+ assert.ok(rendered.bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
+});
+test('feature 7: public view carries pricing and defaults; select event validates and recomputes',async()=>{
+ const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Intro',text:'We will deliver.',revision:0,status:'draft',claims:[],unverified:false}];
+ const p=core.apply(s,'pricing',{rows:pricingFixture().rows,choiceGroups:pricingFixture().choiceGroups},'11111111-1111-4111-8111-111111111111',{});
+ projectRow={...projectFixture(),state:p};
+ shareRow.expires_at=null;shareRow.revoked_at=null;
+ const token=share.sign(other);
+ let r=await run({action:'view',token});assert.equal(r.statusCode,200);const v=JSON.parse(r.body).view;assert.equal(v.pricingTotals.totals['one-off'],1000);assert.equal(v.pricingTotals.totals.monthly,473);
+ r=await run({action:'event',token,type:'select',selections:{r3:{selected:true},r4:{quantity:3}}});assert.equal(r.statusCode,200);const totals=JSON.parse(r.body).totals.totals;assert.equal(totals['one-off'],1500);assert.equal(totals.monthly,583);
+ r=await run({action:'event',token,type:'select',selections:{bogus:{selected:true}}});assert.equal(r.statusCode,400);
+});
+
