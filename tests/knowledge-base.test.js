@@ -170,3 +170,14 @@ test('bootstrap returns the existing organization instead of silently discarding
 test('bootstrap creates an organization when the account owns none',async()=>{settings.foreign=true;const r=await run({action:'bootstrap',name:'New Org'});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).existing,false);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_bootstrap')));});
 test('bootstrap creates an organization when the account is only a member of another organization',async()=>{settings.memberOrg=true;const r=await run({action:'bootstrap',name:'New Org'});assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).existing,false);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_bootstrap')));});
 test('worker records a finish-step failure as save_failed, not embedding_failed',async()=>{settings.finishError=true;const errors=[];const originalError=console.error;console.error=(...args)=>{errors.push(args.join(' '));};const logged=()=>errors.map(line=>{try{return JSON.parse(line);}catch{return null;}}).find(entry=>entry&&entry.event==='knowledge_job_failed');try{const r=await worker.createHandler({embed:async inputs=>inputs.map(()=>vec())})(event({jobId:JOB},{'x-kb-worker-secret':'x'.repeat(48)}));assert.equal(r.statusCode,400);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_fail_job')&&JSON.parse(c.options.body).p_error==='save_failed'));assert.equal(logged().error,'save_failed');}finally{console.error=originalError;}});
+
+test('missing database function or table is named as a setup failure, not a generic outage',async()=>{
+ const config={url:'https://kb-test.invalid',key:'publishable',serviceKey:'server-only'};
+ const missing=async()=>json({code:'PGRST202',message:'Could not find the function public.pw_grant_saved_search_create'},404);
+ await assert.rejects(kb.database(config,'rpc/pw_grant_saved_search_create',{method:'POST',body:{},service:true,fetcher:missing}),e=>{assert.equal(e.status,503);assert.match(e.message,/missing on this deployment/);assert.match(e.message,/database migration/);return true;});
+ const missingTable=async()=>json({code:'PGRST205',message:'Could not find the table public.grant_saved_searches'},404);
+ await assert.rejects(kb.database(config,'grant_saved_searches?select=*',{fetcher:missingTable}),e=>{assert.equal(e.status,503);assert.match(e.message,/missing on this deployment/);return true;});
+ // Any other unmapped error still maps to the generic outage message.
+ const generic=async()=>json({code:'XX000',message:'boom'},500);
+ await assert.rejects(kb.database(config,'rpc/other',{method:'POST',body:{},service:true,fetcher:generic}),e=>{assert.equal(e.status,503);assert.equal(e.message,'Knowledge data is temporarily unavailable.');return true;});
+});

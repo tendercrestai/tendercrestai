@@ -197,7 +197,9 @@ async function authedCall(name,body){
  const {data}=await client.auth.getSession();
  const token=data?.session?.access_token;
  if(!token)throw Error('Sign in to save searches.');
- const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+ // A hung function used to leave "Saving this search…" on screen
+ // indefinitely: bound the call like the 25 s timeout in free-tools api().
+ const r=await fetch('/.netlify/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body),signal:AbortSignal.timeout(25000)});
  let d;try{d=await r.json();}catch{throw Error('The service did not respond. Try again.');}
  if(!r.ok)throw Error(d.error||'Request failed.');
  return d;
@@ -257,8 +259,11 @@ $('saved-search-save').onclick=async()=>{
  $('saved-search-status').textContent='Saving this search…';
  try{
   await authedCall('proposals',{action:'savedSearchCreate',orgId,name,keyword,filters:savedSearchFilters()});
-  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
   $('saved-search-name').value='';
   await loadSavedSearches();
+  // The success text is set after the list reload: a failed reload used
+  // to overwrite it with the list error, so a saved search looked like
+  // nothing happened.
+  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
  }catch(error){$('saved-search-status').textContent=error.message;}
 };

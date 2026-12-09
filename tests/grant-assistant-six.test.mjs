@@ -738,6 +738,20 @@ test('feature 5: no migration is needed for pw_commit, and the daily schedule is
  assert.match(toml,/\[functions\."grant-alerts-scheduled"\]\n  schedule = "0 15 \* \* \*"/);
 });
 
+test('feature 5 fix: the save success message survives a failed list reload, and the call is bounded',()=>{
+ const src=readFileSync(new URL('../assets/grants-opportunities.mjs',import.meta.url),'utf8');
+ // The success text is set after the post-save list reload, never
+ // before it: a failed reload used to overwrite it with the list error,
+ // so a saved search looked like nothing happened.
+ const save=src.match(/\$\('saved-search-save'\)\.onclick=async\(\)=>\{[\s\S]*?\n\};/)[0];
+ assert.ok(save.indexOf("await loadSavedSearches();")<save.indexOf('Saved search "'));
+ assert.ok(save.includes("await loadSavedSearches();\n  // The success text is set after the list reload"));
+ // authedCall is bounded like the 25 s timeout in free-tools api(), so
+ // a hung function cannot leave "Saving this search…" up forever.
+ const call=src.match(/async function authedCall\(name,body\)\{[\s\S]*?\n\}/)[0];
+ assert.ok(call.includes('AbortSignal.timeout(25000)'));
+});
+
 function alertHarness(over={}){
  const state={
   orgs:[{id:'22222222-2222-4222-8222-222222222222',grant_reminders_enabled:true}],
