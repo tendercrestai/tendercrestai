@@ -266,9 +266,10 @@ test('feature 2: dossier returns ceiling, floor, eligibility and USAspending his
   assert.equal(s.calls.filter(c=>c.url===G.DETAIL_URL).length,1);
   // The 24-hour cache write went through ft_cache_put_ttl, not the 1-hour put.
   assert.equal(s.ttlPuts.length,1);assert.equal(s.ttlPuts[0].p_hours,24);
-  // Detail admits under the feed kind; dossier history admits under its
-  // own kind so dossier opens stop starving the feed budget.
-  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants','grants-dossier']);
+  // One admission per dossier action: the detail admits under the feed
+  // kind, and the history step admits nothing of its own, so a dossier
+  // click can no longer burn a second admission from the budget.
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants']);
   assert.ok(s.admissions.every(p=>p.p_limit===10&&p.p_global===50));
   // A repeat open serves the cached history and re-queries nothing.
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
@@ -319,23 +320,53 @@ test('feature 2 fix: a failed history step degrades to detail-only, never a fail
  const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
  const mockRpc=kb.rpc,mockDb=F.db;
  try{
-  // The dossier-history admission throws (budget exhausted, or the
-  // grants-dossier kind before its migration is applied): the detail
+  // The history step performs no ft_admit of its own: a dossier call on
+  // a cold cache admits exactly once (the detail admission under
+  // 'grants'), even when the history lookup itself fails, and the detail
   // still renders with history honestly marked unavailable.
-  kb.rpc=async(c,name,p)=>{if(name==='ft_admit'&&p.p_kind==='grants-dossier')throw Object.assign(Error('Free tool limit reached.'),{status:429});return mockRpc(c,name,p);};
+  s.usaFail=true;
   const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(d.agency,'Fictional Agency Name');
   assert.equal(d.awardCeiling,200000);assert.equal(d.awardFloor,5000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
   assert.equal(d.history.available,false);
   assert.match(d.history.reason,/Funder history unavailable right now/);
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants']);
   // A cache-read blip is a miss, never a failed dossier: the fetch
   // below still runs and history comes back available.
-  kb.rpc=mockRpc;
+  s.usaFail=false;
   F.db=async()=>{throw Error('cache read failed');};
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(again.history.available,true);
   assert.equal(again.history.totalObligations,600);
  }finally{kb.rpc=mockRpc;F.db=mockDb;h.restore();}
+});
+
+test('feature 2 fix: sub-agency names map to their USAspending top-tier agency',()=>{
+ assert.equal(D.topTierAgency('Administration for Children and Families'),'Department of Health and Human Services');
+ assert.equal(D.topTierAgency('National Institutes of Health'),'Department of Health and Human Services');
+ assert.equal(D.topTierAgency('Office of Fair Housing and Equal Opportunity'),'Department of Housing and Urban Development');
+ assert.equal(D.topTierAgency('National Science Foundation'),'National Science Foundation');
+ assert.equal(D.topTierAgency('U.S. Geological Survey'),'Department of the Interior');
+ assert.equal(D.topTierAgency('  administration for children and families  '),'Department of Health and Human Services');
+ // An unmapped name passes through unchanged, so a new or renamed agency
+ // never breaks the lookup; it just falls back to the honest no-awards message.
+ assert.equal(D.topTierAgency('Fictional Agency Name'),'Fictional Agency Name');
+ const body=D.buildUsaspendingBody('Administration for Children and Families',D.fiscalWindow(new Date('2026-12-08T00:00:00Z')));
+ assert.equal(body.filters.agencies[0].name,'Department of Health and Human Services');
+ assert.equal(D.buildUsaspendingCountBody('National Institutes of Health',D.fiscalWindow(new Date('2026-12-08T00:00:00Z'))).filters.agencies[0].name,'Department of Health and Human Services');
+});
+
+test('feature 2 fix: a sub-agency grant queries USAspending under its top-tier agency',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.detail=dossierDetailFixture({synopsis:{...dossierDetailFixture().synopsis,agencyName:'Administration for Children and Families'}});
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Administration for Children and Families');
+  assert.equal(d.history.available,true);
+  const usa=s.calls.filter(c=>c.url===D.USASPENDING_URL);
+  assert.equal(usa.length,1);
+  assert.equal(usa[0].body.filters.agencies[0].name,'Department of Health and Human Services');
+ }finally{h.restore();}
 });
 
 test('feature 2 fix: migration adds the grants-dossier admission kind and nothing else',()=>{

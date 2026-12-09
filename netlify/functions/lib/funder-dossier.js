@@ -47,11 +47,126 @@ function fiscalWindow(now) {
 function fiscalLabel(window) {
  return 'fiscal years ' + window.fiscalYears.join(', ');
 }
+// Grants.gov names are often sub-agencies (Administration for
+// Children and Families under HHS, National Institutes of Health under
+// HHS); USAspending only matches its exact top-tier agency name and
+// returns HTTP 200 with an empty result set for a non-top-tier name,
+// which the panel then reports honestly as "no awards found". Map the
+// common sub-agency names to their USAspending top-tier agency before
+// querying, so those grants show history instead of an empty result.
+// Keys are normalized the same way topTierAgency normalizes its input
+// (lowercase, no periods, single spaces); an unmapped name passes
+// through unchanged, so a new or renamed agency never breaks the
+// lookup, it just falls back to the honest no-awards message.
+const SUB_AGENCY_TO_TOP_TIER = {
+ 'administration for children and families': 'Department of Health and Human Services',
+ 'national institutes of health': 'Department of Health and Human Services',
+ 'centers for disease control and prevention': 'Department of Health and Human Services',
+ 'food and drug administration': 'Department of Health and Human Services',
+ 'substance abuse and mental health services administration': 'Department of Health and Human Services',
+ 'health resources and services administration': 'Department of Health and Human Services',
+ 'agency for healthcare research and quality': 'Department of Health and Human Services',
+ 'indian health service': 'Department of Health and Human Services',
+ 'centers for medicare and medicaid services': 'Department of Health and Human Services',
+ 'office of the assistant secretary for health': 'Department of Health and Human Services',
+ 'administration for community living': 'Department of Health and Human Services',
+ 'administration for strategic preparedness and response': 'Department of Health and Human Services',
+ 'national institute of standards and technology': 'Department of Commerce',
+ 'national oceanic and atmospheric administration': 'Department of Commerce',
+ 'economic development administration': 'Department of Commerce',
+ 'census bureau': 'Department of Commerce',
+ 'us census bureau': 'Department of Commerce',
+ 'international trade administration': 'Department of Commerce',
+ 'minority business development agency': 'Department of Commerce',
+ 'national telecommunications and information administration': 'Department of Commerce',
+ 'geological survey': 'Department of the Interior',
+ 'us geological survey': 'Department of the Interior',
+ 'bureau of land management': 'Department of the Interior',
+ 'national park service': 'Department of the Interior',
+ 'fish and wildlife service': 'Department of the Interior',
+ 'us fish and wildlife service': 'Department of the Interior',
+ 'bureau of reclamation': 'Department of the Interior',
+ 'bureau of indian affairs': 'Department of the Interior',
+ 'office of surface mining reclamation and enforcement': 'Department of the Interior',
+ 'federal emergency management agency': 'Department of Homeland Security',
+ 'us citizenship and immigration services': 'Department of Homeland Security',
+ 'us customs and border protection': 'Department of Homeland Security',
+ 'transportation security administration': 'Department of Homeland Security',
+ 'us coast guard': 'Department of Homeland Security',
+ 'cybersecurity and infrastructure security agency': 'Department of Homeland Security',
+ 'federal aviation administration': 'Department of Transportation',
+ 'federal highway administration': 'Department of Transportation',
+ 'federal transit administration': 'Department of Transportation',
+ 'national highway traffic safety administration': 'Department of Transportation',
+ 'federal railroad administration': 'Department of Transportation',
+ 'maritime administration': 'Department of Transportation',
+ 'office of energy efficiency and renewable energy': 'Department of Energy',
+ 'office of science': 'Department of Energy',
+ 'national nuclear security administration': 'Department of Energy',
+ 'office of fossil energy and carbon management': 'Department of Energy',
+ 'advanced research projects agency-energy': 'Department of Energy',
+ 'employment and training administration': 'Department of Labor',
+ 'occupational safety and health administration': 'Department of Labor',
+ 'wage and hour division': 'Department of Labor',
+ 'bureau of labor statistics': 'Department of Labor',
+ 'mine safety and health administration': 'Department of Labor',
+ 'farm service agency': 'Department of Agriculture',
+ 'natural resources conservation service': 'Department of Agriculture',
+ 'forest service': 'Department of Agriculture',
+ 'rural development': 'Department of Agriculture',
+ 'national institute of food and agriculture': 'Department of Agriculture',
+ 'animal and plant health inspection service': 'Department of Agriculture',
+ 'food and nutrition service': 'Department of Agriculture',
+ 'agricultural marketing service': 'Department of Agriculture',
+ 'office of justice programs': 'Department of Justice',
+ 'national institute of justice': 'Department of Justice',
+ 'office on violence against women': 'Department of Justice',
+ 'bureau of justice assistance': 'Department of Justice',
+ 'office for victims of crime': 'Department of Justice',
+ 'drug enforcement administration': 'Department of Justice',
+ 'federal bureau of investigation': 'Department of Justice',
+ 'office of elementary and secondary education': 'Department of Education',
+ 'office of postsecondary education': 'Department of Education',
+ 'institute of education sciences': 'Department of Education',
+ 'office of special education and rehabilitative services': 'Department of Education',
+ 'office of career technical and adult education': 'Department of Education',
+ 'office of public and indian housing': 'Department of Housing and Urban Development',
+ 'office of community planning and development': 'Department of Housing and Urban Development',
+ 'office of fair housing and equal opportunity': 'Department of Housing and Urban Development',
+ 'office of housing': 'Department of Housing and Urban Development',
+ 'federal housing administration': 'Department of Housing and Urban Development',
+ 'office of policy development and research': 'Department of Housing and Urban Development',
+ 'veterans health administration': 'Department of Veterans Affairs',
+ 'veterans benefits administration': 'Department of Veterans Affairs',
+ 'national cemetery administration': 'Department of Veterans Affairs',
+ 'bureau of educational and cultural affairs': 'Department of State',
+ 'bureau of population refugees and migration': 'Department of State',
+ 'bureau of democracy human rights and labor': 'Department of State',
+ 'defense advanced research projects agency': 'Department of Defense',
+ 'office of the secretary of defense': 'Department of Defense',
+ 'us army': 'Department of Defense',
+ 'department of the army': 'Department of Defense',
+ 'us navy': 'Department of Defense',
+ 'department of the navy': 'Department of Defense',
+ 'us air force': 'Department of Defense',
+ 'department of the air force': 'Department of Defense',
+ 'us marine corps': 'Department of Defense',
+ 'defense logistics agency': 'Department of Defense',
+ 'internal revenue service': 'Department of the Treasury',
+ 'community development financial institutions fund': 'Department of the Treasury',
+};
+function normalizeAgencyName(value) {
+ return String(value || '').trim().toLowerCase().replace(/\./g, '').replace(/\s+/g, ' ');
+}
+function topTierAgency(agency) {
+ if (typeof agency !== 'string' || !agency.trim()) return agency;
+ return SUB_AGENCY_TO_TOP_TIER[normalizeAgencyName(agency)] || agency.trim();
+}
 function buildFilters(agency, window) {
  return {
   time_period: [{start_date: window.startDate, end_date: window.endDate}],
   award_type_codes: [...GRANT_AWARD_TYPE_CODES],
-  agencies: [{type: 'awarding', tier: 'toptier', name: agency}],
+  agencies: [{type: 'awarding', tier: 'toptier', name: topTierAgency(agency)}],
  };
 }
 function buildUsaspendingBody(agency, window, page, order) {
@@ -213,4 +328,4 @@ async function fetchFunderHistory(agency, window) {
  if (!complete) history.awardsIncluded = rows.length;
  return history;
 }
-module.exports = {USASPENDING_URL, USASPENDING_COUNT_URL, GRANT_AWARD_TYPE_CODES, DOSSIER_FIELDS, DOSSIER_SOURCE, DOSSIER_PAGE_SIZE, DOSSIER_MAX_PAGES, DOSSIER_TIMEOUT_MS, fiscalWindow, fiscalLabel, buildUsaspendingBody, buildUsaspendingCountBody, normalizeUsaspendingRow, medianOf, aggregateAwards, medianPositions, fetchFunderHistory};
+module.exports = {USASPENDING_URL, USASPENDING_COUNT_URL, GRANT_AWARD_TYPE_CODES, DOSSIER_FIELDS, DOSSIER_SOURCE, DOSSIER_PAGE_SIZE, DOSSIER_MAX_PAGES, DOSSIER_TIMEOUT_MS, SUB_AGENCY_TO_TOP_TIER, topTierAgency, fiscalWindow, fiscalLabel, buildUsaspendingBody, buildUsaspendingCountBody, normalizeUsaspendingRow, medianOf, aggregateAwards, medianPositions, fetchFunderHistory};
