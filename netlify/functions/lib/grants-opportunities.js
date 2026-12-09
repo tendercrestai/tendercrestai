@@ -198,17 +198,17 @@ async function detail(c, event, value) {
 // applied. The cache key carries the fiscal years, so a new fiscal
 // window never reuses last year's history.
 const DOSSIER_CACHE_HOURS = 24;
-// Dossier history admits under its own kind, 'grants-dossier', with the
-// same budget as the feed (10 per IP, 50 shared per UTC day) instead of
-// sharing the 'grants' kind: a cold dossier open used to burn two
-// admissions from the feed budget (detail miss + history miss), so
-// dossier opens could starve the feed. The kind needs the
-// 20261208050000_ft_admit_grants_dossier migration; until it is applied
-// the admission throws and dossier() degrades to detail-only history,
-// never to a failed panel.
-const DOSSIER_ADMIT_KIND = 'grants-dossier';
+// Dossier history admits exactly once per dossier action, through the
+// detail() call in the same action: dossierHistory() performs no
+// ft_admit of its own. (It used to admit a second time under the
+// 'grants-dossier' kind; one assistant run plus a few dossier clicks
+// could then exhaust the small shared daily budget, so the second
+// admission is gone. The 20261208050000 migration that added the kind
+// stays applied and harmless.) The 24-hour ft_cache history cache
+// (ft_cache_put_ttl) is kept, and the cache key uses the mapped
+// top-tier agency name so sub-agency spellings share one entry.
 async function dossierHistory(c, event, agency, window) {
- const key = F.mac('grants:dossier:' + agency + ':' + window.fiscalYears.join('-'));
+ const key = F.mac('grants:dossier:' + D.topTierAgency(agency) + ':' + window.fiscalYears.join('-'));
  let rows;
  try {
   rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
@@ -217,7 +217,6 @@ async function dossierHistory(c, event, agency, window) {
   rows = [];
  }
  if (rows[0]) return {...rows[0].body, cached: true};
- await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: DOSSIER_ADMIT_KIND, p_limit: 10, p_global: 50});
  let history;
  try {
   history = await D.fetchFunderHistory(agency, window);

@@ -21,6 +21,15 @@ function structureSuggestionFor(state,adapters){
  }catch(e){console.error(JSON.stringify({event:'structure_suggestion_failed',error:String(e&&e.message||e)}));return null;}
 }
 function expected(payload,p){if(!Number.isSafeInteger(payload.revision)||payload.revision!==p.revision||payload.evidenceEpoch!==p.evidence_epoch)kb.fail(409,'This proposal changed. Reload saved changes before retrying.');}
+// Org-scoped template/library reads and writes go through the service
+// key (proposal_templates and proposal_content_blocks are service-role
+// only, like proposal_followups), so membership is checked explicitly
+// here: the caller must hold an active membership in the organization,
+// whatever the caller sends.
+async function requireOrgMember(config,user,orgId){
+ const rows=await S.db(config,'kb_memberships?org_id=eq.'+kb.uuid(orgId)+'&user_id=eq.'+user.id+'&active=eq.true&select=user_id');
+ if(!rows.length)kb.fail(403,'Organization access was removed.');
+}
 // Answer-lookup query for one requirement: the requirement's complete
 // source sentence, when it can be restored from the project's stored RFP
 // analysis (see core.restoreRequirementSentence). A stored requirement text
@@ -78,6 +87,52 @@ function createHandler(adapters={}){return async event=>{
   // permissive policy; they are scoped to the same project ids. No
   // pw_commit change: nothing is saved here.
   if(action==='gaps'||action==='usage'){kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);const projects=await kb.database(config,'pw_projects?org_id=eq.'+orgId+'&select=id,org_id,title,created_at,state&order=updated_at.desc&limit='+require('./lib/proposal-gaps').PROJECT_LIMIT,{token});const gapsLib=require('./lib/proposal-gaps');if(action==='gaps')return kb.reply(200,gapsLib.computeGaps(projects));const ids=[...new Set((Array.isArray(projects)?projects:[]).map(p=>p.id).filter(id=>typeof id==='string'))];let shares=[];for(let i=0;i<ids.length;i+=100)shares.push(...await S.db(config,'proposal_shares?project_id=in.('+ids.slice(i,i+100).join(',')+')&select=project_id,first_viewed_at'));return kb.reply(200,gapsLib.computeUsage(projects,shares));}
+  // Template gallery + reusable content library (Feature 8): org-scoped,
+  // so they run before the project load below. Templates are built-ins
+  // (org_id null) plus the organization's own saved templates; blocks are
+  // per organization with a 200-entry cap matching the grant answers
+  // library. No pw_commit change: templates and blocks live in their own
+  // tables, not in project state — only the insert below commits state,
+  // as 'section.saved'.
+  if(action==='templateList'){kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);const rows=await S.db(config,'proposal_templates?select=id,org_id,name,type,structure,created_at&or=(org_id.is.null,org_id.eq.'+orgId+')&order=created_at.asc&limit=100');return kb.reply(200,{templates:(Array.isArray(rows)?rows:[]).map(r=>require('./lib/proposal-templates').toTemplate(r))});}
+  if(action==='templateCreate'){
+   kb.exact(data,['action','orgId','templateId','title']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);
+   // "Start from an uploaded file" is the existing RFP upload flow, not
+   // a template: the workspace gallery links to it instead of calling
+   // this action. This action only starts from a gallery template.
+   const rows=await S.db(config,'proposal_templates?id=eq.'+kb.uuid(data.templateId)+'&select=id,org_id,name,type,structure,created_at');
+   const template=rows[0];
+   if(!template||(template.org_id!==null&&template.org_id!==orgId))kb.fail(404,'Template is not available to this organization.');
+   const T=require('./lib/proposal-templates');
+   const title=core.text(data.title,200);
+   const state=core.initial(title,template.name,false);
+   state.sections=T.sectionsFromTemplate(T.structureFromTemplate(template),user.id);
+   const id=await S.rpc(config,'create',{p_org:orgId,p_user:user.id,p_title:state.title,p_state:state});
+   return kb.reply(200,{id});
+  }
+  if(action==='contentBlockList'){kb.exact(data,['action','orgId','query']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);const rows=await S.db(config,'proposal_content_blocks?org_id=eq.'+orgId+'&select=id,org_id,name,type,content,created_at,updated_at&order=updated_at.desc&limit=200');const L=require('./lib/proposal-library');const blocks=(Array.isArray(rows)?rows:[]).map(r=>L.toBlock(r));return kb.reply(200,{blocks:data.query?L.matchBlocks(data.query,blocks):blocks,total:blocks.length,limit:L.LIBRARY_LIMIT});}
+  if(action==='contentBlockSave'){
+   kb.exact(data,['action','orgId','name','type','content']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);
+   const L=require('./lib/proposal-library');const block=L.normalizeBlock({name:data.name,type:data.type,content:data.content});
+   const existing=await S.db(config,'proposal_content_blocks?org_id=eq.'+orgId+'&select=id&limit=201');
+   if(existing.length>=L.LIBRARY_LIMIT)kb.fail(400,'At most 200 library entries per organization.');
+   const rows=await S.db(config,'proposal_content_blocks',{method:'POST',body:{org_id:orgId,name:block.name,type:block.type,content:block.content}});
+   return kb.reply(200,{block:L.toBlock(Array.isArray(rows)?rows[0]:rows)});
+  }
+  if(action==='contentBlockDelete'){kb.exact(data,['action','orgId','blockId']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);await S.db(config,'proposal_content_blocks?id=eq.'+kb.uuid(data.blockId)+'&org_id=eq.'+orgId,{method:'DELETE'});return kb.reply(200,{deleted:true});}
+  // Approval inbox (Feature 9): pending approvals where the caller is
+  // the named approver. Org-scoped, so it runs before the project load
+  // below. The caller sees only their own pending rows.
+  if(action==='approvalInbox'){
+   kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);await requireOrgMember(config,user,orgId);
+   const rows=await S.db(config,'proposal_approvals?org_id=eq.'+orgId+'&approver_id=eq.'+user.id+'&status=eq.pending&select=id,project_id,org_id,approver_id,submitted_by,note,status,comment,submitted_revision,created_at&order=created_at.desc&limit=50');
+   const list=Array.isArray(rows)?rows:[];
+   const ids=[...new Set(list.map(r=>r.project_id))];
+   const titles={};
+   if(ids.length){const projects=await S.db(config,'pw_projects?id=in.('+ids.map(encodeURIComponent).join(',')+')&select=id,title');for(const pr of (Array.isArray(projects)?projects:[]))titles[pr.id]=pr.title;}
+   const A=require('./lib/proposal-approval');
+   return kb.reply(200,{approvals:list.map(r=>({...A.toApproval(r),projectTitle:titles[r.project_id]||'Proposal'}))});
+  }
   const readActions=['browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport'];const p=await S.project(config,user,data.projectId,(readActions.includes(action)||upgrade.READ.has(action))?undefined:writable);const memberRows=await S.members(config,p,user),me=memberRows.find(m=>m.user_id===user.id);if(!me)kb.fail(403,'Project access was removed.');const reviewer=['manager','reviewer'].includes(me.role)&&['owner','reviewer'].includes(me.orgRole);
   const enhanced=await upgrade.handle(data,{config,user,p,me,reviewer,expected});if(enhanced)return enhanced;
   if(action==='referenceGuidance'){
@@ -108,6 +163,85 @@ function createHandler(adapters={}){return async event=>{
   }
   expected(data,p);
   if(['saveSection','acceptDraft','generate','requestReview'].includes(action)){const section=p.state.sections.find(s=>s.id===data.sectionId);if(me.role==='author'&&section?.authorId&&section.authorId!==user.id)kb.fail(403,'This section is assigned to another author.');}
+  if(action==='sentenceShred'){
+   // Sentence-level compliance shred (Feature 3): a classification pass
+   // over the stored RFP analysis. The rows are saved on the project
+   // state, so the Requirements-tab view and the sentence-shred.xlsx in
+   // the export package read the same saved shred. Re-running replaces
+   // the saved shred; the compliance matrix is untouched.
+   kb.exact(data,['action','projectId','revision','evidenceEpoch']);S.enabled('evidence');
+   if(!p.state.analysis||!p.state.analysis.id)kb.fail(409,'Shred an RFP into this project first.');
+   const prior=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(p.state.analysis.id)})});
+   if(prior.statusCode!==200)kb.fail(409,'The stored RFP analysis could not be loaded.');
+   const w=JSON.parse(prior.body);
+   const segments=(w.analysis.documents||[]).flatMap(d=>(d.segments||[]).map(s=>({...s,document:d.name})));
+   const shred=require('./lib/sentence-shred').shredSentences(segments,w.analysis.documents,p.state.requirements);
+   const state=structuredClone(p.state);
+   state.sentenceShred={at:new Date().toISOString(),analysisId:w.analysis.id,by:user.id,rows:shred.rows,truncated:shred.truncated,counts:shred.counts};
+   const saved=await S.commit(config,user,p,state,'sentence.shredded');
+   return kb.reply(200,await S.workspace(config,user,saved));
+  }
+  if(action==='templateSave'){
+   // Save this project's structure as an organization template: the
+   // section titles and starter text only — no requirements, evidence,
+   // pricing totals or approval state travel with it.
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','name','type']);
+   const T=require('./lib/proposal-templates');
+   const template=T.normalizeTemplate({name:data.name,type:data.type,sections:T.structureFromSections(p.state.sections).sections});
+   const rows=await S.db(config,'proposal_templates',{method:'POST',body:{org_id:p.org_id,name:template.name,type:template.type,structure:{sections:template.sections}}});
+   return kb.reply(200,{template:T.toTemplate(Array.isArray(rows)?rows[0]:rows)});
+  }
+  if(action==='contentBlockInsert'){
+   // Insert one library block into this draft. The lookup is
+   // permission-enforced the same way insertLibraryAnswer is: only a
+   // block from this project's organization can be inserted, whatever
+   // the caller sends. The insert commits as 'section.saved' through
+   // the existing insertContentBlock core action, so the new sections
+   // still go through evidence review; nothing bypasses it.
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','blockId']);S.enabled('builder');
+   const rows=await S.db(config,'proposal_content_blocks?id=eq.'+kb.uuid(data.blockId)+'&org_id=eq.'+p.org_id+'&select=id,org_id,name,type,content');
+   const found=rows[0];
+   if(!found)kb.fail(404,'Library block is not available to this project.');
+   const L=require('./lib/proposal-library');
+   const block=L.toBlock(found);
+   const state=core.apply(p.state,'insertContentBlock',{block:{sections:block.content.sections,pricing:block.content.pricing||null}},user.id,{reviewer,members:memberRows,evidenceEpoch:p.evidence_epoch});
+   const saved=await S.commit(config,user,p,state,'section.saved');
+   return kb.reply(200,await S.workspace(config,user,saved));
+  }
+  // Approval as a workflow step (Feature 9). Submit creates one row per
+  // chosen approver; the project status becomes "In review" as derived
+  // from those rows. Approval is a status and a record, not a lock: the
+  // author can still edit while in review, and the commit hook marks a
+  // pending approval outdated on the next saved edit. A re-submission
+  // supersedes a still-pending earlier submission, so only one
+  // submission is ever in review at a time. Neither action commits
+  // project state, so neither needs a pw_commit operation — and neither
+  // can trip the outdated hook on itself. This touches only the draft
+  // view, the tracking hub and the dashboard inbox; the Reviews tab
+  // team-review flow, finalApprove and the consultant workspace are
+  // left alone (see proposal-approval.js).
+  if(action==='approvalSubmit'){
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','approverIds','note']);
+   const A=require('./lib/proposal-approval');
+   const submit=A.normalizeApprovalSubmit({approverIds:data.approverIds,note:data.note},memberRows);
+   await S.db(config,'proposal_approvals?project_id=eq.'+p.id+'&status=eq.pending',{method:'PATCH',body:{status:'outdated',updated_at:new Date().toISOString()}});
+   for(const approverId of submit.approverIds){
+    await S.db(config,'proposal_approvals',{method:'POST',body:{project_id:p.id,org_id:p.org_id,approver_id:approverId,submitted_by:user.id,note:submit.note,status:'pending',comment:'',submitted_revision:p.revision}});
+   }
+   return kb.reply(200,await S.workspace(config,user,p));
+  }
+  if(action==='approvalDecide'){
+   kb.exact(data,['action','projectId','revision','evidenceEpoch','approvalId','decision','comment']);
+   const A=require('./lib/proposal-approval');
+   const rows=await S.db(config,'proposal_approvals?id=eq.'+kb.uuid(data.approvalId)+'&project_id=eq.'+p.id+'&select=*');
+   const row=rows[0];
+   if(!row)kb.fail(404,'Approval not found.');
+   if(row.approver_id!==user.id)kb.fail(403,'Only the named approver can decide this approval.');
+   if(row.status!=='pending')kb.fail(409,'This approval was already decided or marked outdated.');
+   const decision=A.normalizeApprovalDecision({decision:data.decision,comment:data.comment});
+   await S.db(config,'proposal_approvals?id=eq.'+row.id+'&project_id=eq.'+p.id,{method:'PATCH',body:{status:decision.decision,comment:decision.comment,decided_at:new Date().toISOString(),updated_at:new Date().toISOString()}});
+   return kb.reply(200,await S.workspace(config,user,p));
+  }
   if(action==='import'){
    kb.exact(data,['action','projectId','revision','evidenceEpoch','analysisId','confirmShare','amendment']);S.enabled('evidence');if(data.confirmShare!==true)kb.fail(400,'Confirm sharing this owned RFP snapshot and sources with project members.');if(!['owner','editor'].includes(me.orgRole))kb.fail(403,'Only an organization owner/editor may share source documents.');
    const legacy=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(data.analysisId)})});if(legacy.statusCode!==200)kb.fail(legacy.statusCode,'The owned RFP analysis could not be imported.');const w=JSON.parse(legacy.body);S.verifyAnalysis(w);const state=core.imported(p.state,w,data.amendment===true);state.reviewedEpoch=p.evidence_epoch;

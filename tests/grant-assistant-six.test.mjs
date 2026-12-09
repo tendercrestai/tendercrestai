@@ -266,9 +266,10 @@ test('feature 2: dossier returns ceiling, floor, eligibility and USAspending his
   assert.equal(s.calls.filter(c=>c.url===G.DETAIL_URL).length,1);
   // The 24-hour cache write went through ft_cache_put_ttl, not the 1-hour put.
   assert.equal(s.ttlPuts.length,1);assert.equal(s.ttlPuts[0].p_hours,24);
-  // Detail admits under the feed kind; dossier history admits under its
-  // own kind so dossier opens stop starving the feed budget.
-  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants','grants-dossier']);
+  // One admission per dossier action: the detail admits under the feed
+  // kind, and the history step admits nothing of its own, so a dossier
+  // click can no longer burn a second admission from the budget.
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants']);
   assert.ok(s.admissions.every(p=>p.p_limit===10&&p.p_global===50));
   // A repeat open serves the cached history and re-queries nothing.
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
@@ -319,23 +320,53 @@ test('feature 2 fix: a failed history step degrades to detail-only, never a fail
  const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
  const mockRpc=kb.rpc,mockDb=F.db;
  try{
-  // The dossier-history admission throws (budget exhausted, or the
-  // grants-dossier kind before its migration is applied): the detail
+  // The history step performs no ft_admit of its own: a dossier call on
+  // a cold cache admits exactly once (the detail admission under
+  // 'grants'), even when the history lookup itself fails, and the detail
   // still renders with history honestly marked unavailable.
-  kb.rpc=async(c,name,p)=>{if(name==='ft_admit'&&p.p_kind==='grants-dossier')throw Object.assign(Error('Free tool limit reached.'),{status:429});return mockRpc(c,name,p);};
+  s.usaFail=true;
   const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(d.agency,'Fictional Agency Name');
   assert.equal(d.awardCeiling,200000);assert.equal(d.awardFloor,5000);assert.equal(d.eligibility,'Eligible applicants: nonprofits.');
   assert.equal(d.history.available,false);
   assert.match(d.history.reason,/Funder history unavailable right now/);
+  assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants']);
   // A cache-read blip is a miss, never a failed dossier: the fetch
   // below still runs and history comes back available.
-  kb.rpc=mockRpc;
+  s.usaFail=false;
   F.db=async()=>{throw Error('cache read failed');};
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(again.history.available,true);
   assert.equal(again.history.totalObligations,600);
  }finally{kb.rpc=mockRpc;F.db=mockDb;h.restore();}
+});
+
+test('feature 2 fix: sub-agency names map to their USAspending top-tier agency',()=>{
+ assert.equal(D.topTierAgency('Administration for Children and Families'),'Department of Health and Human Services');
+ assert.equal(D.topTierAgency('National Institutes of Health'),'Department of Health and Human Services');
+ assert.equal(D.topTierAgency('Office of Fair Housing and Equal Opportunity'),'Department of Housing and Urban Development');
+ assert.equal(D.topTierAgency('National Science Foundation'),'National Science Foundation');
+ assert.equal(D.topTierAgency('U.S. Geological Survey'),'Department of the Interior');
+ assert.equal(D.topTierAgency('  administration for children and families  '),'Department of Health and Human Services');
+ // An unmapped name passes through unchanged, so a new or renamed agency
+ // never breaks the lookup; it just falls back to the honest no-awards message.
+ assert.equal(D.topTierAgency('Fictional Agency Name'),'Fictional Agency Name');
+ const body=D.buildUsaspendingBody('Administration for Children and Families',D.fiscalWindow(new Date('2026-12-08T00:00:00Z')));
+ assert.equal(body.filters.agencies[0].name,'Department of Health and Human Services');
+ assert.equal(D.buildUsaspendingCountBody('National Institutes of Health',D.fiscalWindow(new Date('2026-12-08T00:00:00Z'))).filters.agencies[0].name,'Department of Health and Human Services');
+});
+
+test('feature 2 fix: a sub-agency grant queries USAspending under its top-tier agency',async()=>{
+ const h=dossierHarness(),s=h.state;
+ s.detail=dossierDetailFixture({synopsis:{...dossierDetailFixture().synopsis,agencyName:'Administration for Children and Families'}});
+ try{
+  const d=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
+  assert.equal(d.agency,'Administration for Children and Families');
+  assert.equal(d.history.available,true);
+  const usa=s.calls.filter(c=>c.url===D.USASPENDING_URL);
+  assert.equal(usa.length,1);
+  assert.equal(usa[0].body.filters.agencies[0].name,'Department of Health and Human Services');
+ }finally{h.restore();}
 });
 
 test('feature 2 fix: migration adds the grants-dossier admission kind and nothing else',()=>{
@@ -523,6 +554,32 @@ test('feature 3: CSV builder exports exactly the filtered rows with nine columns
  assert.equal(buildGrantsCsv([]),'\uFEFFTitle,Agency,Opportunity number,Stage,Close date,Days left,Amount,Next task,Tasks done/total\r\n');
  const blank=buildGrantsCsv([{title:'Grant Z'}]).slice(1,-2).split('\r\n');
  assert.equal(blank[1],'Grant Z,,,,,,,,0/0');
+});
+
+test('feature 3 fix: creating a grant project from a feed link fetches the detail once when the ceiling did not travel on the link',()=>{
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ // The creation flow fetches the detail exactly when the link carried no
+ // ceiling, stores only the feed-stated ceiling, and never lets a failed
+ // fetch block creation.
+ assert.ok(ws.includes("settingsFields.grantAwardCeiling===undefined"));
+ assert.ok(ws.includes("call('grants-opportunities',{action:'detail',notice})"));
+ assert.ok(ws.includes("typeof value==='number'&&Number.isFinite(value)&&value>=0"));
+ assert.ok(ws.includes('Ceiling stays blank; see above.'));
+});
+
+test('feature 3 fix: CSV Amount column carries the ceiling once pipelineSummary carries it',()=>{
+ const s=core.initial('Grant X','Org',true);
+ assert.equal(core.pipelineSummary(s).amount,null);
+ const saved=core.apply(s,'settings',{title:'Grant X',company:'Org',accent:'#1d4ed8',grantAwardCeiling:200000},'u');
+ const amount=core.pipelineSummary(saved).amount;
+ assert.equal(amount,200000);
+ const csv=buildGrantsCsv([{title:'Grant X',agency:'Fictional Agency Name',grantNotice:'123456',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount,nextTask:null}}]);
+ const lines=csv.slice(1,-2).split('\r\n');
+ assert.equal(lines.length,2);
+ assert.equal(lines[1],'Grant X,Fictional Agency Name,123456,Considering,,,200000,,0/0');
+ // And a project with no ceiling still exports a blank Amount, never a guess.
+ const blank=buildGrantsCsv([{title:'Grant Y',agency:'',grantNotice:'',pipeline:{status:'Considering',deadline:null,done:0,total:0,amount:core.pipelineSummary(core.initial('Grant Y','Org',true)).amount,nextTask:null}}]);
+ assert.equal(blank.slice(1,-2).split('\r\n')[1],'Grant Y,,,Considering,,,,,0/0');
 });
 
 test('feature 3: board and Pipeline card show amount and next task, and the stage filter offers the ten',()=>{
@@ -824,10 +881,10 @@ test('feature 5 fix: the save success message survives a failed list reload, and
  const save=src.match(/\$\('saved-search-save'\)\.onclick=async\(\)=>\{[\s\S]*?\n\};/)[0];
  assert.ok(save.indexOf("await loadSavedSearches();")<save.indexOf('Saved search "'));
  assert.ok(save.includes("await loadSavedSearches();\n  // The success text is set after the list reload"));
- // authedCall is bounded like the 25 s timeout in free-tools api(), so
- // a hung function cannot leave "Saving this search…" up forever.
+ // authedCall is bounded like customerFetch (90 s), so a hung
+ // function cannot leave "Saving this search…" up forever.
  const call=src.match(/async function authedCall\(name,body\)\{[\s\S]*?\n\}/)[0];
- assert.ok(call.includes('AbortSignal.timeout(25000)'));
+ assert.ok(call.includes('AbortSignal.timeout(90000)'));
 });
 
 function alertHarness(over={}){
@@ -1141,6 +1198,12 @@ test('feature 6 fix: the Evidence tab surfaces reusable answers above the requir
  assert.ok(ws.includes("mutate('insertLibraryAnswer',{requirementId:reqSel.value,answerId:e.id})"));
  assert.ok(ws.includes('No reusable answers matched this requirement by keyword. Try different wording, or browse all reusable answers at the top of this tab.'));
  assert.ok(ws.includes('No keyword match, shown from My answers'));
+ // A grant project with zero requirements gets an empty-state hint
+ // instead of a silent empty list, and the top-of-tab library browser
+ // does not offer an insert against a requirement that does not exist.
+ assert.ok(ws.includes('No requirements yet. Shred the NOFO to create the checklist; reusable answers insert against a requirement.'));
+ assert.ok(ws.includes("if(!s.requirements.length){libBox.append(node('p','No requirements yet."));
+ assert.ok(ws.includes("if(s.grant&&!s.requirements.length)evList.append(node('p','No requirements yet."));
 });
 
 test('feature 6: library entry view maps the stored row and marks approval',()=>{

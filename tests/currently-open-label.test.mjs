@@ -80,18 +80,24 @@ async function loadHarness() {
     // Same for the My answers list (Feature 6): showProjects refreshes
     // it alongside the board, and the loader itself is not under test.
     loadAnswersLibrary: async () => { calls.push({action: 'answersLibrary'}); },
+    // Same for the template gallery and content library (Feature 8) and
+    // the approval inbox (Feature 9): showProjects refreshes them
+    // alongside the board, and the loaders themselves are not under test.
+    loadTemplates: async () => { calls.push({action: 'templates'}); },
+    loadContentLibrary: async () => { calls.push({action: 'contentLibrary'}); },
+    loadApprovalInbox: async () => { calls.push({action: 'approvalInbox'}); },
     message: (t) => { messages.push(t); },
     render: () => {},
     history: {replaceState() {}},
     location: {pathname: "/workspace.html"},
     window: {scrollTo() {}},
   };
-  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "message",
+  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "loadTemplates", "loadContentLibrary", "loadApprovalInbox", "message",
     "render", "history", "location", "window",
     "let view=null,lastOpenedId=null,projectQuery='',orgFilter='',myOrgs=[],analysis=null;\n"
     + projectsLine + "\n" + openLine + "\n" + showProjectsLine + "\n" + deleteLine + "\n"
     + "return {projects,open,showProjects,deleteProject,getView:()=>view,getLastOpenedId:()=>lastOpenedId};")(
-    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.message,
+    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.loadTemplates, stubs.loadContentLibrary, stubs.loadApprovalInbox, stubs.message,
     stubs.render, stubs.history, stubs.location, stubs.window);
   return {
     ...fn, byId, calls, messages,

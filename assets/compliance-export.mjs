@@ -55,6 +55,40 @@ function zip(files) {
   const all=[...parts,...central,end], out=new Uint8Array(offset+centralSize+22);
   let pos=0;for(const p of all){out.set(p,pos);pos+=p.length;}return out;
 }
+// Sentence-level compliance shred (Proposal top 10, Feature 3): one row
+// per RFP sentence with page, requirement yes/no, category and
+// justification, plus a notes sheet stating what the matrix is — a
+// classification pass, not a mapping of requirements to answers — and
+// that counts are not claimed deterministic across re-analyses.
+const SHRED_HEADERS = ["Page", "Sentence", "Is Requirement", "Category", "Justification", "Linked Requirement"];
+export function sentenceShredXlsx(shred) {
+  const rows = Array.isArray(shred?.rows) ? shred.rows : [];
+  const data = [SHRED_HEADERS, ...rows.map(r => [
+    r.page === null || r.page === undefined ? "Page unavailable" : String(r.page),
+    r.sentence, r.isRequirement ? "Yes" : "No", r.category, r.justification,
+    r.stableId || (r.requirementId ? r.requirementId : ""),
+  ])];
+  const counts = shred?.counts || {};
+  const notes = [
+    ["Sentence-level compliance shred", ""],
+    ["Shredded at", shred?.at || ""],
+    ["Sentences", String(counts.total ?? rows.length)],
+    ["Requirements", String(counts.requirements ?? rows.filter(r => r.isRequirement).length)],
+    ["Non-requirements", String(counts.nonRequirements ?? rows.filter(r => !r.isRequirement).length)],
+    ["Linked to a requirement", String(counts.linked ?? rows.filter(r => r.requirementId).length)],
+    ["Truncated at 2000 rows", shred?.truncated ? "Yes" : "No"],
+    ["", ""],
+    ["What this is", "A classification pass over the uploaded RFP: every sentence is marked requirement yes/no with a category and a one-line justification. It does not map requirements to proposal answers; that mapping stays in the compliance matrix."],
+    ["Counts", "Row counts reflect the stored RFP analysis; a re-analysis of the same RFP can segment or extract differently, so counts are not claimed deterministic across runs."],
+  ];
+  return zip([
+    ["[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
+    ["_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ["xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sentence Shred" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>'],
+    ["xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>'],
+    ["xl/worksheets/sheet1.xml", sheet(data)], ["xl/worksheets/sheet2.xml", sheet(notes)],
+  ]);
+}
 // Actual XLSX, not CSV renamed as Excel. Inline strings never become formulas.
 export function xlsx(workspace) {
   const metadata = [["Analysis ID",workspace.analysis.id],["Status",workspace.analysis.status],

@@ -92,13 +92,13 @@ async function loadRequirements() {
   const requirements = new Function("node", "button", "card", "form", "select", "field", "sources",
     "duplicatePairs", "assignment", "canWrite", "canReview", "mutate", "message", "render", "submit",
     "truncate", "matchEvidenceOutcome", "matchEvidenceMessage", "requirementSourceNeedsReview",
-    "searchListItems", "paginateList", "appendPager",
+    "searchListItems", "paginateList", "appendPager", "sentenceShredPanel",
     "reqListQuery", "reqListStatus", "reqListPage", "lastMatchOutcome", "tab", "evListQuery", "evListPage", "view",
     line + "; return requirements;")(
     nodeStub, buttonStub, cardStub, formStub, selectStub, fieldStub, () => {},
     () => {}, () => {}, () => true, () => true, async () => ({}), () => {}, () => {}, submitStub,
     truncate, matchEvidenceOutcome, matchEvidenceMessage, requirementSourceNeedsReview,
-    searchListItems, paginateList, pagerStub,
+    searchListItems, paginateList, pagerStub, () => {},
     "", "", 0, null, "Requirements", "", 0, view);
   return requirements;
 }

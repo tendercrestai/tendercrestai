@@ -1207,6 +1207,25 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  // save, like the budget. Validation lives in normalizePricing; totals
  // are never stored, they are computed server-side on every read.
  else if(action==='pricing'){s.pricing={...normalizePricing(p),updatedBy:user,updatedAt:new Date().toISOString()};}
+ // Reusable content library insert (Feature 8): the block's sections are
+ // appended as new draft sections, unverified, with no claims — the same
+ // state a manually written section starts in. They still go through
+ // the existing evidence review: reviewSection requires placeholders
+ // resolved and factual evidence confirmed before any approval, and an
+ // inserted section with linked requirements needs accepted evidence
+ // like any other. Nothing is auto-inserted and nothing bypasses
+ // review. A block that carries a pricing table applies it through the
+ // same normalizePricing validation the pricing save uses.
+ else if(action==='insertContentBlock'){
+  const block=p.block;if(!block||typeof block!=='object'||Array.isArray(block))kb.fail(400,'Choose a library block to insert.');
+  const sections=Array.isArray(block.sections)?block.sections:[];
+  if(!sections.length&&!block.pricing)kb.fail(400,'The block has no sections to insert.');
+  for(const sec of sections){
+   if(!sec||typeof sec!=='object')kb.fail(400,'Each block section needs a title and text.');
+   s.sections.push({id:randomUUID(),title:text(sec.title,200),text:text(sec.text,60000,true),requirementIds:[],revision:0,status:'draft',claims:[],unverified:true,editedBy:user,reviewReason:'Inserted from the content library; needs evidence verification.'});
+  }
+  if(block.pricing!==undefined&&block.pricing!==null)s.pricing={...normalizePricing(block.pricing),updatedBy:user,updatedAt:new Date().toISOString()};
+ }
  // Evaluator-style reviewer (Feature 2): a run is appended, never
  // edited in place; the previous runs stay readable, capped at ten.
  else if(action==='reviewRun'){s.reviewRuns=[...reviewRuns(s),reviewDraft(s,user)].slice(-REVIEW_MAX_RUNS);}
