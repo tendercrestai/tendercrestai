@@ -69,6 +69,9 @@
       cursor: pointer;
     }
     .hidden { display: none; }
+    main footer { margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 16px; }
+    main footer p { font-size: 13px; }
+    #privacy-choices { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; color: #64748b; }
     #message {
       white-space: pre-wrap;
       margin-top: 16px;
@@ -158,6 +161,10 @@
 
     <p id="message" role="status" aria-live="polite"></p>
     <p><a href="/">← Back to TenderCrest AI</a></p>
+    <footer>
+      <p>Privacy choices (optional): the buttons below open settings for two optional choices. Rewardful affiliate attribution credits the partner who referred you if you later pay for a plan. Usage analytics counts visits with a random browser ID to measure signups and conversions. Neither choice is required to sign in or use your account. Details: <a href="/security.html#rewardful-attribution">Rewardful attribution privacy details</a> and <a href="/security.html#usage-analytics">Usage analytics and privacy details</a>.</p>
+      <div id="privacy-choices"><span>Privacy choices: </span></div>
+    </footer>
   </main>
 
   <script>window.__authLoginFallback=setTimeout(function(){var s=document.getElementById('login');if(s)s.classList.remove('hidden');},5000);</script>
@@ -167,7 +174,7 @@
     import {identifyUsage} from "/assets/analytics.mjs";
     import {customerFetch, withTimeout} from "/assets/customer-request.mjs";
 
-    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery} from "/assets/auth-journey.mjs";
+    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery,signOutCompletely} from "/assets/auth-journey.mjs";
 clearTimeout(window.__authLoginFallback);
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
 const supabaseModule=authConfig?await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.").catch(error=>{showAuthUnavailable(error);return null;}):null;
@@ -271,7 +278,7 @@ if(authConfig&&supabaseModule){
         });
         if (error) throw error;
         recoveryMode = false;
-        await supabase.auth.signOut();
+        await signOutCompletely(supabase.auth);
         show("login");
         notify("Password updated. Please log in.");
         history.replaceState(null, "", "/auth.html" + authReturnQuery(location.search));
@@ -298,11 +305,16 @@ if(authConfig&&supabaseModule){
     });
 
     $("logoutBtn").addEventListener("click", async () => {
+      const button=$("logoutBtn");button.disabled=true;button.textContent="Signing out…";
+      try{
       accountUsage.clear();customerHub.clear();
       void identifyUsage(null);notifyRewardful(null);
-      const { error } = await supabase.auth.signOut();
-      if (error) return notify(error.message, true);
+      const outcome=await signOutCompletely(supabase.auth);
       show("login");
+      if(outcome.restored)notify("Signed out on this browser, but the session kept coming back from another tab or window. Close other TenderCrest tabs and sign out again if this is a shared computer.",true);
+      else if(outcome.error)notify("Signed out on this browser. The server could not confirm the sign-out ("+outcome.error.message+"). If this is a shared computer, close other TenderCrest tabs.",true);
+      else notify("Signed out.");
+      }finally{button.disabled=false;button.textContent="Log out";}
     });
 
     supabase.auth.onAuthStateChange((event) => {

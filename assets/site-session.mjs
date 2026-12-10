@@ -4,9 +4,9 @@
 // the header never did. That is why the pricing and shredder pages showed
 // "Log in" for a signed-in account.
 //
-// Swap the header link to "My account" when a Supabase session token is
-// stored locally. No network call: the Supabase JS client keeps the
-// session in localStorage under sb-<project-ref>-auth-token, so reading
+// Swap the header links to the signed-in state when a Supabase session
+// token is stored locally. No network call: the Supabase JS client keeps
+// the session in localStorage under sb-<project-ref>-auth-token, so reading
 // it here is synchronous and runs before first paint in practice (module
 // scripts are deferred, the header is already parsed). A parseable token
 // with an access_token means signed in — sign-out removes the token, and
@@ -21,6 +21,18 @@
 // signed-in account with no plan, so nothing is hidden, only retargeted.
 // Logged-in #10: the shredder reads the same stored session through
 // hasStoredSession() to acknowledge a signed-in user.
+//
+// E2E audit Dec 9, logged-in grants #12: the swap used to run exactly
+// once, at module load, and only in the signed-in direction. A page
+// loaded while signed out kept saying "Log in" after a sign-in in
+// another tab, and a page loaded while signed in kept saying "My
+// account" after a sign-out elsewhere, so the same site showed three
+// different auth states at once. The sync is now deterministic in both
+// directions and re-runs whenever the stored session can have changed:
+// a storage event (another tab signed in or out), a tab refocus, and
+// pageshow (back/forward navigation). Every run sets both links from
+// the stored session, so the header can never disagree with the
+// session that is actually stored.
 export function hasStoredSession(storage = globalThis.localStorage) {
   try {
     if (!storage) return false;
@@ -34,19 +46,68 @@ export function hasStoredSession(storage = globalThis.localStorage) {
   } catch {}
   return false;
 }
-export function syncSiteHeaderSessionLink(doc = document, storage = globalThis.localStorage) {
+// Remove every stored Supabase session from a storage area: the session
+// token itself plus the companion keys the client keeps beside it (the
+// split user record and the PKCE code verifier). Sign-out through the
+// client normally removes these, but a token restored by another tab's
+// in-flight refresh after the sign-out needs an explicit sweep, and a
+// second stored project must never survive a logout. Unrelated keys are
+// left alone. Returns how many keys were removed.
+export function clearStoredSessions(storage = globalThis.localStorage) {
+  try {
+    if (!storage) return 0;
+    const doomed = [];
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key && key.startsWith("sb-") && key.includes("-auth-token")) doomed.push(key);
+    }
+    for (const key of doomed) {
+      try { storage.removeItem(key); } catch {}
+    }
+    return doomed.length;
+  } catch {}
+  return 0;
+}
+export function syncSiteHeaderSession(doc = document, storage = globalThis.localStorage) {
   try {
     const link = doc.querySelector(".site-login-link");
     if (!link || !storage) return false;
-    if (!hasStoredSession(storage)) return false;
-    link.textContent = "My account";
-    const trial = doc.querySelector(".site-trial-link");
-    if (trial) {
-      trial.textContent = "Open workspace";
-      trial.href = "/workspace.html";
+    if (hasStoredSession(storage)) {
+      link.textContent = "My account";
+      link.href = "/auth.html";
+      const trial = doc.querySelector(".site-trial-link");
+      if (trial) {
+        trial.textContent = "Open workspace";
+        trial.href = "/workspace.html";
+      }
+    } else {
+      link.textContent = "Log in";
+      link.href = "/auth.html";
+      const trial = doc.querySelector(".site-trial-link");
+      if (trial) {
+        trial.textContent = "Start trial";
+        trial.href = "/pricing";
+      }
     }
     return true;
   } catch {}
   return false;
 }
-try { syncSiteHeaderSessionLink(); } catch {}
+// Kept name: the original one-direction swap. It now sets both states
+// (see syncSiteHeaderSession), so it returns true whenever a header link
+// was found and set, in either direction.
+export const syncSiteHeaderSessionLink = syncSiteHeaderSession;
+try {
+  syncSiteHeaderSession();
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("storage", (event) => {
+      if (!event.key || (event.key.startsWith("sb-") && event.key.includes("-auth-token"))) syncSiteHeaderSession();
+    });
+    globalThis.addEventListener("pageshow", () => { syncSiteHeaderSession(); });
+    if (typeof globalThis.document !== "undefined" && globalThis.document && typeof globalThis.document.addEventListener === "function") {
+      globalThis.document.addEventListener("visibilitychange", () => {
+        if (!globalThis.document.hidden) syncSiteHeaderSession();
+      });
+    }
+  }
+} catch {}

@@ -6,7 +6,12 @@
 //
 // The homepage keeps its tab header and its footer extras (tab links,
 // the Terms & Disclaimers modal button, the Stripe billing-portal link);
-// every other public page gets the standard header and footer.
+// every other public page gets the standard header and footer. The
+// footer link columns are identical on every page (E2E audit Dec 9,
+// logged-out #10: the "sparse vs rich" footer the audit reported does
+// not reproduce in the built HTML — the columns were already shared;
+// the real defects were the "My Account" casing, fixed below, and the
+// dead "#portal" anchor, fixed in the extras).
 //
 // Link targets follow the site's existing conventions: clean URLs only
 // where netlify.toml has a rewrite (/tools/shredder, /opportunities,
@@ -38,7 +43,7 @@ const COLUMNS = [
     ['Become a Partner', '/affiliates'],
     ['Partner tools', '/partners'],
     ['Contact', '/contact.html'],
-    ['My Account', '/auth.html', 'customer-auth-link'],
+    ['My account', '/auth.html', 'customer-auth-link'],
   ] },
   { title: 'Resources', links: [
     ['Grants', '/opportunities/grants'],
@@ -85,7 +90,13 @@ export function siteHeader(page) {
 export function siteFooter(page) {
   let extra = '';
   if (page === 'index.html') {
-    extra = `<div class="site-footer-extra"><a href="#overview" onclick="switchTab('overview');return false;" class="footer-link">Overview</a><a href="#pricing" onclick="switchTab('pricing');return false;" class="footer-link">Pricing</a><a href="#portal" onclick="switchTab('portal');return false;" class="footer-link">Portal</a><button type="button" onclick="openLegalModal()" class="footer-link">Terms &amp; Disclaimers</button><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer" class="footer-portal-link">Manage / Cancel Subscription</a></div>`;
+    // E2E audit Dec 9, logged-out #10: the "Portal" footer link was a
+    // dead "#portal" anchor — switchTab('portal') does not open a tab,
+    // it redirects to the email-draft sign-in flow. Link to that real
+    // destination under the tab's own label instead. Overview and
+    // Pricing keep their in-page switch but also carry real /# URLs so
+    // they work as links, not just onclick handlers.
+    extra = `<div class="site-footer-extra"><a href="/#overview" onclick="switchTab('overview');return false;" class="footer-link">Overview</a><a href="/#pricing" onclick="switchTab('pricing');return false;" class="footer-link">Pricing</a><a href="/auth.html?next=email-draft" class="footer-link">Email a draft</a><button type="button" onclick="openLegalModal()" class="footer-link">Terms &amp; Disclaimers</button><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer" class="footer-portal-link">Manage / Cancel Subscription</a></div>`;
   }
   return `<footer class="site-footer"><div class="site-footer-cols">${columns()}</div><div id="privacy-choices"><span>Privacy choices: </span></div>${extra}<div class="site-footer-copy">&copy; 2026 TenderCrest AI. All rights reserved.</div></footer>`;
 }
