@@ -842,7 +842,7 @@ test('notification prefs: guard against the double-prefix rename (Dec 9, 2026)',
 
 test('feature 4: organizations list carries the grant reminders toggle, and no new cron schedule is added',()=>{
  const src=readFileSync(new URL('../netlify/functions/knowledge.js',import.meta.url),'utf8');
- assert.ok(src.includes('kb_organizations(id,name,grant_reminders_enabled,proposal_followups_enabled)'));
+ assert.ok(src.includes('kb_organizations(id,name,website,grant_reminders_enabled,proposal_followups_enabled)'));
  const toml=readFileSync(new URL('../netlify.toml',import.meta.url),'utf8');
  // The hourly workspace-reminders schedule is the only reminder schedule;
  // no new scheduled function is added for grant reminders.
@@ -1313,7 +1313,7 @@ test('feature 6 fix: the Evidence tab surfaces reusable answers above the requir
 });
 
 test('feature 6: library entry view maps the stored row and marks approval',()=>{
- assert.deepEqual(L.toLibraryEntry({id:'a',question:'Q',answer:'A',revision:2,approved_revision:2,approved_by:'u',approved_at:'2026-12-01T00:00:00Z',category:'Team',review_at:'2027-03-01T00:00:00+00:00',in_library:true,updated_at:'2026-12-02T00:00:00Z'}),{id:'a',question:'Q',answer:'A',revision:2,approved:true,approvedBy:'u',approvedAt:'2026-12-01T00:00:00Z',category:'Team',reviewAt:'2027-03-01',inLibrary:true,updatedAt:'2026-12-02T00:00:00Z'});
+ assert.deepEqual(L.toLibraryEntry({id:'a',question:'Q',answer:'A',revision:2,approved_revision:2,approved_by:'u',approved_at:'2026-12-01T00:00:00Z',category:'Team',review_at:'2027-03-01T00:00:00+00:00',in_library:true,updated_at:'2026-12-02T00:00:00Z'}),{id:'a',question:'Q',answer:'A',revision:2,approved:true,approvedBy:'u',approvedAt:'2026-12-01T00:00:00Z',category:'Team',reviewAt:'2027-03-01',inLibrary:true,updatedAt:'2026-12-02T00:00:00Z',sample:false});
  // An unapproved row and a damaged category read back honestly.
  const draft=L.toLibraryEntry({id:'b',question:'Q',answer:'A',revision:3,approved_revision:2,approved_by:null,approved_at:null,category:'Finance',review_at:null,in_library:true,updated_at:null});
  assert.equal(draft.approved,false);
@@ -1428,7 +1428,7 @@ test('feature 6: knowledge library actions list, rank, save, promote and remove'
   const org='22222222-2222-4222-8222-222222222222';
   const list=await post({action:'library',orgId:org});
   assert.equal(list.statusCode,200);
-  assert.deepEqual(JSON.parse(list.body).entries,[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved:true,approvedBy:'11111111-1111-4111-8111-111111111111',approvedAt:'2026-12-01T00:00:00Z',category:'Mission',reviewAt:null,inLibrary:false,updatedAt:'2026-12-02T00:00:00Z'}]);
+  assert.deepEqual(JSON.parse(list.body).entries,[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',question:'Describe your mission',answer:'We house young adults.',revision:2,approved:true,approvedBy:'11111111-1111-4111-8111-111111111111',approvedAt:'2026-12-01T00:00:00Z',category:'Mission',reviewAt:null,inLibrary:false,updatedAt:'2026-12-02T00:00:00Z',sample:false}]);
   // A query ranks matches; an unrelated query falls back to the library
   // newest first, marked with no matched keywords, so the picker shows
   // what exists instead of going silent (Fix 4). The entries are never

@@ -327,6 +327,18 @@ exports.handler = async function (event) {
     const validated = validateRequest(event);
     if (validated.statusCode) return validated;
 
+    // Sample hard block (seed-the-library, Slice 3): qualifications
+    // pasted from the fictional sample library would email fictional
+    // company facts as if they were the submitter's. The marker check
+    // is defense in depth only - free text can be reworded, and the
+    // workspace gates are authoritative - but the exact sample text is
+    // always refused here.
+    if (require("./lib/sample-library").containsSampleContent(validated.qualifications)) {
+      return reply(400, {
+        error: "Qualifications contain sample (fictional demo) content from the TenderCrest sample library. Replace it with your real company facts before submitting."
+      });
+    }
+
     reservation = await security.claim(config, user, payload);
 
     if (reservation.recordId) {

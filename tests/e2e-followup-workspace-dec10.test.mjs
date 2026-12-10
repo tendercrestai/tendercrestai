@@ -93,8 +93,8 @@ test("item 9: Match / replace suggestions lists stored suggestions under the out
 
 // --- Item 13: send-wizard readiness gate ----------------------------------
 test("item 13: sendReadinessGate is open only when the checklist and the latest review both pass", () => {
-  assert.deepEqual(sendReadinessGate({ready: true, blockers: []}, []), {notReady: false, checklistNotReady: false, reviewNotReady: false, blockers: [], verdict: null});
-  assert.deepEqual(sendReadinessGate({ready: true, blockers: []}, [{verdict: "Ready to send"}]), {notReady: false, checklistNotReady: false, reviewNotReady: false, blockers: [], verdict: "Ready to send"});
+  assert.deepEqual(sendReadinessGate({ready: true, blockers: []}, []), {notReady: false, checklistNotReady: false, reviewNotReady: false, sampleBlocked: false, sampleBlockers: [], blockers: [], verdict: null});
+  assert.deepEqual(sendReadinessGate({ready: true, blockers: []}, [{verdict: "Ready to send"}]), {notReady: false, checklistNotReady: false, reviewNotReady: false, sampleBlocked: false, sampleBlockers: [], blockers: [], verdict: "Ready to send"});
   const blocked = sendReadinessGate({ready: false, blockers: ["Mandatory/unclear requirement needs verified evidence: req-1"]}, []);
   assert.equal(blocked.notReady, true);
   assert.equal(blocked.checklistNotReady, true);
@@ -107,16 +107,29 @@ test("item 13: sendReadinessGate is open only when the checklist and the latest 
   const stale = sendReadinessGate({ready: true, blockers: []}, [{verdict: "Not ready for submission"}, {verdict: "Ready to send"}]);
   assert.equal(stale.notReady, false, "only the latest review run gates");
   assert.equal(sendReadinessGate(null, null).notReady, true, "a missing readiness view never reads as ready");
+  // Sample library (Slice 3, Dec 10, 2026): sample content is a hard
+  // block on top of the checklist/review gate, with no acknowledgement
+  // override - the gate stays closed even when everything else passes.
+  const sampled = sendReadinessGate({ready: true, blockers: []}, [], [{type: 'section', label: 'Sample-drafted section - Solution'}]);
+  assert.equal(sampled.notReady, true, "sample content closes the gate even with a resolved checklist");
+  assert.equal(sampled.sampleBlocked, true);
+  assert.equal(sampled.sampleBlockers.length, 1);
+  assert.equal(sampled.checklistNotReady, false);
+  assert.equal(sampled.reviewNotReady, false);
 });
 
 test("item 13: Step 4 lists blockers and disables Send until the acknowledgement is ticked", async () => {
   const js = await read("assets/workspace.mjs");
   const wiz = js.slice(js.indexOf("function sendWizard(parent,s){"), js.indexOf("function pricingCard(parent,s){"));
   assert.ok(wiz.length > 0, "sendWizard() found");
-  assert.match(wiz, /sendReadinessGate\(view\.readiness,s\.reviewRuns\)/, "gate reads checklist + latest review");
+  assert.match(wiz, /sendReadinessGate\(view\.readiness,s\.reviewRuns,view\.project&&view\.project\.state\?sampleBlockers\(view\.project\.state\):\[\]\)/, "gate reads checklist + latest review + sample blockers");
   assert.match(wiz, /Not ready for submission/, "gate card names the verdict");
   assert.match(wiz, /I understand this draft is not ready for submission and want to send it anyway\./, "explicit acknowledgement checkbox");
   assert.match(wiz, /if\(gate\.notReady&&!wiz\.notReadyAck\)sendBtn\.disabled=true;/, "Send is disabled until acknowledged");
+  // Sample library (Slice 3, Dec 10, 2026): the sample block is hard -
+  // Send stays disabled and no acknowledgement checkbox is offered.
+  assert.match(wiz, /if\(gate\.sampleBlocked\)\{sendBtn\.disabled=true;/, "sample content disables Send with no acknowledgement override");
+  assert.match(wiz, /cannot be sent as a real proposal\. No acknowledgement can override this block\./, "sample block names itself as un-overridable");
   assert.match(wiz, /wiz\.notReadyAck=false/, "acknowledgement starts unticked");
   assert.match(wiz, /notReadyAck:false/, "wizard state carries the acknowledgement");
   // The emailed-draft workflow itself is untouched: the wizard still

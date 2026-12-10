@@ -1,14 +1,22 @@
 import {customerFetch,withTimeout} from './customer-request.mjs';
 import {identifyUsage} from './analytics.mjs';
 import {validateFile} from './rfp-document.mjs';
+import {PACK_KINDS,PACK_OVERRIDE_NONE,buildPackState} from './evidence-pack.mjs';
 import {createActionQueue,formatActivityDate,shortId,sourceLineText,knowledgeDocumentStatusText,formatFileSize} from './ui-helpers.mjs';
+import {SAMPLE_BADGE} from './sample-library.mjs';
 import {askConfirm} from './in-page-confirm.mjs';
 const $=id=>document.getElementById(id);
 const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
 const PAGE_SIZE=25,INVITE_KEY='tendercrest.kb.pendingInvite';
-let supabase,user,org,role,epoch=0,timer,source,working=false,overview,searched=false,pendingInvite;
+let supabase,user,org,role,orgWebsite,epoch=0,timer,source,working=false,overview,searched=false,pendingInvite;
 const citations=new Set();
 const pages={documents:0,answers:0,activity:0,team:0};
+// Guided evidence pack (seed-the-library, slice 2): the Ready documents
+// fetched for the pack on each refresh, plus the user's manual
+// corrections. Overrides live only in this browser (localStorage, per
+// organization); the pack state itself is re-derived from KB data on
+// every load, never stored.
+let packDocs=[],packOverrides={};
 let filters={documents:{},answers:{},activity:{},team:{}},searchState=null;
 function message(text,error=false){$('message').textContent=text;$('message').className=error?'error':'';}
 function selected(){$('citation-count').textContent=citations.size+' citations selected';}
@@ -17,10 +25,12 @@ const browseIds={documents:['documents','document-pages'],answers:['answers','an
 function setBrowseHidden(kind,hidden){for(const id of browseIds[kind])$(id).hidden=hidden;}
 function clearSearch(){for(const id of ['hits','matches','search-documents','search-answers','search-activity','search-pages','search-status'])$(id).replaceChildren();$('approved-matches-title').hidden=true;for(const kind of Object.keys(browseIds))setBrowseHidden(kind,false);$('clear-search').hidden=true;searchState=null;}
 function clearOrg(){
- clearTimeout(timer);epoch++;org=null;role=null;source=null;overview=null;searched=false;citations.clear();selected();$('org-workspace').hidden=true;
+ clearTimeout(timer);epoch++;org=null;role=null;orgWebsite=null;source=null;overview=null;searched=false;citations.clear();selected();$('org-workspace').hidden=true;$('stored-website').hidden=true;$('stored-website-url').textContent='';
+ packDocs=[];packOverrides={};renderPack();
  for(const id of ['documents','answers','events','source-content','members','invitations','document-pages','answer-pages','activity-pages','team-pages'])$(id).replaceChildren();
  clearSearch();for(const key of Object.keys(pages))pages[key]=0;filters={documents:{},answers:{},activity:{},team:{}};
- for(const id of ['upload-form','search-form','document-filter-form','answer-filter-form','activity-filter-form','team-filter-form','invite-form'])$(id).reset();
+ for(const id of ['upload-form','website-import-form','search-form','document-filter-form','answer-filter-form','activity-filter-form','team-filter-form','invite-form'])$(id).reset();
+ $('sample-status').textContent='';$('sample-remove').disabled=true;
  $('invite-link').value='';$('invite-result').hidden=true;resetAnswer();$('source-dialog').close();guide();
 }
 function signedOut(){void identifyUsage(null);clearOrg();user=null;$('workspace').hidden=true;$('login').hidden=false;$('organizations').replaceChildren();message('Sign in to access your private organization library.');}
@@ -42,7 +52,7 @@ function requireOrg(){if(!org)throw Error('Choose or create an organization firs
 function canAudit(){return ['owner','reviewer'].includes(role);}
 function updateRole(value){
  if(role&&role!==value){$('events').replaceChildren();$('search-activity').replaceChildren();$('members').replaceChildren();$('invitations').replaceChildren();$('invite-link').value='';$('invite-result').hidden=true;}
- role=value;$('role').textContent='Your role: '+role;$('upload-form').hidden=!['owner','editor'].includes(role);$('answer-form').hidden=role==='viewer';
+ role=value;$('role').textContent='Your role: '+role;$('upload-form').hidden=!['owner','editor'].includes(role);$('website-import-form').hidden=!['owner','editor'].includes(role);$('import-stored-website').disabled=!['owner','editor'].includes(role);$('sample-load').disabled=!['owner','editor'].includes(role);$('answer-form').hidden=role==='viewer';
  for(const id of ['audit-section','activity-link','activity-filter-label'])$(id).hidden=!canAudit();$('activity-scope').hidden=!canAudit();$('activity-scope').disabled=!canAudit();
  for(const id of ['team-section','team-link'])$(id).hidden=role!=='owner';if(!canAudit()&&$('search-scope').value==='activity')$('search-scope').value='all';
  $('role-help').textContent={owner:'You can upload, search, write and approve answers, inspect activity, and manage team access.',editor:'You can upload and edit answers. Ask an owner or reviewer to approve a saved draft.',reviewer:'You can search, edit and approve answers, and inspect activity. Ask an owner or editor to upload new evidence.',viewer:'You can read and search shared sources and answers. Ask the owner if you need editing access.'}[role]||'';
@@ -56,13 +66,124 @@ function guide(){
  $('step-upload').querySelector('a').textContent=['reviewer','viewer'].includes(role)?'2. Review shared sources':'2. Upload and index a source';
  $('step-approve').querySelector('a').textContent=role==='viewer'?'4. Read shared answers':role==='editor'?'4. Save a draft for review':'4. Save and approve an answer';
 }
+// Links inside #getting-started (including the pack's "upload it" links,
+// which are rendered later) must not navigate before an organization is
+// chosen; the guard explains and focuses the organization field instead.
+function guardGuideLink(a){a.onclick=e=>{if(!org&&a.getAttribute('href')!=='#organization-section'){e.preventDefault();message('Create or choose an organization first.');$('org-name').focus();}};}
+function packOverrideKey(){return 'tendercrest.kb.packOverrides.v1.'+org;}
+function loadPackOverrides(){
+ packOverrides={};if(!org)return;
+ try{const parsed=JSON.parse(localStorage.getItem(packOverrideKey())||'null');if(parsed&&typeof parsed==='object')for(const [id,value] of Object.entries(parsed))if(typeof value==='string')packOverrides[id]=value;}catch{/* Private mode: corrections last for this page only. */}
+}
+function savePackOverrides(){try{localStorage.setItem(packOverrideKey(),JSON.stringify(packOverrides));}catch{/* Private mode: corrections last for this page only. */}}
+function packCanOverride(){return ['owner','editor'].includes(role);}
+// "Mark this document as…" — the manual correction for a misclassified
+// source. Auto-detect clears the correction; "Not part of the pack"
+// excludes the document. The change re-renders the checklist from the
+// same derived sources, so the correction is visible immediately.
+function packOverrideControl(docId){
+ const wrap=node('span');wrap.className='pack-override';
+ const label=node('label','Mark this document as: '),select=node('select');
+ const auto=node('option','Auto-detect');auto.value='';select.append(auto);
+ for(const kind of PACK_KINDS){const option=node('option',kind.label);option.value=kind.id;select.append(option);}
+ const none=node('option','Not part of the pack');none.value=PACK_OVERRIDE_NONE;select.append(none);
+ select.value=packOverrides[docId]||'';
+ select.onchange=()=>{const value=select.value;if(value)packOverrides[docId]=value;else delete packOverrides[docId];savePackOverrides();renderPack();};
+ label.append(select);wrap.append(label);return wrap;
+}
+function renderPack(){
+ const list=$('pack-list');if(!list)return;
+ if(!org){
+  $('pack-summary').textContent='Create an organization above, or accept an invitation, to see which of the five are already in your library.';
+  $('pack-next').hidden=true;list.replaceChildren();$('pack-unknown').hidden=true;return;
+ }
+ const state=buildPackState(packDocs.map(d=>({id:d.id,fileName:d.file_name,status:d.status,text:d.packSample})),packOverrides);
+ $('pack-summary').textContent=state.complete?'Evidence pack complete: all five documents are in your library.':state.presentCount+' of '+state.total+' evidence-pack documents are in your library.';
+ const nextEl=$('pack-next');nextEl.replaceChildren();
+ if(state.complete){nextEl.append(node('strong','Evidence pack complete. '),document.createTextNode('All five documents are Ready in your library.'));}
+ else{
+  const kind=PACK_KINDS.find(k=>k.id===state.next);
+  nextEl.append(node('strong','Next: upload your '+kind.label.toLowerCase()+'. '));
+  const a=node('a','Go to the upload form');a.href='#documents-section';guardGuideLink(a);nextEl.append(a);
+ }
+ nextEl.hidden=false;
+ list.replaceChildren();
+ for(const kind of PACK_KINDS){
+  const docs=state.byKind[kind.id],li=node('li');
+  if(docs.length)li.className='covered';
+  li.append(node('strong',kind.label+(docs.length?' — covered':' — missing')),node('p',kind.example));
+  if(docs.length){
+   for(const doc of docs){
+    li.append(node('p','Covered by '+doc.fileName+(doc.basis==='override'?' (marked by you)':doc.basis==='content'?' (matched from its text)':' (matched from its filename)')+'.'));
+    if(packCanOverride())li.append(packOverrideControl(doc.id));
+   }
+  }else{
+   const a=node('a','Upload it');a.href='#documents-section';guardGuideLink(a);li.append(a);
+  }
+  list.append(li);
+ }
+ const unknownBox=$('pack-unknown');
+ if(packCanOverride()&&state.unknown.length){
+  unknownBox.hidden=false;
+  $('pack-unknown-summary').textContent='Unclassified Ready sources ('+state.unknown.length+') — mark one as part of the pack';
+  const ul=$('pack-unknown-list');ul.replaceChildren();
+  for(const doc of state.unknown){const li=node('li',doc.fileName+' ');li.append(packOverrideControl(doc.id));ul.append(li);}
+ }else unknownBox.hidden=true;
+}
+// Derives the pack from the org's Ready sources on every refresh: the
+// Ready document list (up to 200, newest first) plus one excerpts page
+// for short content samples — the lowest-ordinal chunk per document, at
+// most 2,000 characters. Documents beyond the first excerpts page, or
+// without a sampled chunk, still classify from filename; that is the
+// deterministic fallback, and the override covers the rest. A failure
+// here never breaks the library itself: the pack shows the error inline
+// and the documents, search, and answers keep working.
+async function updatePack(){
+ if(!org){packDocs=[];renderPack();return;}
+ try{
+  const docs=[];
+  for(let page=0;page<4;page++){
+   const result=await api({action:'browse',orgId:org,kind:'documents',status:'Ready',page,pageSize:50});
+   docs.push(...result.items);
+   if(!result.hasMore)break;
+  }
+  const samples=new Map();
+  const excerpts=await api({action:'browse',orgId:org,kind:'excerpts',page:0,pageSize:50});
+  for(const chunk of excerpts.items||[]){
+   if(!chunk||typeof chunk.document_id!=='string'||typeof chunk.content!=='string')continue;
+   const prev=samples.get(chunk.document_id);
+   if(!prev||(Number.isInteger(chunk.ordinal)&&chunk.ordinal<prev.ordinal))samples.set(chunk.document_id,{ordinal:chunk.ordinal,content:chunk.content});
+  }
+  packDocs=docs.map(d=>({...d,packSample:samples.has(d.id)?samples.get(d.id).content.slice(0,2000):undefined}));
+  renderPack();
+ }catch(e){
+  $('pack-summary').textContent='Could not check the evidence pack: '+e.message;
+  $('pack-next').hidden=true;$('pack-list').replaceChildren();$('pack-unknown').hidden=true;
+ }
+}
 async function organizations(selectedOrg){
  const data=await api({action:'organizations'});$('organizations').replaceChildren(node('option','Choose an organization'));$('organizations').firstChild.value='';
- for(const item of data.organizations){const option=node('option',item.kb_organizations.name);option.value=item.org_id;option.dataset.role=item.role;$('organizations').append(option);}
+ for(const item of data.organizations){const option=node('option',item.kb_organizations.name);option.value=item.org_id;option.dataset.role=item.role;option.dataset.website=item.kb_organizations.website||'';$('organizations').append(option);}
  const selection=selectedOrg&&data.organizations.some(o=>o.org_id===selectedOrg)?selectedOrg:data.organizations.length===1?data.organizations[0].org_id:'';
  if(selection){$('organizations').value=selection;await choose();}else guide();
 }
-async function choose(){const value=$('organizations').value,selectedRole=$('organizations').selectedOptions[0]?.dataset.role;clearOrg();if(!value)return;org=value;$('org-workspace').hidden=false;updateRole(selectedRole);await refresh();}
+async function choose(){const value=$('organizations').value,selectedRole=$('organizations').selectedOptions[0]?.dataset.role;clearOrg();if(!value)return;org=value;orgWebsite=$('organizations').selectedOptions[0]?.dataset.website||null;loadPackOverrides();
+ if(orgWebsite){$('stored-website-url').textContent=orgWebsite;$('stored-website').hidden=false;$('website-url').value=orgWebsite;}
+ $('org-workspace').hidden=false;updateRole(selectedRole);await refresh();}
+// Website import (seed-the-library slice 1): the server fetches the public
+// pages and registers each as a TXT source through the normal pipeline, so
+// imported pages appear below as Uploaded/Processing and then Ready, and
+// are usable as evidence only through the normal approve flow. Re-importing
+// the same URL reports the unchanged pages as already imported instead of
+// duplicating them.
+async function importWebsite(url){
+ if(!url)throw Error('Enter a company website URL first.');
+ if(!$('website-consent').checked)throw Error('Tick the consent box in the website import form, then import.');
+ const result=await api({action:'websiteImport',orgId:requireOrg(),url,consent:true});
+ const fresh=result.imported.filter(i=>!i.alreadyImported).length,existing=result.imported.length-fresh;
+ message(`Website import queued: ${fresh} new page${fresh===1?'':'s'}, ${existing} already imported${result.skipped.length?`, ${result.skipped.length} page${result.skipped.length===1?'':'s'} skipped`:''}. Sources will appear as Ready when indexing finishes.`);
+ await refresh();
+}
 function citationLabel(c){const line=sourceLineText(c);return (c.file_name||'Source')+(line?' · '+line:'');}
 async function viewSource(id){const data=await api({action:'source',orgId:requireOrg(),documentId:id});source=data.document;$('source-content').replaceChildren();if(Number.isInteger(data.totalChunks)&&data.chunks.length<data.totalChunks)$('source-content').append(node('p',`Showing ${data.chunks.length} of ${data.totalChunks} excerpts`));for(const chunk of data.chunks)$('source-content').append(node('p',citationLabel({...chunk,file_name:source.file_name})),node('blockquote',chunk.content));for(const warning of source.warnings||[])$('source-content').append(node('p','Warning: '+warning));$('source-dialog').showModal();}
 function paginate(id,data,load,label='results'){
@@ -72,7 +193,12 @@ function paginate(id,data,load,label='results'){
 function empty(container,text){container.append(node(container.tagName==='UL'?'li':'p',text));container.lastChild.className='empty';}
 function renderDocuments(items,container){
  container.replaceChildren();if(!items.length){empty(container,'No documents match. Adjust the filters or upload your first source.');return;}
- for(const d of items){const size=formatFileSize(d.size_bytes);const li=node('li');li.append(node('span',d.file_name+(size?' ('+size+')':'')+' — '+knowledgeDocumentStatusText(d)));for(const w of d.warnings||[])li.append(node('p','Review warning: '+w));
+ for(const d of items){const size=formatFileSize(d.size_bytes);const li=node('li');li.append(node('span',d.file_name+(size?' ('+size+')':'')+' — '+knowledgeDocumentStatusText(d)));
+  // Sample library (Slice 3): sample sources carry a badge everywhere
+  // they appear, so fictional demo content is never mistaken for real
+  // company evidence. The flag comes from the is_sample column.
+  if(d.is_sample){const badge=node('span',SAMPLE_BADGE);badge.className='badge sample';li.append(badge,node('span',' Fictional demo data — never submittable as real evidence.'));}
+  for(const w of d.warnings||[])li.append(node('p','Review warning: '+w));
   // Dec 9, 2026 mobile workspace audit #4: the action buttons used to
   // sit inline right after the status text with no gap, abutting (and
   // appearing to cover) its final character. They live in their own
@@ -89,6 +215,7 @@ function editAnswer(a){$('answer-id').value=a.id;$('answer-revision').value=Stri
 function renderAnswers(items,container){
  container.replaceChildren();if(!items.length){empty(container,'No answers match. Search for source quotations to create a cited draft.');return;}
  for(const a of items){const approved=a.approved_revision===a.revision;const li=node('li');li.append(node('strong',a.question+' — '));const badge=node('span',(approved?'Approved':'Draft')+' revision '+a.revision);badge.className='badge'+(approved?'':' draft');li.append(badge,node('p',a.answer));
+  if(a.is_sample){const sampleBadge=node('span',SAMPLE_BADGE);sampleBadge.className='badge sample';li.append(sampleBadge,node('p','Fictional demo data — never submittable as real evidence.'));}
   if(a.sources_ready===false){li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated. Remove the unavailable citations, or use Edit draft to replace them with a quotation from a ready source.'));if(role!=='viewer')li.append(button('Remove unavailable citations',async()=>{const r=await api({action:'answerRepair',orgId:org,id:a.id});clearSearch();await refresh();message(r.remaining>0?('Removed '+r.removed+' unavailable citation'+(r.removed===1?'':'s')+'. '+r.remaining+' remain; the answer can now be approved.'):'Removed '+r.removed+' unavailable citation'+(r.removed===1?'':'s')+'. No citations remain, so re-cite the answer from a ready source before approving it.');},true));}
   if(role!=='viewer')li.append(button('Edit draft',()=>editAnswer(a),true));
   // Reusable answers library (Feature 6): save an approved answer to
@@ -101,8 +228,8 @@ function renderAnswers(items,container){
  }
 }
 function renderEvents(items,container){container.replaceChildren();if(!items.length){empty(container,'No activity matches these filters.');return;}for(const e of items)container.append(node('li',formatActivityDate(e.created_at)+' — '+e.action+(e.revision!=null?' · revision '+e.revision:'')+(e.actor_id?' · actor '+shortId(e.actor_id):'')+(e.target_id?' · target '+shortId(e.target_id):'')));}
-function renderHits(items){$('hits').replaceChildren();if(!items.length){empty($('hits'),'No ready source quotations match this search. Answers are searched separately, so a matching answer can still be listed.');return;}for(const c of items){const box=node('div');box.className='hit';const label=node('label'),input=node('input');input.type='checkbox';input.dataset.chunk=c.id;input.checked=citations.has(c.id);input.disabled=role==='viewer';input.onchange=()=>{if(input.checked&&citations.size>=10){input.checked=false;message('Select no more than ten citations.',true);return;}input.checked?citations.add(c.id):citations.delete(c.id);selected();};label.append(input,node('span',citationLabel(c)));box.append(label,node('blockquote',c.content),button('Verify original',()=>viewSource(c.document_id),true));$('hits').append(box);}}
-function renderMatches(items){$('matches').replaceChildren();$('approved-matches-title').hidden=false;for(const a of items){const item=node('article');item.append(node('h4',a.question),node('p',a.answer),node('p','Human-approved revision '+a.revision));for(const c of a.citations||[])item.append(node('p',citationLabel(c)),node('blockquote',c.quote));$('matches').append(item);}if(!items.length)empty($('matches'),'No approved answer matches these sources. Drafts are excluded here.');}
+function renderHits(items){$('hits').replaceChildren();if(!items.length){empty($('hits'),'No ready source quotations match this search. Answers are searched separately, so a matching answer can still be listed.');return;}for(const c of items){const box=node('div');box.className='hit';const label=node('label'),input=node('input');input.type='checkbox';input.dataset.chunk=c.id;input.checked=citations.has(c.id);input.disabled=role==='viewer';input.onchange=()=>{if(input.checked&&citations.size>=10){input.checked=false;message('Select no more than ten citations.',true);return;}input.checked?citations.add(c.id):citations.delete(c.id);selected();};label.append(input,node('span',citationLabel(c)));box.append(label,node('blockquote',c.content));if(c.isSample){const badge=node('span',SAMPLE_BADGE);badge.className='badge sample';box.append(badge,node('span',' Fictional demo data.'));}box.append(button('Verify original',()=>viewSource(c.document_id),true));$('hits').append(box);}}
+function renderMatches(items){$('matches').replaceChildren();$('approved-matches-title').hidden=false;for(const a of items){const item=node('article');item.append(node('h4',a.question),node('p',a.answer),node('p','Human-approved revision '+a.revision));if(a.isSample){const badge=node('span',SAMPLE_BADGE);badge.className='badge sample';item.append(badge,node('p','Fictional demo data — never submittable as real evidence.'));}for(const c of a.citations||[])item.append(node('p',citationLabel(c)),node('blockquote',c.quote));$('matches').append(item);}if(!items.length)empty($('matches'),'No approved answer matches these sources. Drafts are excluded here.');}
 async function browse(kind,page=pages[kind]){
  const result=await api({action:'browse',orgId:requireOrg(),kind,page,pageSize:PAGE_SIZE,...filters[kind]});
  if(page>0&&!result.items.length){pages[kind]=Math.max(0,Math.ceil(result.total/PAGE_SIZE)-1);return browse(kind,pages[kind]);}
@@ -115,12 +242,22 @@ async function refresh(){
  // clicked, because nothing loaded it on open. Owners see it on open;
  // a later refresh skips the reload while the list is already shown.
  if(role==='owner'&&!$('members').children.length)void loadTeam();
- const [documents]=await Promise.all([browse('documents'),browse('answers')]);guide();
+ const [documents]=await Promise.all([browse('documents'),browse('answers')]);guide();await updatePack();await sampleStatus();
  // The queued banner promises the source "will appear as Ready"; once every
  // document has reached a terminal state and one has Failed, that promise is
  // false and the banner must not keep standing next to the Failed row.
  if(overview.processing===0&&documents.items.some(d=>d.status==='Failed')&&$('message').textContent.startsWith('Background job queued'))message('');
  if(overview.processing>0)timer=setTimeout(()=>perform(refresh),7000);
+}
+async function sampleStatus(){
+ // A missing is_sample column (migration not applied yet) fails here
+ // and is swallowed: the section simply stays blank until the
+ // migration lands, and refresh() keeps working.
+ try{
+  const data=await api({action:'sampleStatus',orgId:requireOrg()});
+  $('sample-status').textContent=data.loaded?('Sample library loaded: '+data.documents.length+' sample source'+(data.documents.length===1?'':'s')+' · '+data.answers.length+' sample answer'+(data.answers.length===1?'':'s')+'. Sample content is labeled everywhere and can never be submitted as a real proposal.'):'No sample library loaded. Load one to try a full draft with fictional demo data.';
+  $('sample-remove').disabled=!data.loaded||!['owner','editor'].includes(role);
+ }catch{$('sample-status').textContent='';$('sample-remove').disabled=true;}
 }
 async function process(documentId){const result=await api({action:'process',orgId:requireOrg(),documentId,consent:true});message(result.done?'Source is already indexed.':result.dispatchPending?'Job saved; dispatch unconfirmed. Use Process / retry to resume the same job.':'Background job queued. Your source will appear as Ready when indexing finishes.');}
 function searchMode(){
@@ -181,7 +318,7 @@ async function previewInvitation(){
 }
 $('organizations').onchange=()=>perform(choose);
 $('org-form').onsubmit=e=>{e.preventDefault();perform(async()=>{const result=await api({action:'bootstrap',name:$('org-name').value});await organizations(result.id);message(result.existing?('You already own "'+result.name+'". One account owns one organization. To join another, ask its owner for an invitation.'):'Organization ready. Upload a source to begin.');});};
-for(const a of $('getting-started').querySelectorAll('a'))a.onclick=e=>{if(!org&&a.getAttribute('href')!=='#organization-section'){e.preventDefault();message('Create or choose an organization first.');$('org-name').focus();}};
+for(const a of $('getting-started').querySelectorAll('a'))guardGuideLink(a);
 $('upload-form').onsubmit=e=>{e.preventDefault();perform(async()=>{
  const organization=requireOrg(),file=$('file').files[0];if(!file||!$('consent').checked)throw Error('Select a file and confirm processing consent.');const {extension,mime}=validateFile(file),current=epoch;
  const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());if(current!==epoch)throw Error('Organization changed.');const sha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
@@ -189,7 +326,11 @@ $('upload-form').onsubmit=e=>{e.preventDefault();perform(async()=>{
  if(document.status==='Uploaded'){await session();const uploaded=await supabase.storage.from('kb-documents').upload(document.storage_path,file,{contentType:mime,upsert:false});if(current!==epoch)throw Error('Organization changed.');if(uploaded.error&&!['409','Duplicate'].includes(String(uploaded.error.statusCode))&&uploaded.error.error!=='Duplicate')throw Error('Upload failed. Retry the same file; metadata will be reused.');}
  pages.documents=0;filters.documents={};$('document-filter-form').reset();await process(document.id);await refresh();
 });};
+$('website-import-form').onsubmit=e=>{e.preventDefault();perform(async()=>{await importWebsite($('website-url').value.trim());});};
+$('import-stored-website').onclick=()=>perform(async()=>{await importWebsite(orgWebsite);});
 $('refresh').onclick=()=>perform(refresh);
+$('sample-load').onclick=()=>perform(async()=>{const r=await api({action:'sampleLoad',orgId:requireOrg()});clearSearch();await refresh();message(r.existing?'Sample library was already loaded.':('Sample library loaded: '+r.documents.length+' sample sources and '+r.answers.length+' sample answers. Every item is labeled SAMPLE and can be drafted, never submitted.'));});
+$('sample-remove').onclick=()=>perform(async()=>{if(!await askConfirm('Remove the sample library? All sample sources and answers are deleted, their evidence mappings are rejected in your projects, and sample-drafted sections go back for regeneration. Your real sources and answers are untouched.'))return;const r=await api({action:'sampleRemove',orgId:requireOrg()});clearSearch();resetAnswer();await refresh();message('Sample library removed: '+r.removedDocuments.length+' sample source'+(r.removedDocuments.length===1?'':'s')+' and '+r.removedAnswers+' sample answer'+(r.removedAnswers===1?'':'s')+' deleted'+(r.projectsUpdated?' · '+r.projectsUpdated+' project'+(r.projectsUpdated===1?'':'s')+' updated':'')+'.');});
 $('document-filter-form').onsubmit=e=>{e.preventDefault();perform(async()=>{pages.documents=0;filters.documents={query:$('document-query').value,status:$('document-status').value,fileType:$('document-type').value};await browse('documents');});};
 $('answer-filter-form').onsubmit=e=>{e.preventDefault();perform(async()=>{pages.answers=0;filters.answers={query:$('answer-query').value,status:$('answer-status').value};await browse('answers');});};
 $('activity-filter-form').onsubmit=e=>{e.preventDefault();perform(async()=>{pages.activity=0;filters.activity={query:$('activity-query').value,from:$('activity-from').value,to:$('activity-to').value};await browse('activity');});};

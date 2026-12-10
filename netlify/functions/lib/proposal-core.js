@@ -1,6 +1,14 @@
 // Pure, deterministic evidence/decision logic shared by API, jobs and tests.
 const {createHash,randomUUID}=require('node:crypto');
 const kb=require('./knowledge-base');
+const sampleLib=require('./sample-library');
+// Sample library (seed-the-library, Slice 3): the sample flag is stamped
+// on evidence mappings at link/match time and on sections at acceptDraft
+// time. sampleBlockers is the single hard submission block, enforced at
+// sign-off, final export, send and emailed-draft submission.
+const isSampleMapping=sampleLib.isSampleMapping;
+const sampleBlockers=sampleLib.sampleBlockers;
+const sampleBlockerMessage=sampleLib.sampleBlockerMessage;
 const clone=value=>structuredClone(value);
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const text=(value,max=5000,empty=false)=>{if(typeof value!=='string'||value.length>max||(!empty&&!value.trim())||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value))kb.fail(400,'Text is missing or exceeds the supported length.');return value.trim();};
@@ -117,7 +125,7 @@ function mergeSuggestedEvidence(s,requirementId,ranked){
  for(const e of ranked||[]){if(!keptKeys.has(key(e)))s.evidence.push({...e,id:randomUUID(),requirementId,decision:'suggested',reason:'',stale:false});}
  return kept.length;
 }
-function traceSummary(s,epoch){return s.requirements.map(r=>{const t=ensureTrace(r);const evidence=s.evidence.filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,kind:e.kind||'answer',chunkId:e.chunkId||null,label:evidenceLabel(e),excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale}));const unresolved=!excluded(r)&&!amendmentRemoved(r)&&(t.coverage!=='supported'||t.responseApproval.status!=='approved');return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),text:r.text,category:r.category,mandatory:r.mandatory,coverage:t.coverage,coverageSource:t.coverageSource,needsReconfirmation:!!t.needsReconfirmation,reviewStatus:t.coverageSource?(t.needsReconfirmation?'needs-reconfirmation':'current'):'not-assessed',responseApproval:t.responseApproval.status,responseReviewedBy:t.responseApproval.reviewedBy,responseReviewedAt:t.responseApproval.reviewedAt,evidence,sources:r.sources||[],unresolved};});}
+function traceSummary(s,epoch){return s.requirements.map(r=>{const t=ensureTrace(r);const evidence=s.evidence.filter(e=>e.requirementId===r.id).map(e=>({id:e.id,answerId:e.answerId,revision:e.revision,kind:e.kind||'answer',chunkId:e.chunkId||null,sample:!!e.sample,label:evidenceLabel(e),excerpt:String(e.text||'').slice(0,200),decision:e.decision,stale:!!e.stale}));const unresolved=!excluded(r)&&!amendmentRemoved(r)&&(t.coverage!=='supported'||t.responseApproval.status!=='approved');return {requirementId:r.id,stableId:r.stableId||stableRequirementId(r),text:r.text,category:r.category,mandatory:r.mandatory,coverage:t.coverage,coverageSource:t.coverageSource,needsReconfirmation:!!t.needsReconfirmation,reviewStatus:t.coverageSource?(t.needsReconfirmation?'needs-reconfirmation':'current'):'not-assessed',responseApproval:t.responseApproval.status,responseReviewedBy:t.responseApproval.reviewedBy,responseReviewedAt:t.responseApproval.reviewedAt,evidence,sources:r.sources||[],unresolved};});}
 function unresolvedItems(s){return traceSummary(s).filter(x=>x.unresolved).map(x=>({stableId:x.stableId,requirementId:x.requirementId,text:x.text,coverage:x.coverage,coverageSource:x.coverageSource,responseApproval:x.responseApproval,reasons:[...(x.coverage!=='supported'?['Evidence coverage is '+x.coverage]:[]),...(x.responseApproval!=='approved'?['Response approval is '+x.responseApproval]:[])]}));}
 // --- Submission readiness (Capability 2) ---
 // Readiness is a checklist derived from the extracted requirements already in
@@ -841,7 +849,11 @@ function candidateFlags(e,all,today=new Date().toISOString().slice(0,10)){
   for(const m of item.text.matchAll(/\b(employee count|staff count|annual revenue|years of experience)\s*:\s*([A-Z]{3}\s*)?([0-9][0-9,.]*)/gi))facts.push({key:m[1].toLowerCase(),value:(m[2]||'')+m[3],quote:m[0],reference:item.ref});
  }
  const conflicts=[];for(const f of facts.filter(f=>f.key!=='explicit.expiry'))if(facts.some(other=>other.key===f.key&&other.value!==f.value)&&!conflicts.some(c=>c.answerId===e.answerId&&c.chunkId===(e.chunkId||null)&&c.key===f.key))conflicts.push({answerId:e.answerId,chunkId:e.chunkId||null,key:f.key,reason:'Possible contradictory facts within this answer or its cited excerpts; verify the reporting period and scope.'});for(const f of facts.filter(f=>f.key!=='explicit.expiry'))for(const other of all){if((other.kind==='source'?('source:'+(other.chunkId||'')):other.answerId)===identity)continue;const re=new RegExp(f.key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*:\\s*([A-Z]{3}\\s*)?([0-9][0-9,.]*)','i');const found=(other.text+' '+(other.citations||[]).map(c=>c.quote).join(' ')).match(re);if(found&&((found[1]||'')+found[2])!==f.value&&!conflicts.some(c=>c.answerId===other.answerId&&c.chunkId===(other.chunkId||null)&&c.key===f.key))conflicts.push({answerId:other.answerId,chunkId:other.chunkId||null,key:f.key,reason:'Possible contradictory facts; verify the reporting period and scope.'});}
- return {...e,facts,expired:facts.some(f=>f.key==='explicit.expiry'&&f.value<today),conflicts};
+ // Sample flag normalization: SQL candidates carry isSample, project
+ // state carries sample. Both spellings mean the same fictional demo
+ // content, so a mapping is stamped sample when either is set; the
+ // state spelling is what every gate reads.
+ return {...e,sample:e.sample===true||e.isSample===true,facts,expired:facts.some(f=>f.key==='explicit.expiry'&&f.value<today),conflicts};
 }
 // A Knowledge Library passage offered as an unapproved suggestion.
 // answerId/revision stay null: this is not an approved answer, and the
@@ -851,8 +863,9 @@ function candidateFlags(e,all,today=new Date().toISOString().slice(0,10)){
 function sourceEvidence(v){
  const fileName=String(v.fileName||v.file_name||'').slice(0,200);
  const content=String(v.content||v.quote||'');
- return {kind:'source',chunkId:v.chunkId||v.id||null,answerId:null,revision:null,
-  question:fileName?('Unapproved source passage: '+fileName):'Unapproved source passage',
+ const sample=v.isSample===true;
+ return {kind:'source',chunkId:v.chunkId||v.id||null,answerId:null,revision:null,sample,
+  question:fileName?((sample?'Sample source passage: ':'Unapproved source passage: ')+fileName):(sample?'Sample source passage':'Unapproved source passage'),
   text:content.slice(0,5000),
   citations:[{id:v.chunkId||v.id||null,documentId:v.documentId||v.document_id||null,fileName,page:v.page??null,section:v.section?String(v.section).slice(0,200):null,quote:content.slice(0,TRACE_EXCERPT_LIMIT),sha256:v.sha256||null}]};
 }
@@ -861,8 +874,9 @@ function sourceEvidence(v){
 // passages name the file instead of printing "null rev null".
 function evidenceLabel(e){
  if(!e)return '';
- if(e.kind==='source'){const file=(e.citations&&e.citations[0]&&e.citations[0].fileName)||e.fileName||'';return (e.decision==='accepted'?'Accepted source passage':'Unapproved source passage')+(file?(' ('+file+')'):'');}
- return e.answerId+' rev '+e.revision;
+ const sampleSuffix=e.sample===true?' [SAMPLE]':'';
+ if(e.kind==='source'){const file=(e.citations&&e.citations[0]&&e.citations[0].fileName)||e.fileName||'';return (e.decision==='accepted'?'Accepted source passage':'Unapproved source passage')+(file?(' ('+file+')'):'')+sampleSuffix;}
+ return e.answerId+' rev '+e.revision+sampleSuffix;
 }
 function imported(s,workspace,amendment=false){
  s=clone(s);if(s.requirements.length&&!amendment)kb.fail(409,'Use Import amendment to replace the reviewed RFP snapshot.');
@@ -1120,7 +1134,14 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  s=clone(s);const beforeSectionText=new Map(s.sections.map(x=>[x.id,x.text]));const findSection=()=>{const x=s.sections.find(x=>x.id===p.sectionId);if(!x)kb.fail(404,'Section not found.');return x;};
  const requireReviewer=()=>{if(!reviewer)kb.fail(403,'An authorized reviewer is required.');};
  if(action==='saveSection'){const section=findSection();if(section.revision!==p.sectionRevision)kb.fail(409,'Section changed; reload before saving.');section.text=text(p.text,60000,true);section.revision++;section.status='draft';section.unverified=true;section.claims=[];section.editedBy=user;section.reviewReason='Manual text needs evidence verification.';}
- else if(action==='acceptDraft'){const section=findSection(),d=p.preview;if(section.revision!==d.baseRevision)kb.fail(409,'Section changed since generation.');section.text=text(d.text,60000,true);section.claims=d.claims;section.unverified=d.gaps.length>0;section.revision++;section.status='draft';section.editedBy=user;}
+ else if(action==='acceptDraft'){const section=findSection(),d=p.preview;if(section.revision!==d.baseRevision)kb.fail(409,'Section changed since generation.');section.text=text(d.text,60000,true);section.claims=d.claims;section.unverified=d.gaps.length>0;section.revision++;section.status='draft';section.editedBy=user;
+  // Sample stamp, recomputed on every accept (not just set once): a
+  // section drafted from accepted sample evidence stays flagged even
+  // if the mapping is later rejected or the library removed, and a
+  // later regeneration from real evidence clears it. Manual
+  // saveSection edits never clear it: hand-edited sample text is
+  // still sample-derived until it is regenerated from real evidence.
+  section.sampleDerived=section.requirementIds.some(id=>activeEvidence(s,id).some(e=>e.sample===true))||(d.claims||[]).some(c=>s.evidence.some(e=>e.answerId===c.answerId&&e.sample===true&&e.decision==='accepted'));}
  else if(action==='requestReview'){const section=findSection();if(!section.text.trim())kb.fail(400,'Write or accept a draft first.');section.status='in review';}
  else if(action==='reviewSection'){
   requireReviewer();const section=findSection();if(section.revision!==p.sectionRevision)kb.fail(409,'Section changed; reload.');if(section.reviewerId&&section.reviewerId!==user)kb.fail(403,'The assigned reviewer must decide this revision.');const reason=text(p.reason,3000);if(!['approved','changes requested'].includes(p.status))kb.fail(400,'Invalid review state.');
@@ -1154,7 +1175,7 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   const e=p.evidence;if(!e||typeof e!=='object'||typeof e.answerId!=='string'||!e.answerId.trim()||!Number.isSafeInteger(e.revision)||typeof e.text!=='string'||!e.text.trim()||!Array.isArray(e.citations))kb.fail(400,'Link an existing approved company evidence item.');
   if(s.evidence.some(x=>x.requirementId===r.id&&x.answerId===e.answerId&&x.revision===e.revision&&x.decision!=='rejected'))kb.fail(409,'This evidence revision is already linked to the requirement.');
   const cleanCitations=e.citations.slice(0,20).map(c=>({id:c.id||null,documentId:c.documentId||null,fileName:String(c.fileName||c.file_name||c.document||'').slice(0,200),page:c.page??null,section:c.section?String(c.section).slice(0,200):null,quote:String(c.quote||'').slice(0,TRACE_EXCERPT_LIMIT),sha256:c.sha256||null}));
-  s.evidence.push({...candidateFlags({answerId:e.answerId,question:e.question||'',text:e.text.slice(0,5000),revision:e.revision,citations:cleanCitations},s.evidence),id:randomUUID(),requirementId:r.id,decision:'suggested',reason:'Linked as a suggestion; a reviewer must accept or reject it.',stale:false});
+  s.evidence.push({...candidateFlags({answerId:e.answerId,question:e.question||'',text:e.text.slice(0,5000),revision:e.revision,sample:e.sample===true,citations:cleanCitations},s.evidence),id:randomUUID(),requirementId:r.id,decision:'suggested',reason:'Linked as a suggestion; a reviewer must accept or reject it.',stale:false});
   evidenceSuggested(s,r.id,user);
  }
  else if(action==='assessCoverage'){
@@ -1420,4 +1441,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion','reviewRun','checkDocument'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,truncateAtWord,sectionPlaceholder,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,draftedResponseText,reviewDraft,reviewRuns,REVIEW_MAX_RUNS,checkDocument,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,isSampleMapping,sampleBlockers,sampleBlockerMessage,truncateAtWord,sectionPlaceholder,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,draftedResponseText,reviewDraft,reviewRuns,REVIEW_MAX_RUNS,checkDocument,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};

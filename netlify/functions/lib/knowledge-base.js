@@ -139,4 +139,16 @@ async function originalBytes(config,doc,fetcher=fetch) {
  if(doc.extension==='docx'&&(bytes.length<4||bytes.readUInt32LE(0)!==0x04034b50||!bytes.includes(Buffer.from('word/document.xml'))))fail(400,'Invalid DOCX source.');
  return {bytes,extension:doc.extension,metadata:doc};
 }
-module.exports={...security,configuration,UUID,MIME,fail,reply,uuid,text,exact,enabled,parse,database,rpc,membership,workerSettings,verifyWorker,embeddingSettings,vector,embed,citationChunks,originalBytes};
+async function uploadObject(config,path,bytes,mime,fetcher=fetch) {
+ // Server-side storage upload for website imports: the browser client
+ // uploads its own files, but imported website text only exists on the
+ // server, so the server stores the TXT bytes at the document's
+ // storage_path (org_id/document_id/source.txt) with the service key.
+ // The background worker then verifies size/hash and ingests the bytes
+ // through the normal pipeline. x-upsert:false keeps a re-import from
+ // silently overwriting bytes that kb_register already matched by hash.
+ const response=await fetcher(config.url+'/storage/v1/object/kb-documents/'+path,{method:'POST',headers:{apikey:config.serviceKey,Authorization:'Bearer '+config.serviceKey,'Content-Type':mime,'x-upsert':'false'},body:bytes,signal:AbortSignal.timeout(20000)});
+ if(!response.ok)fail(502,'Imported website text could not be stored. Retry the import.');
+ return true;
+}
+module.exports={...security,configuration,UUID,MIME,fail,reply,uuid,text,exact,enabled,parse,database,rpc,membership,workerSettings,verifyWorker,embeddingSettings,vector,embed,citationChunks,originalBytes,uploadObject};

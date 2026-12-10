@@ -19,13 +19,31 @@
     <section id="getting-started" aria-labelledby="guide-title">
       <h2 id="guide-title">Get started</h2><p id="guide-summary">Create an organization above, or accept an invitation, to unlock the library.</p>
       <ol class="steps"><li id="step-organization"><a href="#organization-section">1. Choose your organization</a></li><li id="step-upload"><a href="#documents-section">2. Upload and index a source</a></li><li id="step-search"><a href="#search-section">3. Find evidence and select citations</a></li><li id="step-approve"><a href="#answer-section">4. Save an answer and review it</a></li></ol>
+      <div id="evidence-pack">
+        <h3>Evidence pack: the five documents that cover most RFPs</h3>
+        <p id="pack-summary">Create an organization above, or accept an invitation, to see which of the five are already in your library.</p>
+        <p id="pack-next" hidden></p>
+        <ul id="pack-list"></ul>
+        <details id="pack-unknown" hidden><summary id="pack-unknown-summary"></summary><ul id="pack-unknown-list"></ul></details>
+        <p class="hint">This pack is guidance, not a gate: a missing document never blocks drafting, searching, or saving answers. A document counts once it is Ready in your library. If a document is matched to the wrong kind, mark it as the right one; the correction is kept in this browser.</p>
+      </div>
       <p id="role-help" class="hint"></p>
     </section>
     <div id="org-workspace" hidden>
+      <section id="sample-section" aria-labelledby="sample-title">
+        <h2 id="sample-title">Try with sample data</h2>
+        <p>Load a clearly-marked fictional evidence set (capability statement, past performance, team bios, rate card, compliance and certifications, plus approved sample answers) so you can run a full draft end-to-end before uploading anything real. Every sample document and answer is labeled SAMPLE. Sample content can be drafted but can <strong>never</strong> be submitted as a real proposal: sign-off, final export and sending all refuse while sample content is in the proposal.</p>
+        <p id="sample-status" role="status"></p>
+        <button id="sample-load" type="button">Try with sample data</button>
+        <button id="sample-remove" type="button" class="secondary">Remove sample library</button>
+        <p class="hint">Removing the sample library deletes all sample sources and answers, rejects their evidence mappings in your projects, and sends sample-drafted sections back for regeneration. It never touches your real sources or answers.</p>
+      </section>
       <nav class="workspace-nav" aria-label="Knowledge Base sections"><a href="#documents-section">Documents</a><a href="#search-section">Search everything</a><a href="#answer-section">Answers</a><a id="activity-link" href="#audit-section" hidden>Activity</a><a id="team-link" href="#team-section" hidden>Team</a><a href="#getting-started">Getting started</a></nav>
       <section id="documents-section" aria-labelledby="documents-title">
         <h2 id="documents-title">Source documents</h2>
         <form id="upload-form"><label>PDF, DOCX or UTF-8 TXT (10 MiB maximum)<input id="file" type="file" accept=".pdf,.docx,.txt" required></label><label class="check"><input id="consent" type="checkbox" required> I authorize sending extracted source text to the embedding provider for indexing. Scans require OCR elsewhere; review extraction warnings.</label><button id="upload">Upload and index privately</button></form>
+        <form id="website-import-form"><label>Company website URL<input id="website-url" type="url" maxlength="300" placeholder="https://example.com" required></label><label class="check"><input id="website-consent" type="checkbox" required> I authorize sending extracted website text to the embedding provider for indexing. Only public pages are fetched; pages blocked by robots.txt are skipped.</label><button id="website-import">Import from website</button></form>
+        <div id="stored-website" hidden><p>Your organization website: <span id="stored-website-url"></span></p><button id="import-stored-website" type="button">Import from your website</button></div>
         <form id="document-filter-form" class="filter-grid"><label>Find a filename<input id="document-query" type="search" maxlength="2000"></label><label>Status<select id="document-status"><option value="">All statuses</option><option>Uploaded</option><option>Processing</option><option>Ready</option><option>Failed</option><option>Archived</option></select></label><label>File type<select id="document-type"><option value="">All types</option><option value="pdf">PDF</option><option value="docx">DOCX</option><option value="txt">TXT</option></select></label><button>Apply document filters</button></form>
         <button id="refresh" type="button" class="secondary">Refresh status</button><p class="hint">Processing runs in the background. Use Process / retry for failed or stalled jobs, up to three attempts. Tick the consent box in the upload form above before using Process / retry. Use the page controls to reach older sources.</p><p class="hint">Source metadata (document type, owner, review date, expiry and approval) is reviewed in the <a href="/workspace.html">proposal workspace</a>, on the Source metadata tab of an open project. This library lists documents and answers only.</p><ul id="documents"></ul><div id="document-pages" class="pagination"></div>
       </section>
