@@ -9,9 +9,16 @@ const crypto=require('node:crypto'),kb=require('./knowledge-base'),core=require(
 // from the share id on every request. Expiry and revocation are enforced
 // server-side on every public action, and again in SQL on every event
 // write, so a link that is expired or revoked stops working immediately.
+// The token is <share-id>.<hmac>: the bare row id alone is NOT a valid
+// token. A bare id (the link was truncated, or rebuilt from the database
+// id instead of copied from the issued link) fails verification before
+// any database call, so it reads as 401 'invalid' with no view recorded
+// even though the share itself is active. That case gets its own
+// message so the recipient knows the link is incomplete, not forged:
+// use the full link from the email, or copy it again from the workspace.
 function mac(value){const s=process.env.ANALYTICS_SIGNING_SECRET;if(!s||s.length<32)kb.fail(503,'Proposal sharing is temporarily unavailable.');return crypto.createHmac('sha256',s).update('proposal-share:'+value).digest('hex');}
 function sign(id){return id+'.'+mac('share:'+id);}
-function verifyShareToken(token){if(typeof token!=='string'||token.length>150)kb.fail(401,'Share link is invalid.');const [id,sig,...extra]=token.split('.');if(!kb.UUID.test(id)||extra.length||!sig||!/^[a-f0-9]{64}$/.test(sig)||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(mac('share:'+id))))kb.fail(401,'Share link is invalid.');return id;}
+function verifyShareToken(token){if(typeof token!=='string'||token.length>150)kb.fail(401,'Share link is invalid.');const [id,sig,...extra]=token.split('.');if(kb.UUID.test(id)&&!sig&&!extra.length)kb.fail(401,'This share link is incomplete. Use the full link from the email you received, or ask the sender to copy the link again from the workspace.');if(!kb.UUID.test(id)||extra.length||!sig||!/^[a-f0-9]{64}$/.test(sig)||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(mac('share:'+id))))kb.fail(401,'Share link is invalid.');return id;}
 function isRevoked(share){return Boolean(share&&share.revoked_at);}
 function isExpired(share){return Boolean(share&&share.expires_at&&Date.parse(share.expires_at)<=Date.now());}
 function shareState(share){if(!share)return 'not-found';if(isRevoked(share))return 'revoked';if(isExpired(share))return 'expired';return 'active';}
