@@ -34,16 +34,19 @@ test("stored Supabase session flips the header link to My account", () => {
 
 test("no session token leaves the header as Log in", () => {
   const link = { textContent: "Log in" };
-  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), fakeStorage([])), false);
+  // E2E audit Dec 9, grants #12: the sync now sets both states, so it
+  // returns true whenever a header link was found and set — including
+  // the logged-out state. The label itself is unchanged.
+  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), fakeStorage([])), true);
   assert.equal(link.textContent, "Log in");
 });
 
 test("unparseable or token-less storage leaves the header as Log in", () => {
   const link = { textContent: "Log in" };
   const bad = fakeStorage([["sb-abc-auth-token", "not json{"]]);
-  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), bad), false);
+  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), bad), true);
   const empty = fakeStorage([["sb-abc-auth-token", JSON.stringify({ refresh_token: "x" })]]);
-  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), empty), false);
+  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link), empty), true);
   assert.equal(link.textContent, "Log in");
 });
 
@@ -65,10 +68,14 @@ test("a signed-in header retargets the trial link to Open workspace", () => {
   assert.equal(trial.href, "/workspace.html");
 });
 
-test("a signed-out header leaves the trial link alone", () => {
-  const link = { textContent: "Log in" };
-  const trial = { textContent: "Start trial", href: "/pricing" };
-  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link, trial), fakeStorage([])), false);
+test("a signed-out header resets the trial link to Start trial", () => {
+  const link = { textContent: "My account" };
+  const trial = { textContent: "Open workspace", href: "/workspace.html" };
+  // E2E audit Dec 9, grants #12: a page loaded while signed in kept
+  // saying "My account" after a sign-out elsewhere. The sync now runs
+  // in both directions, so a sign-out resets both links.
+  assert.equal(syncSiteHeaderSessionLink(fakeDoc(link, trial), fakeStorage([])), true);
+  assert.equal(link.textContent, "Log in");
   assert.equal(trial.textContent, "Start trial");
   assert.equal(trial.href, "/pricing");
 });

@@ -195,6 +195,119 @@
   status = 200
   force = true
 
+# E2E audit Dec 9, 2026 (PR1 public site): obvious URLs that used to return
+# a bare Netlify 404 with no navigation. Each goes to its real destination;
+# anything else still falls through to the branded 404.html (published by
+# the build allowlist in scripts/build-site.mjs). Grouped here so the other
+# agents' redirect additions merge cleanly.
+[[redirects]]
+  from = "/signin"
+  to = "/auth.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/signin/"
+  to = "/auth.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/sign-in"
+  to = "/auth.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/sign-in/"
+  to = "/auth.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/signup"
+  to = "/auth.html?mode=signup"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/signup/"
+  to = "/auth.html?mode=signup"
+  status = 301
+  force = true
+
+# E2E audit Dec 9, grants #20: My Account lives at /auth; /account.html
+# was a raw 404. (Auth slice; agent A also adds redirect lines to this
+# file — keep additions grouped and commented so the merge is trivial.)
+[[redirects]]
+  from = "/account.html"
+  to = "/auth"
+  status = 301
+  force = true
+
+# No standalone FAQ page exists; the homepage FAQ section is
+# #workspace-access ("Questions about plans and access").
+[[redirects]]
+  from = "/faq"
+  to = "/#workspace-access"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/faq/"
+  to = "/#workspace-access"
+  status = 301
+  force = true
+
+# /grants is the Grants.gov feed lane; /grant is its common typo.
+[[redirects]]
+  from = "/grants"
+  to = "/opportunities/grants"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/grants/"
+  to = "/opportunities/grants"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/grant"
+  to = "/opportunities/grants"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/grant/"
+  to = "/opportunities/grants"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/knowledge-base"
+  to = "/knowledge-base.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/knowledge-base/"
+  to = "/knowledge-base.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/consultant"
+  to = "/consultant.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/consultant/"
+  to = "/consultant.html"
+  status = 200
+  force = true
+
 [functions."free-tools"]
   external_node_modules = ["pdfjs-dist", "sax"]
   included_files = ["assets/docx-validation.mjs", "assets/compliance-export.mjs", "assets/compliance-model.mjs"]

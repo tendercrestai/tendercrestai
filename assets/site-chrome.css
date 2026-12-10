@@ -19,3 +19,19 @@
 .site-footer-extra{display:flex;gap:1.5rem;align-items:center;flex-wrap:wrap;max-width:1280px;margin:0 auto 1rem}
 .site-footer-copy{max-width:1280px;margin:0 auto}
 #privacy-choices{max-width:1280px;margin:0 auto 1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+/* E2E audit Dec 9, logged-out #10: at phone widths the header wrapped
+   into 3-4 rows (eight nav links plus two actions, all wrapping), pushing
+   the hero far down the page. The nav links never wrap now: the standard
+   header stays one row (brand plus a horizontally scrolling nav), and the
+   homepage header stays two rows (brand, then tabs beside a scrolling
+   nav). Specificity beats the homepage's own <=720px rules (header
+   prefix), and this sheet loads after its inline style. */
+@media (max-width:720px){
+  .site-header{flex-wrap:nowrap;padding:.75rem 1rem;gap:.75rem}
+  .site-header .site-nav{flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto}
+  header .nav-right{width:100%;flex-wrap:nowrap;gap:.5rem}
+  header .nav-tabs{width:auto;flex:0 0 auto;flex-wrap:nowrap}
+  header .nav-tab-btn{flex:0 0 auto}
+  header .site-nav{flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto}
+  .site-nav a{padding:.6rem .5rem}
+}

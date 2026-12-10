@@ -1,11 +1,13 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),S=require('../netlify/functions/lib/socrata-opportunities');
 process.env.ANALYTICS_SIGNING_SECRET='fixture-only-signing-secret-at-least-32-characters';
 const SLUG='los-angeles';
+const RECENT=new Date(Date.now()-30*86400000).toISOString();
 const ROWS=[
  {rampid:'233178',title:'California RFP2417754728 Environmental Quality Act (CEQA) Service',stagename:'Open',bidpost:'2026-11-18T00:00:00.000',closedate:'2099-12-16T00:00:00.000',department:'Los Angeles Unified School District',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIAQ'}},
  {rampid:'233186',title:'147149 MULTIPLEXERS',stagename:'Open',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-03T00:00:00.000',department:'Water & Power',url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIBQ'},
  {rampid:'233190',title:'Past notice',stagename:'Open',bidpost:'2026-11-01T00:00:00.000',closedate:'2001-11-10T00:00:00.000',department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBICQ'}},
- {rampid:'233191',title:'No close date notice',stagename:'Open',bidpost:'2026-11-17T00:00:00.000',closedate:null,department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIDQ'}},
+ {rampid:'233191',title:'No close date notice',stagename:'Open',bidpost:RECENT,closedate:null,department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIDQ'}},
+ {rampid:'233199',title:'Stale undated notice',stagename:'Open',bidpost:'2022-01-04T00:00:00.000',closedate:null,department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIDZ'}},
  {rampid:233195,title:'Numeric RAMP id notice',stagename:'Open',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-04T00:00:00.000',department:'Water & Power',url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIEQ'},
  {title:'Missing id',stagename:'Open',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-03T00:00:00.000',department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIFQ'}},
 ];
@@ -26,12 +28,13 @@ test('la feed url points at the Los Angeles RAMP Socrata dataset with the open f
  assert.equal(S.laneConfig(SLUG).provider,'socrata-la');
 });
 test('la normalization keeps open and unstated-deadline rows, accepts numeric ids and plain or object urls, and drops incomplete rows',()=>{
- const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,5);
+ const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,6);
  const first=items.find(x=>x.id==='233178');assert.equal(first.provider,'socrata-la');assert.equal(first.reference,'233178');assert.equal(first.title,'California RFP2417754728 Environmental Quality Act (CEQA) Service');assert.equal(first.agency,'Los Angeles Unified School District');assert.equal(first.deadline,'2099-12-16T00:00:00.000Z');assert.equal(first.url,'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIAQ');
  const numeric=items.find(x=>x.id==='233195');assert.equal(numeric.title,'Numeric RAMP id notice');
  const unstated=items.find(x=>x.id==='233191');assert.equal(unstated.deadline,null);
  assert.equal(S.normalize({rampid:'233186',title:'Plain url',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-03T00:00:00.000',department:'Water & Power',url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIBQ'},SLUG).url,'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIBQ');
  assert.equal(S.normalize({rampid:'233186',title:'No url',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-03T00:00:00.000',department:'Water & Power'},SLUG),null);
+ assert.equal(S.normalize({rampid:'233186',title:'CUNY Central Office \u001a Office Renovation',bidpost:'2026-11-17T00:00:00.000',closedate:'2099-12-03T00:00:00.000',department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIBQ'}},SLUG).title,'CUNY Central Office Office Renovation');
  assert.equal(S.normalize({rampid:'233186',title:'No posted',closedate:'2099-12-03T00:00:00.000',department:'Water & Power',url:{url:'https://www.rampla.org/s/opportunity-details?id=006Ql00000oq1jBIBQ'}},SLUG),null);
  assert.equal(S.detailId('233178',SLUG),'233178');
  assert.throws(()=>S.detailId('233178x',SLUG),e=>e.status===400);
@@ -40,7 +43,7 @@ test('la normalization keeps open and unstated-deadline rows, accepts numeric id
 test('la search filters past notices, matches keyword across title, agency and reference, pages, caches, and admits under the socrata kind',async()=>{
  const h=fixtureHarness(),s=h.state;
  try{
-  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,4);assert.equal(first.total,4);assert.equal(first.cached,false);assert.match(first.notice,/CC0/);assert.equal(s.calls.length,1);
+  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,4);assert.equal(first.total,4);assert.equal(first.items.find(x=>x.id==='233199'),undefined,'an undated notice posted in 2022 must not be listed as active');assert.equal(first.cached,false);assert.match(first.notice,/CC0/);assert.equal(s.calls.length,1);
   const second=await S.search(h.c,h.e,{},SLUG);assert.equal(second.cached,true);assert.equal(s.calls.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'multiplexers'},SLUG)).items.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'233178'},SLUG)).items.length,1);

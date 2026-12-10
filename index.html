@@ -660,13 +660,12 @@
         <span class="badge-pill">Evidence-backed proposals · built for review</span>
         <h1>From RFP requirements to a reviewed proposal package</h1>
         <p class="subtitle">
-          Find the evidence. Make the bid decision. Draft, review and approve
-          your response together—then export the saved revision as a proposal package.
-          Built for consultancies and proposal teams responding to government and commercial RFPs.
-          Grant Mode brings the same workflow to funding: find opportunities
-          on Grants.gov, check fit, draft, review and approve together, then
-          export the proposal package. Built for consultancies, nonprofits and
-          grant teams responding to government and foundation funding opportunities.
+          Turn a government or commercial RFP, a Request for Proposal, into a
+          finished proposal: find what the buyer asks for, gather your company
+          evidence, draft, review, and export the final package.
+          Grant Mode does the same for grants: find funding on Grants.gov,
+          check whether you fit, draft, review, and export.
+          Built for consultancies, nonprofits, and proposal teams.
         </p>
 
         <div class="hero-actions">
@@ -687,8 +686,8 @@
           <input id="grant-keyword" name="keyword" type="search" placeholder="e.g. housing, workforce, climate" autocomplete="off">
           <button class="btn btn-primary" type="submit">Search Grants.gov</button>
         </form>
-        <p class="agency-chips" aria-label="Sources"><span class="badge-pill">Grants.gov</span> <span class="badge-pill">NOFO</span> <span class="badge-pill">SAM.gov</span></p>
-        <p class="grant-hero-note">Applying for a grant? <a href="/opportunities/grants">Browse the Grants.gov feed free, no account</a>, shred a NOFO free, or <a href="/pricing#grants">see Grant Mode from $19 a month</a>.</p>
+        <p class="agency-chips" aria-label="Sources"><span class="badge-pill">Grants.gov</span> <span class="badge-pill">SAM.gov</span></p>
+        <p class="grant-hero-note">Applying for a grant? <a href="/opportunities/grants">Browse the Grants.gov feed free, no account</a>, shred a NOFO (a Notice of Funding Opportunity, the official announcement that describes a grant, its rules, and its deadline) free, or <a href="/pricing#grants">see Grant Mode from $19 a month</a>.</p>
 
         <p class="review-note">
           Sign-in and project access are required. You remain responsible for evidence,
@@ -700,6 +699,17 @@
         <div class="stat"><strong>8 live feeds</strong><span>Opportunity sources</span><small>SAM.gov, Grants.gov and 6 more</small></div>
         <div class="stat"><strong>Free shredder</strong><span>Requirements + compliance matrix</span><small>No signup, no card</small></div>
         <div class="stat"><strong>14-day trial</strong><span>On every plan</span><small>Card required at checkout</small></div>
+      </section>
+
+      <section class="start-here" aria-labelledby="start-here-title">
+        <h2 id="start-here-title">New here? Start here.</h2>
+        <p class="subtitle">One path, in order. The first two steps are free to try.</p>
+        <ol>
+          <li><strong>1. See what it does (2 minutes).</strong> <a href="/demo.html#interactive-demo">Try the interactive demo</a>: a fictional RFP turned into a reviewed proposal. No account, no card.</li>
+          <li><strong>2. Try it on your own document (free).</strong> <a href="/tools/shredder">Shred an RFP free</a>: paste a solicitation and get a numbered list of everything the buyer asks for. No signup.</li>
+          <li><strong>3. Start a proposal.</strong> <a href="/auth.html?mode=signup">Create a free account</a>, then open your <a href="/workspace.html">proposal workspace</a>. Paid plans start with a 14-day trial; a card is required at checkout.</li>
+        </ol>
+        <p>Looking for grants instead? <a href="/opportunities/grants">Browse the Grants.gov feed free</a>, or <a href="/pricing#grants">see Grant Mode from $19 a month</a>.</p>
       </section>
 
       <section class="sources-strip" aria-label="Opportunity sources">
@@ -766,6 +776,7 @@
       </section>
 
       <h2 class="section-title">Built around your proposal workflow</h2>
+        <p class="subtitle">Four steps, in order: find what the buyer asks for, gather your evidence, draft together, export the final package.</p>
 
       <div class="feature-grid">
         <div class="feature-card">
@@ -812,6 +823,7 @@
 
       <div class="workflow">
         <h2>A clear route from company knowledge to team sign-off</h2>
+        <p class="subtitle">How a proposal moves through the workspace, step by step.</p>
         <ol>
           <li><strong>Prepare your evidence.</strong> Create an organization, add authorized company documents and approve cited answers.</li>
           <li><strong>Review the RFP.</strong> Check extracted text and requirements, then explicitly share the owned snapshot with your project.</li>
@@ -845,6 +857,7 @@
 
       <section class="resources-strip" aria-label="More from TenderCrest AI">
         <h2>Keep exploring</h2>
+        <p class="subtitle">Free tools, comparisons, and examples to look through next.</p>
         <nav>
           <a href="/opportunities" class="nav-portal-link">Opportunities feed</a>
           <a href="/tools/shredder" class="nav-portal-link">Free shredder</a>
@@ -943,6 +956,7 @@
 
       <div class="faq" id="workspace-access">
         <h2>Questions about plans and access</h2>
+        <p class="subtitle">Plain answers to the questions new customers ask most.</p>
         <details class="faq-item">
           <summary>What uses a proposal credit?</summary>
           <p>A submission to the existing emailed AI-draft service uses its plan or trial allowance. The paid plans retain their 5, 20 and 60 monthly proposal allowances. Editing a workspace section or exporting a saved workspace package does not deduct those credits.</p>
@@ -984,8 +998,8 @@
               Create a proposal draft
             </h2>
             <p style="font-size:.85rem;color:#475569">
-              Input your target RFP requirements and company credentials.
-              Our engine compiles the proposal narrative and delivers it to your inbox.
+              Paste your RFP requirements and company details, and we email you a draft proposal.
+              You need an account first, and the draft counts toward your plan's proposal allowance.
             </p>
           </div>
 
@@ -1516,7 +1530,7 @@ if(authConfig){
     const supabase=createClient(authConfig.url,authConfig.key);
 
     window.tendercrestSupabase = supabase;
-    if(authConfig.authenticatedCheckout){const routes={'https://buy.stripe.com/dRm9AT6PcaJT44U622dby00':'pro','https://buy.stripe.com/eVqfZh4H44lv8laaiidby01':'growth','https://buy.stripe.com/14AdR92yW4lvcBq0HIdby02':'enterprise'};for(const link of document.querySelectorAll('a[href^="https://buy.stripe.com/"]'))if(routes[link.href])link.href='/auth.html?next=checkout&plan='+routes[link.href];}
+    if(authConfig.authenticatedCheckout){const routes={'https://buy.stripe.com/dRm9AT6PcaJT44U622dby00':'pro','https://buy.stripe.com/eVqfZh4H44lv8laaiidby01':'growth','https://buy.stripe.com/14AdR92yW4lvcBq0HIdby02':'enterprise'};for(const link of document.querySelectorAll('a[href^="https://buy.stripe.com/"]'))if(routes[link.href])link.href='/auth.html?mode=signup&next=checkout&plan='+routes[link.href];}
     const statusTracker = createProposalStatusTracker({
       supabase,
       storageKey: 'tendercrest-workspace-status',

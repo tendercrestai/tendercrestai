@@ -43,6 +43,16 @@ function text(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
+// Display text (title, agency) is sanitized at the source: control
+// characters stored by the source dataset become one space each, never a
+// replacement glyph. IDs are deliberately left raw so a sanitized ID can
+// never break the detail lookup.
+function cleanText(value) {
+  const v = text(value);
+  if (!v) return null;
+  const cleaned = v.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || null;
+}
 function dateValue(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   let v = value.trim();
@@ -65,11 +75,11 @@ function normalize(row, slug) {
   if (!row || typeof row !== 'object') return null;
   const id = text(row[lane.idField]);
   if (!id || id.length > 200) return null;
-  const title = text(row[lane.titleField]);
+  const title = cleanText(row[lane.titleField]);
   if (!title) return null;
   const posted = dateValue(row[lane.postedField]);
   if (!posted) return null;
-  const agency = text(row[lane.agencyField]) || 'Agency not supplied';
+  const agency = cleanText(row[lane.agencyField]) || 'Agency not supplied';
   const deadline = dateValue(row[lane.deadlineField]);
   let url = null;
   if (slug === 'montgomery-county') url = MONTGOMERY_SEARCH;
@@ -105,7 +115,8 @@ async function fetchRows(c, event, slug) {
 async function snapshot(c, event, slug) {
   const lane = laneConfig(slug);
   return cached(c, F.mac('socrata:' + lane.slug + ':snapshot:v1'), async () => {
-    const records = (await fetchRows(c, event, lane.slug)).map(x => normalize(x, lane.slug)).filter(Boolean);
+    const seen = new Set();
+    const records = (await fetchRows(c, event, lane.slug)).map(x => normalize(x, lane.slug)).filter(Boolean).filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
     return {records, checkedAt: new Date().toISOString()};
   });
 }
@@ -115,7 +126,13 @@ async function search(c, event, p, slug) {
   if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
   const data = await snapshot(c, event, lane.slug);
   const today = new Date().toISOString().slice(0, 10);
-  const open = data.records.filter(x => !x.deadline || x.deadline.slice(0, 10) >= today);
+  const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+  // E2E audit Dec 9, 2026, finding #8: an undated 2022 Montgomery County
+  // notice was listed as active, because undated rows never expire under
+  // a deadline-only rule. Mirror the grants feed: an undated row is only
+  // current if it was posted within the last year; dated rows keep the
+  // deadline rule.
+  const open = data.records.filter(x => x.deadline ? x.deadline.slice(0, 10) >= today : x.posted.slice(0, 10) >= yearAgo);
   const needle = keyword.trim().toLocaleLowerCase('en-US');
   const matched = open.filter(x => !needle || [x.title, x.agency, x.reference || ''].join(' ').toLocaleLowerCase('en-US').includes(needle));
   matched.sort((a, b) => b.posted.localeCompare(a.posted) || b.id.localeCompare(a.id));

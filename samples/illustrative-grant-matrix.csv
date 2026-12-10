@@ -1,0 +1,6 @@
+Sample notice,PREPARED FICTIONAL EXAMPLE — NOT A CUSTOMER DOCUMENT OR LIVE AI RESULT.
+Requirement ID,Buyer requirement,Mandatory,Requirement source,Candidate company evidence,Evidence reference,Review status,Reviewer action
+G1,The applicant must be a nonprofit organization serving Harbor Borough residents.,Yes,fictional-nofo.txt §1,No eligibility evidence supplied.,fictional-nofo.txt §1,Needs Review,Evidence gap: obtain and verify nonprofit status and service area; do not assert eligibility.
+G2,The applicant must describe the community need and the proposed activities and how outcomes will be measured.,Yes,fictional-nofo.txt §2,No narrative evidence supplied.,fictional-nofo.txt §2,Needs Review,Draft the narrative from verified program facts; every claim needs a source.
+G3,The applicant must submit a budget table and narrative showing how grant funds will be spent. Indirect costs must not exceed 10 percent.,Yes,fictional-nofo.txt §3,No budget supplied.,fictional-nofo.txt §3,Needs Review,Evidence gap: prepare the budget table and narrative; check the 10 percent indirect-cost cap.
+G4,The applicant must disclose whether AI tools were used to prepare any part of the application and what was checked by a human.,Yes,fictional-nofo.txt §4,No disclosure supplied.,fictional-nofo.txt §4,Needs Review,Draft the AI-use disclosure note and record the human review.
