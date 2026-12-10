@@ -50,6 +50,47 @@ test('derived items: kinds, source references, mandatory separate from task stat
  assert.equal(core.readinessSummary(resolved).mandatoryUnresolved,4); // R1–R4 tasks still open: coverage/approval do not auto-resolve a task
 });
 
+test('Unclear items answered by evidence or review stop counting as mandatory blockers (PR2 M13)',()=>{
+ // Audit (Dec 9, 2026): most readiness items showed "Mandatory:
+ // Unclear", so the mandatory count could never reach zero without a
+ // human answering every item. "Unclear" is the extraction's shrug,
+ // not a verdict: once accepted evidence or a human review answers the
+ // question, the item stops counting as a mandatory blocker. The task
+ // itself stays open (coverage/approval never auto-resolve a task).
+ const s=importedState();
+ const r4=s.requirements[3];
+ assert.equal(core.readinessItems(s)[3].mandatory,'Unclear');
+ assert.equal(core.readinessItems(s)[3].blocking,true);
+ assert.equal(core.readinessSummary(s).mandatoryUnresolved,4);
+ // Answer R4 with accepted evidence: it leaves the mandatory count
+ // but stays an open task.
+ let answered=core.apply(s,'linkEvidence',{requirementId:r4.id,evidence:{answerId:ANSWER,revision:1,question:'How are proposals delivered?',text:'Proposals are delivered in triplicate by courier.',citations:[{id:'c1',documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',fileName:'evidence.pdf',page:1,section:'Delivery',quote:'Triplicate delivery.',sha256:'a'.repeat(64)}]}},'member-a',{});
+ const items=core.readinessItems(answered);
+ assert.equal(items[3].blocking,false);
+ assert.equal(items[3].status,'not-started'); // task still open
+ const sum=core.readinessSummary(answered);
+ assert.equal(sum.mandatoryUnresolved,3);
+ assert.equal(sum.unclearAnswered,1);
+ assert.equal(sum.unresolved,5);
+ assert.ok(sum.lines.some(l=>l.includes('1 unclear item answered by evidence or review')));
+ // A human coverage assessment answers it too, even with no evidence.
+ let assessed=core.apply(s,'assessCoverage',{requirementId:r4.id,coverage:'missing-evidence',explanation:'No delivery evidence on file.'},'reviewer-1',reviewerOpts);
+ assert.equal(core.readinessItems(assessed)[3].blocking,false);
+ assert.equal(core.readinessSummary(assessed).mandatoryUnresolved,3);
+ // A human compliance decision answers it too.
+ let decided=core.apply(s,'reviewRequirement',{requirementId:r4.id,status:'Partial',reason:'Triplicate delivery is stated but the courier is unconfirmed.'},'reviewer-1',reviewerOpts);
+ assert.equal(core.readinessItems(decided)[3].blocking,false);
+ // A mandatory Yes item never leaves the count on evidence alone.
+ const r1=s.requirements[0];
+ let yesAnswered=core.apply(s,'linkEvidence',{requirementId:r1.id,evidence:{answerId:ANSWER,revision:2,question:'Do you hold ISO 27001?',text:'We hold ISO 27001 certification.',citations:[{id:'c1',documentId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',fileName:'evidence.pdf',page:1,section:'Certifications',quote:'ISO 27001 certified.',sha256:'a'.repeat(64)}]}},'member-a',{});
+ assert.equal(core.readinessItems(yesAnswered)[0].blocking,true);
+ assert.equal(core.readinessSummary(yesAnswered).mandatoryUnresolved,4);
+ // The report groups answered Unclear items out of the mandatory section.
+ const report=E.readinessReportText({id:'11111111-1111-4111-8111-111111111111',revision:7,state:answered});
+ assert.ok(report.includes('UNRESOLVED MANDATORY ITEMS (3)'));
+ assert.ok(report.includes('Mandatory status Unclear was answered by evidence or review'));
+});
+
 test('summary lines count outstanding work; excluded requirements are omitted',()=>{
  const s=importedState(),sum=core.readinessSummary(s);
  assert.deepEqual(sum.lines,['4 mandatory or unclear items unresolved.','2 required documents missing.','5 responses awaiting approval.','5 evidence gaps (0 confirmed missing, 5 not yet assessed).','1 non-mandatory item also unresolved.','One item can appear in several lines above: it can need evidence, a response approval, and a document at the same time.']);

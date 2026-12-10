@@ -7,7 +7,7 @@ function createHandler(adapters={}) {
   try {
    kb.enabled();const p=kb.parse(event);const config=kb.configuration();const {user,token}=await kb.authenticate(event,config);
    if(p.action==='organizations') {kb.exact(p,['action']);const rows=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name,grant_reminders_enabled,proposal_followups_enabled)',{token});return kb.reply(200,{organizations:rows});}
-   if(p.action==='bootstrap') {kb.exact(p,['action','name']);const existing=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name)',{token});const owned=existing.find(r=>r.role==='owner'&&r.kb_organizations);if(owned)return kb.reply(200,{id:owned.org_id,existing:true,name:owned.kb_organizations.name});const id=await kb.rpc(config,'kb_bootstrap',{p_user:user.id,p_name:kb.text(p.name,200)});return kb.reply(200,{id,existing:false});}
+   if(p.action==='bootstrap') {kb.exact(p,['action','name','website','capabilityStatement']);const existing=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name)',{token});const owned=existing.find(r=>r.role==='owner'&&r.kb_organizations);if(owned)return kb.reply(200,{id:owned.org_id,existing:true,name:owned.kb_organizations.name});const website=typeof p.website==='string'&&p.website.trim()?kb.text(p.website,300):null;const capability=typeof p.capabilityStatement==='string'&&p.capabilityStatement.trim()?kb.text(p.capabilityStatement,5000):null;const id=await kb.rpc(config,'kb_bootstrap',{p_user:user.id,p_name:kb.text(p.name,200),p_website:website,p_capability_statement:capability});return kb.reply(200,{id,existing:false});}
    const extra=await discovery.handle(p,{config,user,token,embed});if(extra)return extra;
    const org=kb.uuid(p.orgId);const role=await kb.membership(config,token,user,org);
    const actor={p_org:org,p_user:user.id};
@@ -64,6 +64,16 @@ function createHandler(adapters={}) {
    }
    if(p.action==='approve') {
     kb.exact(p,['action','orgId','id','revision']);if(!Number.isSafeInteger(p.revision)||p.revision<0)kb.fail(400,'Invalid revision.');return kb.reply(200,{answer:await kb.rpc(config,'kb_approve_answer',{...actor,p_id:kb.uuid(p.id),p_revision:p.revision})});
+   }
+   // Dead-citation repair (Dec 9, 2026, E2E #9): an answer whose cited
+   // source is unavailable (archived document, deleted chunk) cannot be
+   // approved, and the draft editor silently re-saves the dead citation
+   // id because its checkbox never renders for a non-Ready source — so
+   // the re-cite path itself was blocked. Repair drops only the dead
+   // citations; live ones stay, and approval unblocks when any remain.
+   // When none remain, the answer must be re-cited from scratch.
+   if(p.action==='answerRepair') {
+    kb.exact(p,['action','orgId','id']);const result=await kb.rpc(config,'kb_answer_repair',{...actor,p_id:kb.uuid(p.id)});return kb.reply(200,{removed:result&&typeof result.removed==='number'?result.removed:0,remaining:result&&typeof result.remaining==='number'?result.remaining:0});
    }
    if(p.action==='archive') {kb.exact(p,['action','orgId','documentId']);await kb.rpc(config,'kb_archive',{...actor,p_document:kb.uuid(p.documentId)});return kb.reply(200,{archived:true});}
    kb.fail(400,'Unknown knowledge action.');

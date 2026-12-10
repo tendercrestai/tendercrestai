@@ -162,10 +162,58 @@ void search();
 // a saved match starts at Considering on the My Grants board.
 function grantStartLink(item,label){
  const shred='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
- const start=node('a',label);start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';if(typeof item.awardCeiling==='number')start.dataset.ceiling=String(item.awardCeiling);start.href=signedIn===true?workspaceGrantUrl(item):shred;start.onclick=e=>{e.preventDefault();start.textContent='Opening…';grantDestination(item).then(url=>{location.href=url;}).catch(()=>{location.href=shred;});};
+ const start=node('a',label);start.className='button grant-start';start.dataset.notice=item.id;start.dataset.title=item.title.slice(0,200);start.dataset.deadline=item.deadline||'';start.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';if(typeof item.awardCeiling==='number')start.dataset.ceiling=String(item.awardCeiling);start.href=signedIn===true?workspaceGrantUrl(item):shred;start.onclick=e=>{e.preventDefault();start.textContent='Saving…';saveGrantProject(item).then(id=>{location.href=id?('/workspace.html#'+id):workspaceGrantUrl(item);}).catch(()=>{location.href=workspaceGrantUrl(item);});};
  return start;
 }
+// Saving a grant creates the project directly (Dec 9, 2026, E2E #4):
+// the old "Save" was link-only navigation that prefilled the workspace
+// form, so nothing was saved and the FAQ claimed otherwise. When the
+// user belongs to exactly one organization where they can create
+// projects, the project is created here with the opportunity linked
+// (number, agency, close date, ceiling) and the browser navigates to
+// the created project. With zero or several such organizations there
+// is no safe default, so the caller falls back to the workspace
+// prefill, where the user picks the organization. A create failure
+// also falls back instead of losing the click.
+let grantOrgsPromise=null;
+async function grantOrgs(){
+ if(!grantOrgsPromise)grantOrgsPromise=(async()=>{try{const d=await authedCall('knowledge',{action:'organizations'});return (d.organizations||[]).filter(o=>['owner','editor'].includes(o.role));}catch{return [];}})();
+ return grantOrgsPromise;
+}
+async function saveGrantProject(item,run){
+ // Returns the created project id, or null when the caller should fall
+ // back to the workspace prefill (no single writable org, or the create
+ // failed). `run` is an optional assistant run to attach visibly: the
+ // project is created first, then the run is attached with its revision,
+ // the same order the workspace uses for its own prefill flow.
+ const orgs=await grantOrgs();
+ if(orgs.length!==1)return null;
+ const orgId=orgs[0].org_id;
+ const title=(run&&run.projectName?run.projectName:item.title||'').slice(0,200);
+ let id=null;
+ try{
+  const created=await authedCall('proposals',{action:'create',orgId,title,company:'',grant:true,grantNotice:item.id,grantAgency:item.agency&&item.agency!=='Agency not supplied'?item.agency:undefined,grantAwardCeiling:typeof item.awardCeiling==='number'?item.awardCeiling:undefined,grantDeadline:item.deadline||undefined});
+  id=created&&created.id;
+ }catch{return null;}
+ if(!id)return null;
+ if(run&&typeof run.description==='string'&&run.description.trim()&&Array.isArray(run.matches)){
+  try{
+   const got=await authedCall('proposals',{action:'get',projectId:id});
+   const rev=got&&got.project&&got.project.revision;
+   if(typeof rev==='number')await authedCall('proposals',{action:'assistantRun',orgId,projectId:id,revision:rev,description:run.description.trim(),answers:run.answers||{},matches:run.matches,projectName:title});
+  }catch{/* The project exists and is linked; the run can be re-attached from the workspace, which reads it from session storage. */}
+ }
+ return id;
+}
 let assistantRun=null;
+function localToday(){
+ // The browser's local date, not UTC: the assistant's "Closes in N
+ // days" reasons are computed server-side, and the server used the UTC
+ // date, so in evening hours they could differ by one from the feed's
+ // local-date countdown. The server validates this and falls back to
+ // UTC when it is absent or invalid.
+ const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
 function assistantAnswers(){
  const geo=$('assistant-geography').value||null;
  const place=$('assistant-place').value.trim()||null;
@@ -184,12 +232,23 @@ function renderAssistantResults(d){
   const reasons=node('ul');for(const reason of match.reasons)reasons.append(node('li',reason));card.append(reasons);
   const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';
   const start=grantStartLink(item,'Save to My Grants');
-  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
+  // E2E #17: the award-details button used to remove itself after
+  // expanding, so there was no collapse, and eligibility was truncated
+  // at 300 characters with no way to read the rest. The details now
+  // stay in the card and the button toggles them; long eligibility
+  // gets its own expand/collapse control.
+  const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';
+  const details=node('p');details.hidden=true;card.append(details);
+  let awardLoaded=false,awardShown=false,eligExpanded=false,eligFull='';
+  const renderAwardDetails=()=>{if(!awardLoaded)return;const ceiling=money(awardLoaded.ceiling),floor=money(awardLoaded.floor);const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(eligFull)lines.push('Eligibility: '+(eligExpanded||eligFull.length<=300?eligFull:eligFull.slice(0,300)));details.textContent=lines.join(' ');};
+  const eligToggle=node('button','Show full eligibility');eligToggle.type='button';eligToggle.className='secondary';eligToggle.hidden=true;
+  eligToggle.onclick=()=>{eligExpanded=!eligExpanded;eligToggle.textContent=eligExpanded?'Show less':'Show full eligibility';renderAwardDetails();};
+  amounts.onclick=async()=>{if(awardLoaded){awardShown=!awardShown;details.hidden=!awardShown;amounts.textContent=awardShown?'Hide award amounts and eligibility':'Award amounts and eligibility';return;}amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');
   // Same stash as the feed card: the detail-stated ceiling rides on the
   // match item so the Save link carries it to the workspace.
   if(typeof d.item.awardCeiling==='number'){item.awardCeiling=d.item.awardCeiling;start.dataset.ceiling=String(d.item.awardCeiling);if(signedIn===true)start.href=workspaceGrantUrl(item);}
-  const lines=[];if(ceiling||floor)lines.push('Award ceiling: '+(ceiling||'not stated')+' · Award floor: '+(floor||'not stated')+'.');else lines.push('No award ceiling or floor in the Grants.gov record.');if(d.item.eligibility)lines.push('Eligibility: '+truncateWord(d.item.eligibility,300));card.append(node('p',lines.join(' ')));amounts.remove();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}};
-  const actions=node('div');actions.className='actions';actions.append(original,start,amounts);card.append(actions);box.append(card);
+  awardLoaded={ceiling:d.item.awardCeiling,floor:d.item.awardFloor};eligFull=typeof d.item.eligibility==='string'?d.item.eligibility:'';eligExpanded=false;eligToggle.textContent='Show full eligibility';eligToggle.hidden=eligFull.length<=300;awardShown=true;details.hidden=false;amounts.textContent='Hide award amounts and eligibility';renderAwardDetails();}catch(error){amounts.disabled=false;amounts.textContent='Award amounts and eligibility';card.querySelector('.award-error')?.remove();const err=node('p','Award details could not be loaded. Open the original grant on Grants.gov.');err.className='award-error';card.append(err);}finally{amounts.disabled=false;}};
+  const actions=node('div');actions.className='actions';actions.append(original,start,amounts,eligToggle);card.append(actions);box.append(card);
  }
 }
 $('assistant-description').oninput=()=>{$('assistant-count').textContent=$('assistant-description').value.length+' of 2,000 characters';};
@@ -200,8 +259,8 @@ $('assistant-form').onsubmit=async e=>{
  const button=e.target.querySelector('button[type=submit]');button.disabled=true;$('assistant-status').textContent='Finding matching grants…';$('assistant-results').replaceChildren();$('assistant-project').hidden=true;
  try{
   const answers=assistantAnswers();
-  const d=await api({action:'assistant',description,answers},'grants-opportunities');
-  assistantRun={description,answers,matches:d.matches.map(m=>m.item.id),projectName:d.suggestedName};
+  const d=await api({action:'assistant',description,answers,today:localToday()},'grants-opportunities');
+  assistantRun={description,answers,matches:d.matches.map(m=>m.item.id),projectName:d.suggestedName,bestMatch:d.matches.length?d.matches[0].item:null};
   $('assistant-project-name').value=d.suggestedName||'';
   $('assistant-project').hidden=false;
   $('assistant-status').textContent=d.matches.length?('Found '+d.matches.length+' matching grant'+(d.matches.length===1?'':'s')+'.'):(d.message||'No matches found.');
@@ -209,12 +268,23 @@ $('assistant-form').onsubmit=async e=>{
  }catch(error){assistantRun=null;$('assistant-status').textContent=error.message;}
  finally{button.disabled=false;}
 };
-$('assistant-save-project').onclick=()=>{
+$('assistant-save-project').onclick=async()=>{
  if(!assistantRun)return;
  const name=$('assistant-project-name').value.trim();
  if(!name){$('assistant-status').textContent='Enter a project name first.';return;}
  assistantRun.projectName=name;
  if(signedIn!==true){location.href='/tools/shredder';return;}
+ // E2E #4: saving creates the project directly (with the best match
+ // linked and the run attached) instead of only prefilling the
+ // workspace form. With no match, or no single writable organization,
+ // fall back to the prefill flow, which still works.
+ const best=assistantRun.bestMatch;
+ if(best){
+  $('assistant-status').textContent='Saving this project…';
+  const id=await saveGrantProject(best,assistantRun);
+  if(id){try{sessionStorage.removeItem('tendercrest.grantAssistantRun');}catch{}location.href='/workspace.html#'+id;return;}
+  $('assistant-status').textContent='Could not save directly. Opening the workspace to choose an organization.';
+ }
  try{sessionStorage.setItem('tendercrest.grantAssistantRun',JSON.stringify(assistantRun));}catch{/* Private mode: the workspace opens without the saved run. */}
  location.href='/workspace.html?grant=1&title='+encodeURIComponent(name.slice(0,200))+'&assistant=1';
 };
@@ -260,6 +330,21 @@ function renderSavedSearches(searches){
  for(const s of searches){
   const row=node('div');row.className='notice-card';
   row.append(node('h3',s.name),node('p',savedSearchLabel(s)),node('p','Saved '+new Date(s.created_at).toLocaleDateString()+(s.last_run_at?' · Last checked '+new Date(s.last_run_at).toLocaleDateString():'')));
+  // Alert settings (Dec 9, 2026, E2E #14): pause/resume and daily or
+  // weekly frequency, per search. Pausing stops alert emails without
+  // deleting the search; weekly alerts go out on the chosen weekday.
+  // The controls post to proposals savedSearchSettings and reload the
+  // list, so the row always shows the stored settings.
+  const paused=!!s.paused,frequency=s.alert_frequency==='weekly'?'weekly':'daily',weekday=typeof s.alert_weekday==='number'?s.alert_weekday:1;
+  const statusLine=node('p',paused?'Alerts paused.':(frequency==='weekly'?('Weekly alerts on '+['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][weekday]+'.'):'Daily alerts.'));
+  const pauseBtn=node('button',paused?'Resume alerts':'Pause alerts');pauseBtn.type='button';pauseBtn.className='secondary';
+  pauseBtn.onclick=async()=>{pauseBtn.disabled=true;try{await authedCall('proposals',{action:'savedSearchSettings',orgId:$('saved-search-org').value,searchId:s.id,paused:!paused,frequency,weekday:frequency==='weekly'?weekday:null});$('saved-search-status').textContent=paused?'Alerts resumed for "'+s.name+'".':'Alerts paused for "'+s.name+'".';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}finally{pauseBtn.disabled=false;}};
+  const freqSel=node('select');for(const [value,label] of [['daily','Daily alerts'],['weekly','Weekly alerts']]){const o=node('option',label);o.value=value;if(value===frequency)o.selected=true;freqSel.append(o);}freqSel.setAttribute('aria-label','Alert frequency for '+s.name);
+  const weekSel=node('select');for(let d=0;d<7;d++){const o=node('option',['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d]);o.value=String(d);if(d===weekday)o.selected=true;weekSel.append(o);}weekSel.hidden=frequency!=='weekly';weekSel.setAttribute('aria-label','Weekday for weekly alerts for '+s.name);
+  const applySettings=async()=>{const f=freqSel.value,w=Number(weekSel.value);pauseBtn.disabled=true;freqSel.disabled=true;weekSel.disabled=true;try{await authedCall('proposals',{action:'savedSearchSettings',orgId:$('saved-search-org').value,searchId:s.id,paused,frequency:f,weekday:f==='weekly'?w:null});$('saved-search-status').textContent='Alert settings saved for "'+s.name+'".';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}finally{pauseBtn.disabled=false;freqSel.disabled=false;weekSel.disabled=false;}};
+  freqSel.onchange=()=>{weekSel.hidden=freqSel.value!=='weekly';void applySettings();};
+  weekSel.onchange=()=>{void applySettings();};
+  row.append(statusLine);
   const runBtn=node('button','Run');runBtn.type='button';runBtn.className='secondary';
   runBtn.onclick=()=>{$('grants-keyword').value=s.keyword||'';$('grants-sort').value=s.filters?.sort==='deadline'?'deadline':'posted';page=0;void search();$('grants-notices').scrollIntoView();};
   const nameInput=node('input');nameInput.value=s.name;nameInput.maxLength=200;nameInput.setAttribute('aria-label','Name for '+s.name);
@@ -267,7 +352,7 @@ function renderSavedSearches(searches){
   renameBtn.onclick=async()=>{const name=nameInput.value.trim();if(!name){$('saved-search-status').textContent='Enter a name first.';return;}try{await authedCall('proposals',{action:'savedSearchRename',orgId:$('saved-search-org').value,searchId:s.id,name});$('saved-search-status').textContent='Saved search renamed.';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}};
   const delBtn=node('button','Delete');delBtn.type='button';delBtn.className='secondary';
   delBtn.onclick=async()=>{if(!await askConfirm('Delete saved search "'+s.name+'"? Future alert emails for this search stop.'))return;try{await authedCall('proposals',{action:'savedSearchDelete',orgId:$('saved-search-org').value,searchId:s.id});$('saved-search-status').textContent='Saved search deleted.';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}};
-  const actions=node('div');actions.className='actions';actions.append(runBtn,nameInput,renameBtn,delBtn);row.append(actions);list.append(row);
+  const actions=node('div');actions.className='actions';actions.append(runBtn,pauseBtn,freqSel,weekSel,nameInput,renameBtn,delBtn);row.append(actions);list.append(row);
  }
 }
 async function loadSavedSearches(){
@@ -301,6 +386,6 @@ $('saved-search-save').onclick=async()=>{
   // The success text is set after the list reload: a failed reload used
   // to overwrite it with the list error, so a saved search looked like
   // nothing happened.
-  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it.';
+  $('saved-search-status').textContent='Saved search "'+name+'" added. You will get one daily email when new grants match it. Pause it or switch to weekly alerts from the list below.';
  }catch(error){$('saved-search-status').textContent=error.message;}
 };

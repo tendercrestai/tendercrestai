@@ -107,7 +107,10 @@ test('feature 1: assistant run end to end over the mocked feed',async()=>{
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Title matches your words')));
   assert.ok(out.matches[0].reasons.some(r=>r==='Eligibility lists nonprofits'));
   assert.ok(out.matches[0].reasons.some(r=>r.includes('Award ceiling $200,000 is inside your $100k+ band')));
-  assert.equal(out.suggestedName,'A shelter and transitional housing program for young');
+  // E2E #20 (Dec 9, 2026): the suggested project name is the best
+  // match's opportunity title, not the first eight words of the
+  // description.
+  assert.equal(out.suggestedName,'Youth housing shelter program');
   assert.equal(out.matches[0].item.title,'Youth housing shelter program');
  }finally{global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}
 });
@@ -433,7 +436,9 @@ test('feature 2: migration adds ft_cache_put_ttl with an hours-bounded TTL and a
 
 test('feature 2: My Grants board card offers the funder dossier for the linked grant',()=>{
  const src=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
- assert.ok(src.includes("boardDossierWithRetry(p.grantNotice)"));
+ // E2E #8 (Dec 9, 2026, phase 2): the board passes its stored agency so
+ // the server runs detail and history concurrently.
+ assert.ok(src.includes("boardDossierWithRetry(p.grantNotice, p.agency)"));
  assert.ok(src.includes('renderBoardDossier'));
  assert.ok(src.includes('Funder history could not be loaded'));
  // A failed dossier endpoint falls back to a detail call so the panel
@@ -642,7 +647,11 @@ test('feature 4: pipeline save accepts all twelve types, defaults a missing type
  assert.equal(missing.pipeline.tasks[0].type,'General');
  const nulled=core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Old task',type:null}]},'u');
  assert.equal(nulled.pipeline.tasks[0].type,'General');
- for(const bad of ['Urgent','full proposal','LOI ',123,{}])assert.throws(()=>core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Do it',type:bad}]},'u'),e=>e.status===400);
+ // E2E #2 (Dec 9, 2026): an unknown task type no longer rejects the whole
+ // pipeline save (one stale/legacy-typed task used to poison even a
+ // stage-only save, so the stage change silently failed). It normalizes
+ // to General, the same as the read path already did.
+ for(const bad of ['Urgent','full proposal','LOI ',123,{}]){const saved=core.apply(s,'pipeline',{status:'Considering',deadline:null,tasks:[{title:'Do it',type:bad}]},'u');assert.equal(saved.pipeline.tasks[0].type,'General');}
  // A task saved before this PR (no type) reads back as General through
  // the state normalizer and the summary, without rewriting the stored task.
  const stored=core.initial('Grant X','Org',true);
@@ -672,8 +681,13 @@ test('feature 4: board and Pipeline card show and set the type, and the notifica
  assert.ok(ws.includes("for(const ty of PIPELINE_TASK_TYPES)typeSel.append(new Option(ty,ty))"));
  assert.ok(ws.includes("{...x,type:typeSel.value}"));
  assert.ok(ws.includes("select(addTask,'Task type',PIPELINE_TASK_TYPES,'General')"));
- assert.ok(ws.includes("const type=f.querySelector('select')?.value||'General'"));
- assert.ok(ws.includes("{title,type,done:false,due:null}"));
+ // E2E #16 (Dec 9, 2026, phase 2): the add-task form now captures its
+ // fields by reference (title, type, due date, assignee, reminder)
+ // instead of re-querying the form, and the created task carries all of
+ // them. The old re-query shape is gone with the double-click trap it
+ // fed: a queued second submit ran against the rebuilt, empty form.
+ assert.ok(ws.includes("type:addType.value"));
+ assert.ok(ws.includes("due:addDue.value||null,assignee:addAssignee.value||null,reminderDays:addReminder.value===''?null:Number(addReminder.value)"));
  // The board Next Task line and the card Next Task line show the type.
  assert.ok(ws.includes("'Next task: '+pl.nextTask.type+' · '+pl.nextTask.title"));
  assert.ok(ws.includes("'Next task: '+nextTask.type+' · '+nextTask.title"));
@@ -823,7 +837,7 @@ test('feature 5: alert email lists at most ten matches with title, agency, close
  assert.ok(email.text.includes('1 new grant matched your saved search "Youth housing".'));
  assert.ok(email.text.includes('Youth housing grant (Housing Department) - Close date: 2099-12-15 - https://www.grants.gov/search-results-detail/1234567'));
  assert.ok(email.text.includes('See the full results: https://www.tendercrestai.com/opportunities/grants?keyword=housing'));
- assert.ok(email.text.includes('You can turn off grant email alerts for this organization in the project Overview: https://www.tendercrestai.com/workspace.html'));
+ assert.ok(email.text.includes('Pause this search or change its frequency on the Grants.gov feed. You can also turn off grant email alerts for this organization in the project Overview: https://www.tendercrestai.com/workspace.html'));
  assert.ok(!email.subject.includes('—')&&!email.text.includes('—'));
  // No close date is stated as such, never invented.
  const nodate=A.buildAlertEmail({name:'All',keyword:''},[{number:'OPP-2',title:'Grant B',agency:'Agency',deadline:null,url:'https://example.invalid/b'}],origin);

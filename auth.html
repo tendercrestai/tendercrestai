@@ -154,6 +154,7 @@
       <h2>My account</h2>
       <p id="accountEmail"></p>
       <section id="accountUsage" aria-label="Proposal allowance" aria-live="polite" style="border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0"></section>
+      <section id="notificationPrefs" aria-label="Notification preferences" aria-live="polite" style="border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0"></section>
       <section id="customerHub" hidden aria-label="Proposals and document requests"></section>
       <button id="workspaceBtn">Open Proposal Workspace</button>
       <p><a href="/#portal">Generate an emailed proposal draft</a> · <a href="/rfp-upload.html">Upload an RFP for an emailed draft</a></p>
@@ -291,14 +292,59 @@ if(authConfig&&supabaseModule){
     });
 
     async function showAccount(user) {
-      if (!user) {accountUsage.clear();customerHub.clear();void identifyUsage(null);notifyRewardful(null);return;}
+      if (!user) {accountUsage.clear();customerHub.clear();clearNotificationPrefs();void identifyUsage(null);notifyRewardful(null);return;}
       const rewardfulRun=++rewardfulEpoch;
       supabase.auth.getSession().then(({data})=>{identifyUsage(data.session?.access_token||null);if(rewardfulRun===rewardfulEpoch){notifyRewardful(data.session?.access_token||null);notifyGooglePurchase(data.session?.access_token||null);}}).catch(()=>{});
       const destination=authDestination(location.search);
       if(destination){location.replace(destination);return;}
       $("accountEmail").textContent = "Signed in as: " + user.email;
-      void accountUsage.show(user);void customerHub.show(user);
+      void accountUsage.show(user);void customerHub.show(user);void showNotificationPrefs();
       show("account");
+    }
+
+    // Notification preferences (Dec 9, 2026, E2E #14): My Account had no
+    // way to control daily grant alerts or proposal notifications. Each
+    // organization lists its two toggles: daily grant alert emails
+    // (saved-search matches and grant deadline reminders) and proposal
+    // follow-up emails. Only owners and editors can change them; other
+    // roles see the current state as read-only text. Per-search pause
+    // and frequency live on the Grants.gov feed, not here.
+    function clearNotificationPrefs(){$("notificationPrefs").innerHTML="";}
+    async function showNotificationPrefs(){
+      const box=$("notificationPrefs");
+      box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3><p>Loading notification settings…</p>";
+      let session;
+      try{session=(await supabase.auth.getSession()).data?.session;}catch{session=null;}
+      if(!session){box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3><p>Sign in to manage notification settings.</p>";return;}
+      const call=async(name,body)=>{
+        const r=await fetch("/.netlify/functions/"+name,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+        let d;try{d=await r.json();}catch{throw new Error("The service did not respond. Try again.");}
+        if(!r.ok)throw new Error(d.error||"Request failed.");
+        return d;
+      };
+      let orgs;
+      try{orgs=(await call("knowledge",{action:"organizations"})).organizations||[];}
+      catch(error){box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3><p>Notification settings could not be loaded: "+error.message+"</p>";return;}
+      box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3>";
+      if(!orgs.length){box.insertAdjacentHTML("beforeend","<p>No organizations yet. Create one in the Knowledge Base to manage notifications.</p>");return;}
+      const status=document.createElement("p");status.setAttribute("role","status");box.append(status);
+      for(const o of orgs){
+        const org=o.kb_organizations||{};
+        const canEdit=["owner","editor"].includes(o.role);
+        const wrap=document.createElement("div");wrap.style.marginTop="12px";
+        const heading=document.createElement("h4");heading.style.margin="0 0 6px";heading.textContent=org.name||"Organization";wrap.append(heading);
+        if(!canEdit){const readOnly=document.createElement("p");readOnly.textContent="Daily grant alerts: "+(org.grant_reminders_enabled!==false?"on":"off")+" · Proposal follow-ups: "+(org.proposal_followups_enabled!==false?"on":"off")+" ("+o.role+" access: ask an owner or editor to change these.)";wrap.append(readOnly);box.append(wrap);continue;}
+        const grantLabel=document.createElement("label");grantLabel.style.marginTop="6px";
+        const grantBox=document.createElement("input");grantBox.type="checkbox";grantBox.checked=org.grant_reminders_enabled!==false;grantBox.style.cssText="display:inline;width:auto;margin:0 8px 0 0";
+        grantLabel.append(grantBox,document.createTextNode("Daily grant alerts (saved-search matches and grant deadline reminders)"));
+        grantBox.addEventListener("change",async()=>{grantBox.disabled=true;try{await call("proposals",{action:"grantReminders",orgId:o.org_id,enabled:grantBox.checked});status.textContent="Daily grant alerts "+(grantBox.checked?"turned on":"turned off")+" for "+(org.name||"this organization")+".";}catch(error){grantBox.checked=!grantBox.checked;status.textContent=error.message;}finally{grantBox.disabled=false;}});
+        const followLabel=document.createElement("label");followLabel.style.marginTop="6px";
+        const followBox=document.createElement("input");followBox.type="checkbox";followBox.checked=org.proposal_followups_enabled!==false;followBox.style.cssText="display:inline;width:auto;margin:0 8px 0 0";
+        followLabel.append(followBox,document.createTextNode("Proposal follow-up emails"));
+        followBox.addEventListener("change",async()=>{followBox.disabled=true;try{await call("proposals",{action:"proposalFollowups",orgId:o.org_id,enabled:followBox.checked});status.textContent="Proposal follow-ups "+(followBox.checked?"turned on":"turned off")+" for "+(org.name||"this organization")+".";}catch(error){followBox.checked=!followBox.checked;status.textContent=error.message;}finally{followBox.disabled=false;}});
+        wrap.append(grantLabel,followLabel);box.append(wrap);
+      }
+      box.insertAdjacentHTML("beforeend","<p>To pause one saved search, or switch it to weekly alerts, use the controls on the Grants.gov feed.</p>");
     }
 
      $("workspaceBtn").addEventListener("click", () => {
@@ -312,7 +358,7 @@ if(authConfig&&supabaseModule){
     $("logoutBtn").addEventListener("click", async () => {
       const button=$("logoutBtn");button.disabled=true;button.textContent="Signing out…";
       try{
-      accountUsage.clear();customerHub.clear();
+      accountUsage.clear();customerHub.clear();clearNotificationPrefs();
       void identifyUsage(null);notifyRewardful(null);
       const outcome=await signOutCompletely(supabase.auth);
       show("login");
@@ -324,7 +370,7 @@ if(authConfig&&supabaseModule){
 
     supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
-        accountUsage.clear();customerHub.clear();
+        accountUsage.clear();customerHub.clear();clearNotificationPrefs();
         void identifyUsage(null);notifyRewardful(null);
         $("accountEmail").textContent = "";
         if (!recoveryMode) show("login");

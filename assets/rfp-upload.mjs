@@ -39,6 +39,7 @@ function requireLogin() {
   pending = null;
   canStartNew = false;
   $("another").hidden = true;
+  $("workspace-link").hidden = true;
   generation++;
 
   $("review-text").value = "";
@@ -148,6 +149,7 @@ $("another").addEventListener("click", async event => {
     $("review-confirmation").checked = false;
     $("review").hidden = true;
     $("another").hidden = true;
+    $("workspace-link").hidden = true;
     $("upload-fields").disabled = false;
     $("submit").textContent = "Upload and submit RFP";
     notify("New proposal started. Select your document again; you can use the same file. Submitting creates a separate draft and uses your proposal allowance.");
@@ -428,6 +430,7 @@ $("upload-form").addEventListener("submit", async event => {
 
     $("submit").textContent = "✓ Queued in Engine";
     $("another").hidden = false;
+    $("workspace-link").hidden = false;
     statusTracker.start(payload.submissionId, owner);
   } catch (error) {
     notify(
