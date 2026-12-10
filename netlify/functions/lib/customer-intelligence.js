@@ -42,15 +42,22 @@ function acceptStudio(s,epoch,hash){const preview=studio(s,epoch);if(preview.con
 // `sent` is true once a first proposal has been sent (a share link
 // exists) or finally signed off; the dashboard hides the checklist then.
 // projectId is the most recently updated project, for the Continue
-// button to open.
+// button to open. Step order is the workflow order: profile, knowledge,
+// RFP, generate, then bid review — so a drafted proposal never reads as
+// "complete" while bid review is still the next step (M12).
 function dashboardOnboarding({orgCount=0,documents=0,projects=[],sent=false}){
  const list=(Array.isArray(projects)?projects:[]).filter(x=>x&&x.state);
  const hasRfp=list.some(x=>!!x.state.analysis);
  const hasStrategy=list.some(x=>x.state.strategy&&x.state.strategy.contentHash===C.contentHash(x.state));
- const hasProposal=list.some(x=>Array.isArray(x.state.sections)&&x.state.sections.some(s=>s.text&&s.text.trim()));
- const steps=[['profile','Add company profile',orgCount>0,'Knowledge Library'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',hasRfp,'RFP'],['bid','Review bid intelligence',hasStrategy,'Bid Intelligence'],['proposal','Generate first proposal',hasProposal,'Proposal Studio']];
+ // Dec 9, 2026 (PR2, M12): drafting comes before bid review, matching
+ // the project tab order (Draft, then Review). "Generate first proposal"
+ // used to complete on any section text, so a project with only
+ // [NEEDS INPUT] placeholders read as done while bid intelligence was
+ // still "Next". Only real drafted words count now.
+ const hasProposal=list.some(x=>Array.isArray(x.state.sections)&&x.state.sections.some(s=>C.strippedResponseText(s.text||'').trim()));
+ const steps=[['profile','Add company profile',orgCount>0,'Knowledge Library'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',hasRfp,'RFP'],['proposal','Generate first proposal',hasProposal,'Draft'],['bid','Review bid intelligence',hasStrategy,'Review']];
  const latest=[...list].sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')))[0];
- return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Compliance and Quality',sent:!!sent,projectId:latest?(latest.id||null):null};
+ return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Review',sent:!!sent,projectId:latest?(latest.id||null):null};
 }
-function onboarding(s,documents=0){const steps=[['profile','Add company profile',!!s.profile?.name,'Overview'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',!!s.analysis,'RFP'],['bid','Review bid intelligence',!!s.strategy&&s.strategy.contentHash===C.contentHash(s),'Bid Intelligence'],['proposal','Generate first proposal',s.sections.some(x=>x.text.trim()),'Proposal Studio']];return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Compliance and Quality'};}
+function onboarding(s,documents=0){const steps=[['profile','Add company profile',!!s.profile?.name,'Overview'],['knowledge','Upload company knowledge documents',documents>0,'Knowledge Library'],['rfp','Upload first RFP',!!s.analysis,'RFP'],['proposal','Generate first proposal',s.sections.some(x=>C.strippedResponseText(x.text||'').trim()),'Draft'],['bid','Review bid intelligence',!!s.strategy&&s.strategy.contentHash===C.contentHash(s),'Review']];return {steps:steps.map(([id,label,done,area])=>({id,label,done,area})),completed:steps.filter(x=>x[2]).length,total:5,next:steps.find(x=>!x[2])?.[3]||'Review'};}
 module.exports={rfpIntelligence,auditInputHash,BID_WEIGHTS,QUALITY_WEIGHTS,STATUSES,weights,profile,assess,mapping,conflicts,audit,strategy,studio,acceptStudio,onboarding,dashboardOnboarding};

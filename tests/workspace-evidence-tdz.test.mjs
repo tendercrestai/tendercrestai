@@ -30,8 +30,30 @@ function makeEl(tag, text) {
 
 async function loadEvidence() {
   const source = await readFile(new URL("assets/workspace.mjs", root), "utf8");
-  const line = source.split("\n").find((l) => l.startsWith("function evidence(parent,s){"));
-  assert.ok(line, "evidence() must exist in assets/workspace.mjs");
+  // PR2 (Dec 9, 2026): evidence() is multi-line since the M5 grouping
+  // and the UX #5 Reference guidance / Document details move, so a
+  // single-line grab truncates it mid-expression. Extract by brace depth,
+  // stripping string literals (including template literals with their ${}
+  // interpolations, whose braces are balanced inside the literal) and
+  // line comments first.
+  const strip = (s) => s
+    .replace(/\/\/.*$/, "")
+    .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/`(?:[^`\\]|\\.)*`/g, "``");
+  const lines = source.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("function evidence(parent,s){"));
+  assert.ok(start >= 0, "evidence() must exist in assets/workspace.mjs");
+  let depth = 0, end = -1;
+  for (let i = start; i < lines.length; i++) {
+    for (const ch of strip(lines[i])) {
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+    }
+    if (depth === 0 && i > start) { end = i; break; }
+  }
+  assert.ok(end > start, "evidence() never closes");
+  const line = lines.slice(start, end + 1).join("\n");
   // Created selects are kept so tests can assert the values the forms
   // start from (Dec 4 live check, minor (b): a rejected mapping's Support
   // select must start from its own recorded support, not the aggregate).
@@ -78,6 +100,7 @@ async function loadEvidence() {
     "view", "tab", "libraryCache", "libraryForOrg", "knowledge",
     "newerLibraryRevision", "libraryEntryById", "clearLibraryCache",
     "answerCategory", "ANSWER_CATEGORIES",
+    "referenceGuidance", "featureFlags", "enhancement",
     line + "; return evidence;")(
     stubs.node, stubs.button, stubs.card, stubs.form, stubs.select, stubs.field,
     stubs.sources, stubs.canWrite, stubs.canReview, stubs.mutate, stubs.message,
@@ -86,7 +109,11 @@ async function loadEvidence() {
     evidenceSupportValue,
     stubs.view, stubs.tab, stubs.libraryCache, stubs.libraryForOrg, stubs.knowledge,
     stubs.newerLibraryRevision, stubs.libraryEntryById, stubs.clearLibraryCache,
-    answerCategory, ANSWER_CATEGORIES);
+    answerCategory, ANSWER_CATEGORIES,
+    // PR2 UX #5 (Dec 9, 2026): Reference guidance and Document details
+    // render inside the Evidence tab; the harness stubs the guidance
+    // renderer and keeps the intelligence flag off.
+    () => {}, { intelligence: false }, { knowledge: () => {} });
   evidenceFn.selects = selects;
   return evidenceFn;
 }
@@ -144,10 +171,15 @@ test("evidence tab renders a suggested mapping and its review note", async () =>
   };
   assert.doesNotThrow(() => evidence(parent, state));
   const texts = collectText(parent);
-  assert.ok(texts.some((t) => t.includes("Mapping ev1 · approved answer ans1 revision 2")),
-    "suggested mapping must render");
-  assert.ok(texts.some((t) => t.includes("Suggested evidence: accept or reject it")),
-    "suggested mapping must carry the review note");
+  // PR2 M5 (Dec 9, 2026): mappings render under Accepted / Suggested /
+  // Rejected headings; the mapping UUID is no longer shown and the review
+  // note lives in the group heading.
+  assert.ok(texts.some((t) => t.includes("Suggested evidence (review before accepting) (1)")),
+    "suggested mapping must render under the Suggested heading");
+  assert.ok(texts.some((t) => t.includes("Approved answer ans1 · revision 2")),
+    "suggested mapping must render its answer identity");
+  assert.ok(texts.some((t) => t === "Past performance references"),
+    "suggested mapping must render its question");
 });
 
 test("evidence review Support starts from each mapping's own support, not the requirement aggregate", async () => {
@@ -176,6 +208,10 @@ test("evidence review Support starts from each mapping's own support, not the re
   };
   assert.doesNotThrow(() => evidence(parent, state));
   const supports = evidence.selects.filter((s) => s.label === "Support").map((s) => s.value);
-  assert.deepEqual(supports, ["missing evidence", "supported"],
+  // PR2 M5 (Dec 9, 2026): mappings render grouped Accepted, then
+  // Suggested, then Rejected, so the accepted mapping's select comes
+  // first now; the invariant is unchanged, each select starts from its
+  // own recorded support instead of borrowing the aggregate.
+  assert.deepEqual(supports, ["supported", "missing evidence"],
     "the rejected mapping must keep its own recorded support instead of borrowing the aggregate");
 });

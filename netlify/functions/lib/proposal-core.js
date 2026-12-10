@@ -176,6 +176,26 @@ function readinessState(s){const r=(s&&s.readiness&&typeof s.readiness==='object
 function readinessKindFor(r){if(r.category==='Attachment')return 'document';if(r.category==='Submission')return /\bform\b/i.test(r.text||'')?'form':'instruction';return 'requirement';}
 function readinessSources(r){return (r.sources||[]).map(src=>({document:src.document||src.document_name||'Source unavailable',section:src.section||null,page:src.page??null,quote:src.quote||''}));}
 function readinessItemUnresolved(i){return i.status!=='done'&&i.status!=='not-applicable';}
+// Dec 9, 2026 (PR2, M13): "Unclear" is not the blocking default. An
+// Unclear mandatory status means the extraction could not tell whether
+// the requirement is mandatory — but the requirement's own evidence
+// state can answer it. An Unclear item blocks as mandatory only while
+// it is genuinely undecided: no accepted, current evidence, no human
+// coverage assessment, and no human compliance decision yet. Once
+// evidence or a review answers the question, the item stays an open
+// task (coverage/approval never auto-resolve a task) but no longer
+// counts as a mandatory blocker. Mandatory Yes items always block
+// while their task is open; manual items have no requirement state to
+// derive from, so an Unclear manual item blocks until a person decides.
+function readinessGenuinelyUndecided(s,r){
+ const t=(r&&r.trace&&typeof r.trace==='object')?r.trace:{};
+ return activeEvidence(s,r.id).length===0&&(t.coverage||'not-assessed')==='not-assessed'&&r.status==='Needs Review';
+}
+function readinessItemBlocking(s,item,requirement){
+ if(!readinessItemUnresolved(item)||item.mandatory==='No')return false;
+ if(item.mandatory==='Yes')return true;
+ return requirement?readinessGenuinelyUndecided(s,requirement):true;
+}
 function readinessItems(s){
  const rd=readinessState(s),items=[];
  for(const r of s.requirements||[]){
@@ -185,16 +205,20 @@ function readinessItems(s){
   const view={text:corr.text||r.text,category:corr.category||r.category,mandatory:corr.mandatory||r.mandatory};
   const override=rd.items['readiness:'+sid]||{};
   const coverage=t.coverage||'not-assessed';
-  items.push({id:'readiness:'+sid,stableId:sid,requirementId:r.id,kind:readinessKindFor(view),category:view.category,title:view.text,mandatory:view.mandatory,sourceReferences:readinessSources(r),manual:false,corrected:Object.keys(corr).length>0,correctionNote:corr.note||null,status:override.status||'not-started',owner:override.owner||null,dueAt:override.dueAt||null,naReason:override.naReason||null,evidenceGap:coverage==='missing-evidence'||coverage==='not-assessed',responseReviewPending:t.responseApproval.status!=='approved',coverage,coverageSource:t.coverageSource||null,responseApproval:t.responseApproval.status});
+  const status=override.status||'not-started';
+  const item={id:'readiness:'+sid,stableId:sid,requirementId:r.id,kind:readinessKindFor(view),category:view.category,title:view.text,mandatory:view.mandatory,sourceReferences:readinessSources(r),manual:false,corrected:Object.keys(corr).length>0,correctionNote:corr.note||null,status,owner:override.owner||null,dueAt:override.dueAt||null,naReason:override.naReason||null,evidenceGap:coverage==='missing-evidence'||coverage==='not-assessed',responseReviewPending:t.responseApproval.status!=='approved',coverage,coverageSource:t.coverageSource||null,responseApproval:t.responseApproval.status};
+  item.blocking=readinessItemBlocking(s,item,r);
+  items.push(item);
  }
- for(const m of rd.manual)items.push({...m,stableId:null,requirementId:null,manual:true,corrected:false,correctionNote:null,sourceReferences:[{document:m.source||'Manual addition — no extracted source.',section:null,page:null,quote:''}],evidenceGap:false,responseReviewPending:false,coverage:null,coverageSource:null,responseApproval:null});
+ for(const m of rd.manual)items.push({...m,stableId:null,requirementId:null,manual:true,corrected:false,correctionNote:null,sourceReferences:[{document:m.source||'Manual addition — no extracted source.',section:null,page:null,quote:''}],evidenceGap:false,responseReviewPending:false,coverage:null,coverageSource:null,responseApproval:null,blocking:readinessItemBlocking(s,m,null)});
  return items;
 }
 function readinessSummary(s){
  const items=readinessItems(s),unresolved=items.filter(readinessItemUnresolved);
  const plural=(n,one,many)=>n+' '+ (n===1?one:many);
  const summary={total:items.length,unresolved:unresolved.length,done:items.filter(i=>i.status==='done').length,notApplicable:items.filter(i=>i.status==='not-applicable').length,
-  mandatoryUnresolved:unresolved.filter(i=>i.mandatory!=='No').length,
+  mandatoryUnresolved:unresolved.filter(i=>i.blocking).length,
+  unclearAnswered:unresolved.filter(i=>i.mandatory==='Unclear'&&!i.blocking).length,
   nonMandatoryUnresolved:unresolved.filter(i=>i.mandatory==='No').length,
   documentsMissing:unresolved.filter(i=>i.kind==='document'||i.kind==='form').length,
   responsesAwaitingApproval:unresolved.filter(i=>i.responseReviewPending).length,
@@ -205,10 +229,13 @@ function readinessSummary(s){
  // The Evidence tab counts only coverage "missing-evidence", while the
  // readiness "evidence gaps" line counts missing AND not-yet-assessed, so
  // the two numbers disagree until the split is shown. The mandatory line
- // counts mandatory-or-unclear items only, so non-mandatory unresolved
- // items need their own line, and one item can appear in several lines at
- // once (it can need evidence, a response approval, and a document).
+ // counts blocking items only (mandatory Yes, plus Unclear items that
+ // are still genuinely undecided); Unclear items answered by evidence
+ // or review are counted on their own line instead, and one item can
+ // appear in several lines at once (it can need evidence, a response
+ // approval, and a document).
  summary.lines=[plural(summary.mandatoryUnresolved,'mandatory or unclear item unresolved','mandatory or unclear items unresolved')+'.',plural(summary.documentsMissing,'required document missing','required documents missing')+'.',plural(summary.responsesAwaitingApproval,'response awaiting approval','responses awaiting approval')+'.',plural(summary.evidenceGaps,'evidence gap','evidence gaps')+' ('+summary.evidenceGapsMissing+' confirmed missing, '+summary.evidenceGapsUnassessed+' not yet assessed).'];
+ if(summary.unclearAnswered)summary.lines.push(plural(summary.unclearAnswered,'unclear item answered by evidence or review and not counted as a mandatory blocker','unclear items answered by evidence or review and not counted as mandatory blockers')+'.');
  if(summary.nonMandatoryUnresolved)summary.lines.push(plural(summary.nonMandatoryUnresolved,'non-mandatory item also unresolved','non-mandatory items also unresolved')+'.');
  summary.lines.push('One item can appear in several lines above: it can need evidence, a response approval, and a document at the same time.');
  return summary;
