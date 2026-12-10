@@ -48,10 +48,12 @@ test('normalization keeps unstated close dates and drops bad ids and empty title
 function fixtureHarness(){
  const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
  const saved={fetch:global.fetch,rpc:kb.rpc,db:F.db};
- const state={cache:{},admissions:[],calls:[],feed:HTML,status:200};
+ const state={cache:{},admissions:[],calls:[],bodies:[],feed:HTML,status:200,pages:{},postStatus:200};
  F.db=async(c,path)=>{const m=path.match(/key=eq\.([^&]+)/);return m&&state.cache[m[1]]?[{body:state.cache[m[1]]}]:[];};
  kb.rpc=async(c,name,p)=>{if(name==='ft_admit'){state.admissions.push(p);return null;}if(name==='ft_cache_put'){state.cache[p.p_key]=p.p_body;return null;}throw Error('Unexpected RPC '+name);};
- global.fetch=async(url,o)=>{state.calls.push(url);assert.equal(url,W.CALENDAR);assert.equal(o.redirect,'error');if(state.status!==200)return new Response('{}',{status:state.status});return new Response(state.feed,{headers:{'Content-Type':'text/html'}});};
+ global.fetch=async(url,o)=>{state.calls.push(url);assert.equal(url,W.CALENDAR);assert.equal(o.redirect,'error');
+  if(o&&o.method==='POST'){state.bodies.push(String(o.body));const arg=new URLSearchParams(o.body).get('__EVENTARGUMENT')||'';const n=Number((arg.match(/Page\$(\d+)/)||[])[1]);if(state.postStatus!==200)return new Response('{}',{status:state.postStatus});return new Response(state.pages[n]||state.feed,{headers:{'Content-Type':'text/html'}});}
+  if(state.status!==200)return new Response('{}',{status:state.status});return new Response(state.feed,{headers:{'Content-Type':'text/html'}});};
  return {state,c:{},e:{headers:{'x-nf-client-connection-ip':'192.0.2.1'}},restore(){global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}};
 }
 test('search filters past notices, sorts soonest-closing first, matches keyword across title, reference and description, pages, caches, and admits under its own kind',async()=>{
@@ -90,4 +92,49 @@ test('handler routes search and detail and rejects unknown actions',async()=>{
   const detailRes=await handler({httpMethod:'POST',headers:{'x-nf-client-connection-ip':'192.0.2.1'},body:JSON.stringify({action:'detail',notice:'57676'})});assert.equal(detailRes.statusCode,200);
   const bad=await handler({httpMethod:'POST',headers:{},body:JSON.stringify({action:'explode'})});assert.equal(bad.statusCode,400);
  }finally{F.enabled=saved.enabled;kb.configuration=saved.configuration;h.restore();}
+});
+
+// E2E audit Dec 9, 2026, finding #7: the lane showed only the first
+// calendar page because the snapshot fetched the calendar once. The
+// calendar is an ASP.NET DataGrid with a numeric pager, so the snapshot
+// now follows it with chained __doPostBack page requests.
+test('pager and postback state are read from the calendar page',()=>{
+ const html='<form><input type="hidden" name="__VIEWSTATE" value="vs1"><input type="hidden" name="__EVENTVALIDATION" value="ev1"><input type="hidden" name="__VIEWSTATEGENERATOR" value="vg1"><a href="javascript:__doPostBack(\'DataGrid1\',\'Page$2\')">2</a><a href="javascript:__doPostBack(\'DataGrid1\',\'Page$5\')">5</a></form>';
+ assert.deepEqual(W.parsePager(html),{target:'DataGrid1',pages:5});
+ assert.deepEqual(W.formState(html),{viewstate:'vs1',eventvalidation:'ev1',generator:'vg1'});
+ assert.deepEqual(W.parsePager('<html><body>no pager</body></html>'),{target:null,pages:1});
+});
+test('titles strip literal markup and control characters at the source',()=>{
+ const row=W.parseRow('<td><div>12/19/99</div></td><td><a id="x_DetailsHyperlink" href="Search_BidDetails.aspx?ID=57676">**LEGAL NOTICE**  -  Design &amp; Construction Services for\u001a X</a><br />Ref#:2026-529G<br />Desc.<div id="x_SolicitationsUpdatePanel"></div></td><td><span>Brandon</span></td>');
+ assert.equal(row.title,'LEGAL NOTICE - Design &amp; Construction Services for X');
+});
+const PAGE2=`<html><body><form><input type="hidden" name="__VIEWSTATE" value="vs2"><table id="DataGrid1">
+<tr class="grid_item"><td><div class="grid_item_td">12/21/99<br /></div></td><td><a id="x_DetailsHyperlink" href="Search_BidDetails.aspx?ID=77777">Second page notice</a><br />Ref#:P2-1<br />Second page text.<div id="x_SolicitationsUpdatePanel"></div></td><td><span class="grid_item_td">Pat</span></td></tr>
+</table></form></body></html>`;
+test('search walks the calendar pager, dedupes a repeated page, and states the page count',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ try{
+  s.feed=HTML.replace('</form>','<input type="hidden" name="__VIEWSTATE" value="vs1"><input type="hidden" name="__EVENTVALIDATION" value="ev1"><a href="javascript:__doPostBack(\'DataGrid1\',\'Page$2\')">2</a><a href="javascript:__doPostBack(\'DataGrid1\',\'Page$3\')">3</a></form>');
+  s.pages={2:PAGE2};
+  const first=await W.search(h.c,h.e,{});
+  assert.equal(first.items.length,4);
+  assert.equal(first.total,4);
+  assert.ok(first.items.some(x=>x.id==='77777'),'page 2 row must be listed');
+  assert.match(first.notice,/across 2 calendar pages/);
+  assert.equal(s.calls.length,3,'GET page 1, POST page 2, POST page 3 (which repeats page 1 and stops the walk)');
+  assert.match(s.bodies[0],/__EVENTTARGET=DataGrid1/);
+  assert.match(s.bodies[0],/Page%242/);
+  assert.match(s.bodies[0],/__VIEWSTATE=vs1/);
+  assert.equal(new Set(first.items.map(x=>x.id)).size,4,'no row may appear twice');
+ }finally{h.restore();}
+});
+test('a failed postback degrades to the first page instead of an error',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ try{
+  s.feed=HTML.replace('</form>','<input type="hidden" name="__VIEWSTATE" value="vs1"><a href="javascript:__doPostBack(\'DataGrid1\',\'Page$2\')">2</a></form>');
+  s.postStatus=503;
+  const first=await W.search(h.c,h.e,{});
+  assert.equal(first.items.length,3);
+  assert.match(first.notice,/first page/);
+ }finally{h.restore();}
 });

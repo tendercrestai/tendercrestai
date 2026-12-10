@@ -94,6 +94,11 @@ function plain(value) {
  if (typeof value !== 'string') return '';
  return decodeEntities(value.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/<\/(p|div|li|h[1-6])>/gi, '\n').replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, ' ')).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
 }
+function cleanText(value) {
+ // Control characters stored by the source become one space each, never
+ // a replacement glyph; the original punctuation is unrecoverable.
+ return String(value ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 function normalize(hit) {
  if (!hit || typeof hit !== 'object') return null;
  const id = typeof hit.id === 'number' && Number.isSafeInteger(hit.id) ? String(hit.id) : hit.id;
@@ -106,7 +111,7 @@ function normalize(hit) {
  const posted = grantDate(hit.openDate);
  if (!posted) return null;
  const agency = typeof hit.agencyName === 'string' && hit.agencyName.trim() ? hit.agencyName.trim() : (typeof hit.agency === 'string' && hit.agency.trim() ? hit.agency.trim() : (typeof hit.agencyCode === 'string' && hit.agencyCode.trim() ? hit.agencyCode.trim() : 'Agency not supplied'));
- return {id, number: decodeEntities(number).slice(0, 200), title: truncateWord(decodeEntities(hit.title.trim()), 500), agency: truncateWord(decodeEntities(agency), 500), posted, deadline: grantDate(hit.closeDate), status, url: DETAIL_PAGE + id, provider: 'grants'};
+ return {id, number: cleanText(decodeEntities(number)).slice(0, 200), title: truncateWord(cleanText(decodeEntities(hit.title)), 500), agency: truncateWord(cleanText(decodeEntities(agency)), 500), posted, deadline: grantDate(hit.closeDate), status, url: DETAIL_PAGE + id, provider: 'grants'};
 }
 async function cached(c, key, fetcher) {
  let rows;
@@ -164,7 +169,9 @@ async function search(c, event, p) {
  // no-deadline item is only current if it was posted within the last year.
  // Items with a real close date are filtered by the deadline.
  const open = data.items.filter(x => x.deadline ? x.deadline >= today : x.posted >= yearAgo);
- return {...data, items: open, notice: SEARCH_NOTICE, guide: GUIDE};
+ const seen = new Set();
+ const deduped = open.filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
+ return {...data, items: deduped, notice: SEARCH_NOTICE, guide: GUIDE};
 }
 async function detail(c, event, value) {
  const id = grantId(value);
@@ -180,7 +187,7 @@ async function detail(c, event, value) {
   let text = plain(block.synopsisDesc || block.description || block.forecastDesc || '');
   let notice = DETAIL_NOTICE;
   if (text.length > 100000) { text = ''; notice += ' The source description exceeds the tool input limit.'; }
-  return {item: {id, number: decodeEntities(d.opportunityNumber.trim()).slice(0, 200), title: truncateWord(decodeEntities(d.opportunityTitle.trim()), 500), agency: truncateWord(decodeEntities(agency), 500), posted: detailDate(block.postingDateStr) || detailDate(block.postingDate), deadline: detailDate(block.responseDate) || detailDate(block.responseDateDesc), status: d.docType === 'forecast' ? 'forecasted' : 'posted', url: DETAIL_PAGE + id, provider: 'grants', awardCeiling: money(block.awardCeiling), awardFloor: money(block.awardFloor), eligibility: typeof block.applicantEligibilityDesc === 'string' ? plain(block.applicantEligibilityDesc).slice(0, 1000) : null, assistanceListings: alns}, text, notice};
+  return {item: {id, number: cleanText(decodeEntities(d.opportunityNumber.trim())).slice(0, 200), title: truncateWord(cleanText(decodeEntities(d.opportunityTitle.trim())), 500), agency: truncateWord(cleanText(decodeEntities(agency)), 500), posted: detailDate(block.postingDateStr) || detailDate(block.postingDate), deadline: detailDate(block.responseDate) || detailDate(block.responseDateDesc), status: d.docType === 'forecast' ? 'forecasted' : 'posted', url: DETAIL_PAGE + id, provider: 'grants', awardCeiling: money(block.awardCeiling), awardFloor: money(block.awardFloor), eligibility: typeof block.applicantEligibilityDesc === 'string' ? plain(block.applicantEligibilityDesc).slice(0, 1000) : null, assistanceListings: alns}, text, notice};
  });
  return data;
 }

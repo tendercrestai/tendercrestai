@@ -17,7 +17,7 @@ const ALIASES = {
  deadline: ['duedate'], section: ['sectionname'], noticeType: ['typeofnoticedescription'],
  category: ['categorydescription'], description1: ['additionaldescription1'],
  description2: ['additionaldescription2', 'additionaldesctription2'], description3: ['additionaldescription3'],
- other1: ['otherinfo1'], other2: ['otherinfo2'], other3: ['otherinfo3']
+ other1: ['otherinfo1'], other2: ['otherinfo2'], other3: ['otherinfo3'], pin: ['pin']
 };
 const REQUIRED = ['id', 'title', 'agency', 'posted', 'deadline', 'section', 'noticeType'];
 function enabled() {return process.env.NYC_OPPORTUNITIES_ENABLED === 'true';}
@@ -83,15 +83,36 @@ function dateValue(value) {
  if(new Date(value.slice(0,10)+'T00:00:00Z').toISOString().slice(0,10)!==value.slice(0,10))return null;
  return value;
 }
+function cleanText(value) {
+ // The source dataset stores control characters (U+001A) where punctuation
+ // belongs (e.g. "CUNY Central Office \u001a Office Renovation"). The
+ // original punctuation is unrecoverable, so each control run becomes one
+ // space instead of a replacement glyph; never invent the punctuation.
+ if (typeof value !== 'string') return '';
+ return value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 function normalize(row) {
  const id = typeof row.id === 'number' && Number.isSafeInteger(row.id) ? String(row.id) : row.id;
- if (typeof id !== 'string' || !ID.test(id) || typeof row.title !== 'string' || !row.title.trim()) return null;
+ if (typeof id !== 'string' || !ID.test(id)) return null;
+ const title = cleanText(row.title);
+ if (!title) return null;
  if (String(row.section || '').trim().toUpperCase() !== 'PROCUREMENT' || !['SOLICITATION', 'SOLICITATIONS'].includes(String(row.notice_type || '').trim().toUpperCase())) return null;
  const deadline = dateValue(row.deadline), posted = dateValue(row.posted);if (!deadline || !posted) return null;
- return {id, title: row.title.trim().slice(0, 500), agency: typeof row.agency === 'string' && row.agency.trim() ? row.agency.trim().slice(0, 500) : 'Agency not supplied', posted, deadline, category: typeof row.category === 'string' ? row.category.slice(0, 300) : null, url: NOTICE + encodeURIComponent(id), dataset: SOURCE, provider: 'nyc', deadlineTimezone: 'America/New_York'};
+ return {id, title: title.slice(0, 500), agency: cleanText(row.agency) ? cleanText(row.agency).slice(0, 500) : 'Agency not supplied', posted, deadline, category: typeof row.category === 'string' && cleanText(row.category) ? cleanText(row.category).slice(0, 300) : null, pin: pinValue(row.pin), url: NOTICE + encodeURIComponent(id), dataset: SOURCE, provider: 'nyc', deadlineTimezone: 'America/New_York'};
+}
+// The PIN is the dedupe key for re-published bids, so placeholder PINs
+// the source itself uses ("NoPINFound", "SEE BELOW") must not count: two
+// different bids sharing a placeholder would otherwise collapse into
+// one. A real PIN always carries a digit.
+const PIN_PLACEHOLDERS = new Set(['NOPINFOUND', 'SEE BELOW', 'SEE LINE 17 BELOW', 'LINE 17 BELOW', 'LINE 17', 'SEE LIST BELOW']);
+function pinValue(value) {
+ if (typeof value !== 'string') return null;
+ const pin = value.trim().slice(0, 100);
+ if (!pin || PIN_PLACEHOLDERS.has(pin.toUpperCase()) || !/\d/.test(pin)) return null;
+ return pin;
 }
 function select(columns, detail = false) {
- const keys = [...REQUIRED, 'category', ...(detail ? ['description1', 'description2', 'description3', 'other1', 'other2', 'other3'] : [])];
+ const keys = [...REQUIRED, 'category', 'pin', ...(detail ? ['description1', 'description2', 'description3', 'other1', 'other2', 'other3'] : [])];
  return keys.filter(k => columns[k]).map(k => columns[k] + ' AS ' + (k==='noticeType'?'notice_type':k)).join(',');
 }
 function solicitationWhere(c) {return c.section+" = 'Procurement' AND "+c.noticeType+" = 'Solicitation'";}
@@ -130,7 +151,14 @@ async function search(config, event, input) {
  const valid=data.records.map(normalize).filter(Boolean).filter(item=>item.deadline.slice(0,10)>=day);
  const matched=valid.filter(item=>!needle||[item.title,item.agency,item.category||''].join(' ').toLocaleLowerCase('en-US').includes(needle));
  matched.sort((a,b)=>b.posted.localeCompare(a.posted)||b.id.localeCompare(a.id));
- return {items:matched.slice(page*25,page*25+25),page,hasMore:matched.length>(page+1)*25,total:matched.length,omittedCount:data.records.length-data.records.map(normalize).filter(Boolean).length,license:data.license,publisher:data.publisher,cached:data.cached,stale:data.stale,checkedAt:data.checkedAt,sourceUpdatedAt:data.sourceUpdatedAt,dataset:SOURCE,notice:'NYC procurement solicitation notices with listed deadlines today or later in New York time. This does not confirm that a bid remains open. Verify exact closing times, amendments and documents on the original notice. Keyword matches title, agency and category. Sort applies to this results page.'+snapshotNotice(data)};
+ // E2E audit Dec 9, 2026, finding #8: the same bid was published twice
+ // as two distinct City Record requests (different request IDs, same PIN,
+ // same title, same due date), so dedupe by request ID cannot collapse
+ // them. Dedupe by the business key PIN + deadline day, keeping the
+ // first in sort order (newest posted, then lowest request ID).
+ const seen=new Set();
+ const deduped=matched.filter(item=>{const key=item.pin?item.pin+'|'+item.deadline.slice(0,10):item.id;if(seen.has(key))return false;seen.add(key);return true;});
+ return {items:deduped.slice(page*25,page*25+25),page,hasMore:deduped.length>(page+1)*25,total:deduped.length,omittedCount:data.records.length-data.records.map(normalize).filter(Boolean).length,license:data.license,publisher:data.publisher,cached:data.cached,stale:data.stale,checkedAt:data.checkedAt,sourceUpdatedAt:data.sourceUpdatedAt,dataset:SOURCE,notice:'NYC procurement solicitation notices with listed deadlines today or later in New York time. This does not confirm that a bid remains open. Verify exact closing times, amendments and documents on the original notice. Keyword matches title, agency and category. Sort applies to this results page.'+snapshotNotice(data)};
 }
 function plain(value) {
  if (typeof value !== 'string') return '';

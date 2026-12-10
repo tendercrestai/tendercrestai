@@ -80,3 +80,26 @@ test('dc handler routes search and detail and rejects unknown actions',async()=>
   const bad=await handler({httpMethod:'POST',headers:{},body:JSON.stringify({action:'explode'})});assert.equal(bad.statusCode,400);
  }finally{F.enabled=saved.enabled;kb.configuration=saved.configuration;h.restore();}
 });
+
+// E2E audit Dec 9, 2026, findings #8 and #9: the same solicitation was
+// published twice under different numbers ("MPD CANINE FOOD RFQ" as
+// Doc858626 and Doc856004), and the source layer stores U+001A where
+// hyphens belong ("DCKA\u001a2027\u001aQ\u001a0018").
+test('normalization restores the hyphenated solicitation number and strips control characters from titles',()=>{
+ const n=D.normalize({attributes:{SOLICITATIONNUMBER:'DCKA\u001a2027\u001aQ\u001a0018\n',SOLICITATIONTITLE:'H St Bridge \u001a Design',AGENCY_NAME:'Department of Transportation',DUE_DATE:null,ISSUANCEDATE:null,CLOSEDATE:Date.parse('2099-12-15T00:00:00.000Z')}});
+ assert.equal(n.id,'DCKA-2027-Q-0018');
+ assert.equal(n.reference,'DCKA-2027-Q-0018');
+ assert.equal(n.title,'H St Bridge Design');
+ assert.equal(D.detailId(n.id),'DCKA-2027-Q-0018');
+});
+test('search collapses the same solicitation published twice under different numbers',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ const row=(id,close)=>({attributes:{SOLICITATIONNUMBER:id,SOLICITATIONTITLE:'MPD CANINE FOOD RFQ',AGENCY_NAME:'Metropolitan Police Department',DUE_DATE:null,ISSUANCEDATE:1763000000000,CLOSEDATE:close}});
+ s.feed={features:[row('Doc856004',1797019200000),row('Doc858626',1797015600000)]};
+ try{
+  const first=await D.search(h.c,h.e,{});
+  assert.equal(first.items.length,1);
+  assert.equal(first.total,1);
+  assert.equal(first.items[0].id,'Doc858626');
+ }finally{h.restore();}
+});

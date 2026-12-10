@@ -1,11 +1,13 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),S=require('../netlify/functions/lib/socrata-opportunities');
 process.env.ANALYTICS_SIGNING_SECRET='fixture-only-signing-secret-at-least-32-characters';
 const SLUG='delaware';
+const RECENT=new Date(Date.now()-30*86400000).toISOString();
 const ROWS=[
  {contractnumber:'ARNG2318-BIDENMICROGRID',contracttitle:'Biden Microgrid',opendate:'2026-11-10T00:00:00.000',deadlinedate:'2099-12-01T00:00:00.000',agencycode:'ARNG',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9327'}},
  {contractnumber:'BSD270003-DESIGNSERV',contracttitle:'Design Services for SITE School',opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-03T00:00:00.000',agencycode:'BSD',bidurl:'https://mmp.delaware.gov/Bids/Details/9328'},
  {contractnumber:'PAST-001',contracttitle:'Past bid',opendate:'2026-10-01T00:00:00.000',deadlinedate:'2001-11-10T00:00:00.000',agencycode:'ARNG',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9329'}},
- {contractnumber:'NODEADLINE-001',contracttitle:'No deadline bid',opendate:'2026-11-12T00:00:00.000',deadlinedate:null,agencycode:'BSD',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9330'}},
+ {contractnumber:'NODEADLINE-001',contracttitle:'No deadline bid',opendate:RECENT,deadlinedate:null,agencycode:'BSD',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9330'}},
+ {contractnumber:'STALE-001',contracttitle:'Stale undated bid',opendate:'2022-01-04T00:00:00.000',deadlinedate:null,agencycode:'BSD',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9332'}},
  {contracttitle:'Missing number',opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-03T00:00:00.000',agencycode:'BSD',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/9331'}},
 ];
 function feedWith(count){const rows=[];for(let i=0;i<count;i++)rows.push({contractnumber:'DE-26-'+String(100+i),contracttitle:'Fictional Delaware bid '+i,opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-19T00:00:00.000',agencycode:'BSD',bidurl:{url:'https://mmp.delaware.gov/Bids/Details/'+(9400+i)}});return rows;}
@@ -25,9 +27,10 @@ test('delaware feed url points at the Delaware Open Bids Socrata dataset with no
  assert.equal(S.laneConfig(SLUG).provider,'socrata-delaware');
 });
 test('delaware normalization keeps open and unstated-deadline bids, links through bidurl, and drops incomplete rows',()=>{
- const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,4);
+ const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,5);
  const first=items.find(x=>x.id==='ARNG2318-BIDENMICROGRID');assert.equal(first.provider,'socrata-delaware');assert.equal(first.reference,'ARNG2318-BIDENMICROGRID');assert.equal(first.title,'Biden Microgrid');assert.equal(first.agency,'ARNG');assert.equal(first.deadline,'2099-12-01T00:00:00.000Z');assert.equal(first.url,'https://mmp.delaware.gov/Bids/Details/9327');
  const unstated=items.find(x=>x.id==='NODEADLINE-001');assert.equal(unstated.deadline,null);
+ assert.equal(S.normalize({contractnumber:'BSD270003-DESIGNSERV',contracttitle:'Design \u001a Services',opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-03T00:00:00.000',agencycode:'BSD',bidurl:'https://mmp.delaware.gov/Bids/Details/9328'},SLUG).title,'Design Services');
  assert.equal(S.normalize({contractnumber:'BSD270003-DESIGNSERV',contracttitle:'Plain url',opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-03T00:00:00.000',agencycode:'BSD',bidurl:'https://mmp.delaware.gov/Bids/Details/9328'},SLUG).url,'https://mmp.delaware.gov/Bids/Details/9328');
  assert.equal(S.normalize({contractnumber:'BSD270003-DESIGNSERV',contracttitle:'No url',opendate:'2026-11-12T00:00:00.000',deadlinedate:'2099-12-03T00:00:00.000',agencycode:'BSD'},SLUG),null);
  assert.equal(S.detailId('ARNG2318-BIDENMICROGRID',SLUG),'ARNG2318-BIDENMICROGRID');
@@ -37,7 +40,7 @@ test('delaware normalization keeps open and unstated-deadline bids, links throug
 test('delaware search filters past bids, matches keyword across title, agency code and contract number, pages, caches, and admits under the socrata kind',async()=>{
  const h=fixtureHarness(),s=h.state;
  try{
-  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,3);assert.equal(first.total,3);assert.equal(first.cached,false);assert.match(first.notice,/updated weekly/);assert.equal(s.calls.length,1);
+  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,3);assert.equal(first.total,3);assert.equal(first.items.find(x=>x.id==='STALE-001'),undefined,'an undated bid posted in 2022 must not be listed as active');assert.equal(first.cached,false);assert.match(first.notice,/updated weekly/);assert.equal(s.calls.length,1);
   const second=await S.search(h.c,h.e,{},SLUG);assert.equal(second.cached,true);assert.equal(s.calls.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'microgrid'},SLUG)).items.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'BSD270003-DESIGNSERV'},SLUG)).items.length,1);

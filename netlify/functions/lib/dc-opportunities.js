@@ -12,8 +12,27 @@ function queryUrl() {
   const where = "(DUE_DATE > TIMESTAMP '" + today + " 00:00:00' OR CLOSEDATE > TIMESTAMP '" + today + " 00:00:00')";
   return LAYER_URL + '?where=' + encodeURIComponent(where) + '&outFields=SOLICITATIONNUMBER,SOLICITATIONTITLE,AGENCY_NAME,DUE_DATE,CLOSEDATE,ISSUANCEDATE&f=json&resultRecordCount=1000&orderByFields=CLOSEDATE';
 }
+function cleanText(value) {
+ // The source layer stores control characters (U+001A) where hyphens
+ // belong (e.g. "DCKA\u001a2027\u001aQ\u001a0018"). The original
+ // punctuation is unrecoverable from the character itself, so each
+ // control run becomes one space in display text; solicitation numbers
+ // use the hyphen rule in solicitationId() instead.
+ if (typeof value !== 'string') return '';
+ return value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 function text(value) {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
+ const v = cleanText(value);
+ return v || null;
+}
+function solicitationId(value) {
+ // The canonical solicitation number is hyphenated ("DCKA-2027-Q-0018"),
+ // confirmed by sibling records in the same layer, so a control run in
+ // the number becomes a hyphen, which also keeps detailId() validation
+ // and the detail lookup working.
+ if (typeof value !== 'string') return null;
+ const v = value.replace(/[\x00-\x1f\x7f]+/g, '-').replace(/\s+/g, ' ').trim().replace(/^-+|-+$/g, '');
+ return v || null;
 }
 function epochToIso(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
@@ -25,7 +44,7 @@ function normalize(feature) {
   if (!feature || typeof feature !== 'object') return null;
   const a = feature.attributes;
   if (!a || typeof a !== 'object') return null;
-  const id = text(a.SOLICITATIONNUMBER);
+  const id = solicitationId(a.SOLICITATIONNUMBER);
   if (!id || id.length > 200) return null;
   const title = text(a.SOLICITATIONTITLE);
   if (!title) return null;
@@ -78,7 +97,23 @@ async function search(c, event, p) {
   const needle = keyword.trim().toLocaleLowerCase('en-US');
   const matched = open.filter(x => !needle || [x.title, x.agency, x.reference || ''].join(' ').toLocaleLowerCase('en-US').includes(needle));
   matched.sort((a, b) => (b.posted || '').localeCompare(a.posted || '') || (a.deadline || '9999').localeCompare(b.deadline || '9999') || a.id.localeCompare(b.id));
-  return {items: matched.slice(page * 25, page * 25 + 25), page, hasMore: matched.length > (page + 1) * 25, total: matched.length, checkedAt: data.checkedAt, cached: data.cached, notice: SEARCH_NOTICE};
+  // E2E audit Dec 9, 2026, finding #8: the same solicitation was
+  // published twice under different numbers (e.g. "MPD CANINE FOOD RFQ"
+  // as Doc858626 and Doc856004, same agency, close dates an hour apart),
+  // so dedupe by solicitation number cannot collapse them. Dedupe by the
+  // business key title + agency + close-date day, keeping the first in
+  // sort order. Trade-off: two genuinely distinct same-title, same-agency,
+  // same-close-day solicitations would collapse; DC rows all link to the
+  // generic OCP portal, not per-solicitation pages, so little is lost.
+  const seen = new Set();
+  const deduped = matched.filter(x => {
+    const day = x.deadline ? x.deadline.slice(0, 10) : 'none';
+    const key = x.title.toLocaleLowerCase('en-US') + '|' + x.agency.toLocaleLowerCase('en-US') + '|' + day;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {items: deduped.slice(page * 25, page * 25 + 25), page, hasMore: deduped.length > (page + 1) * 25, total: deduped.length, checkedAt: data.checkedAt, cached: data.cached, notice: SEARCH_NOTICE};
 }
 function detailId(value) {
   if (typeof value !== 'string' || !ID.test(value.trim())) kb.fail(400, 'Enter a DC solicitation number.');

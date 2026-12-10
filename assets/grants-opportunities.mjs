@@ -143,7 +143,7 @@ function render(){
   // eligibility still render with history marked unavailable. Only a
   // failed detail too shows the error.
   try{const det=await api({action:'detail',notice:item.id},'grants-opportunities',DOSSIER_TIMEOUT_MS);renderDossier(card,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});funder.remove();}catch(detailError){ funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}}};
-  const actions=node('div');actions.className='actions';actions.append(original,shred,start,amounts,funder);card.append(actions);box.append(card);}
+  const actions=node('div');actions.className='actions';actions.append(original,breakdown,start,amounts,funder);card.append(actions);box.append(card);}
  $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities on this page · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
 }

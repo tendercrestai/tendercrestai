@@ -69,7 +69,9 @@ export function truncateWord(text, max) {
 const SMALL_WORDS = new Set(["of", "the", "and", "for", "to", "in", "on", "at", "by"]);
 export function formatAgencyName(value) {
   const raw = String(value || "").split(".").map((s) => s.trim()).filter(Boolean).pop() || "";
-  if (!raw) return "Agency not supplied";
+  // A segment with no letters or digits ("_", "--") is a placeholder in
+  // the source record, not a name; fall back instead of showing it.
+  if (!/[A-Za-z0-9]/.test(raw)) return "Agency not supplied";
   const words = raw.toLowerCase().split(/\s+/).map((w, i) =>
     (i > 0 && SMALL_WORDS.has(w)) ? w : w.charAt(0).toUpperCase() + w.slice(1));
   return truncateWord(words.join(" "), 120);
@@ -245,12 +247,15 @@ export function pluralDays(n) {
   return countText(n, "day", "days");
 }
 // --- My Grants board countdown -------------------------------------------
-// Whole days from today (UTC) to a YYYY-MM-DD close date, shared by the
-// Grants.gov feed and the workspace board so both read the same count.
+// Whole days from today (the viewer's local calendar date) to a
+// YYYY-MM-DD close date, shared by the Grants.gov feed and the workspace
+// board so both read the same count. The old code built "today" from UTC
+// date parts, so after 4 PM Pacific the UTC date had already rolled over
+// and the count read one less than the viewer's calendar-day count.
 export function daysLeft(deadline) {
   if (!deadline) return null;
   const today = new Date();
-  const start = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const end = Date.parse(deadline + "T00:00:00Z");
   if (!Number.isFinite(end)) return null;
   return Math.round((end - start) / 86400000);

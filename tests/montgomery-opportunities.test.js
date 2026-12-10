@@ -1,11 +1,13 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),S=require('../netlify/functions/lib/socrata-opportunities');
 process.env.ANALYTICS_SIGNING_SECRET='fixture-only-signing-secret-at-least-32-characters';
 const SLUG='montgomery-county';
+const RECENT=new Date(Date.now()-30*86400000).toISOString();
 const ROWS=[
  {status:'Active',type:'RFP',number:'1204426',description:'Glock 45T SIMS Training Guns',issuancedate:'2026-11-10T00:00:00.000',closingdate:'2099-11-23T00:00:00.000',department:'Police'},
  {status:'Active',type:'Informal',number:1197773,description:'Fictional training services',issuancedate:'2026-11-01T00:00:00.000',closingdate:'2099-02-24T00:00:00.000',department:'Police'},
  {status:'Active',type:'RFP',number:'1204430',description:'Past notice',issuancedate:'2026-10-01T00:00:00.000',closingdate:'2001-11-10T00:00:00.000',department:'Police'},
- {status:'Active',type:'RFP',number:'1204431',description:'No close date notice',issuancedate:'2026-11-10T00:00:00.000',closingdate:null,department:'Police'},
+ {status:'Active',type:'RFP',number:'1204431',description:'No close date notice',issuancedate:RECENT,closingdate:null,department:'Police'},
+ {status:'Active',type:'RFP',number:'1204432',description:'Stale undated notice',issuancedate:'2022-01-04T00:00:00.000',closingdate:null,department:'Police'},
  {status:'Active',type:'RFP',description:'Missing number',issuancedate:'2026-11-10T00:00:00.000',closingdate:'2099-11-23T00:00:00.000',department:'Police'},
 ];
 function feedWith(count){const rows=[];for(let i=0;i<count;i++)rows.push({status:'Active',type:'RFP',number:String(1300000+i),description:'Fictional Montgomery County notice '+i,issuancedate:'2026-11-10T00:00:00.000',closingdate:'2099-12-19T00:00:00.000',department:'Police'});return rows;}
@@ -25,10 +27,11 @@ test('montgomery feed url points at the Montgomery County Socrata dataset with t
  assert.equal(S.laneConfig(SLUG).provider,'socrata-mc');
 });
 test('montgomery normalization links every result to the county search page, accepts numeric ids, and drops incomplete rows',()=>{
- const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,4);
+ const items=ROWS.map(x=>S.normalize(x,SLUG)).filter(Boolean);assert.equal(items.length,5);
  const first=items.find(x=>x.id==='1204426');assert.equal(first.provider,'socrata-mc');assert.equal(first.reference,'1204426');assert.equal(first.title,'Glock 45T SIMS Training Guns');assert.equal(first.agency,'Police');assert.equal(first.deadline,'2099-11-23T00:00:00.000Z');assert.equal(first.url,S.MONTGOMERY_SEARCH);
  const numeric=items.find(x=>x.id==='1197773');assert.equal(numeric.title,'Fictional training services');
  const unstated=items.find(x=>x.id==='1204431');assert.equal(unstated.deadline,null);
+ assert.equal(S.normalize({status:'Active',type:'RFP',number:'1204426',description:'Refuse \u001a Recycling',issuancedate:'2026-11-10T00:00:00.000',closingdate:'2099-11-23T00:00:00.000',department:'Police'},SLUG).title,'Refuse Recycling');
  assert.equal(S.normalize({status:'Active',type:'RFP',number:'1204426',description:'No posted',closingdate:'2099-11-23T00:00:00.000',department:'Police'},SLUG),null);
  assert.equal(S.detailId('1204426',SLUG),'1204426');
  assert.throws(()=>S.detailId('1204426x',SLUG),e=>e.status===400);
@@ -37,7 +40,7 @@ test('montgomery normalization links every result to the county search page, acc
 test('montgomery search filters past notices, matches keyword across title, department and solicitation number, pages, caches, and admits under the socrata kind',async()=>{
  const h=fixtureHarness(),s=h.state;
  try{
-  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,3);assert.equal(first.total,3);assert.equal(first.cached,false);assert.match(first.notice,/county solicitation search page/);assert.equal(s.calls.length,1);
+  const first=await S.search(h.c,h.e,{},SLUG);assert.equal(first.items.length,3);assert.equal(first.total,3);assert.equal(first.items.find(x=>x.id==='1204432'),undefined,'the undated 2022 Montgomery notice must not be listed as active');assert.equal(first.cached,false);assert.match(first.notice,/county solicitation search page/);assert.equal(s.calls.length,1);
   const second=await S.search(h.c,h.e,{},SLUG);assert.equal(second.cached,true);assert.equal(s.calls.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'training guns'},SLUG)).items.length,1);
   assert.equal((await S.search(h.c,h.e,{keyword:'1204426'},SLUG)).items.length,1);
