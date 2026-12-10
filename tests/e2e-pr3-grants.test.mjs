@@ -270,6 +270,11 @@ test('#19 knowledge base loads the team list on open, and offers a repair for de
  assert.ok(src.includes('answerRepair'),'no dead-citation repair call in knowledge.mjs');
  assert.ok(src.includes('Remove unavailable citations'),'no repair button for answers with an unavailable source');
 });
+test('#9 kb_answer_repair drops citations only for dead sources, never for live ones (closer fix)',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261209080000_kb_answer_repair.sql',import.meta.url),'utf8');
+ assert.ok(sql.includes("d.status in ('Archived','Failed')"),'repair must drop citations only for Archived/Failed documents');
+ assert.ok(!sql.includes("d.status <> 'Ready'"),'repair must not treat Uploaded/Pending/Processing documents as dead');
+});
 test('#14 My Account has a notification preferences section',()=>{
  const src=readFileSync(new URL('../auth.html',import.meta.url),'utf8');
  assert.ok(src.includes('id="notificationPrefs"'),'no notification preferences section in auth.html');

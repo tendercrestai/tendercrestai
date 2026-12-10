@@ -1298,7 +1298,17 @@ function sendWizard(parent,s){
    const list=node('div');c.append(list);
    const drawRows=()=>{list.replaceChildren();wiz.recipients.forEach((r,i)=>{const row=node('div');const name=field(row,'Name');name.value=r.name;name.oninput=()=>{r.name=name.value;};const email=field(row,'Email','email');email.value=r.email;email.oninput=()=>{r.email=email.value;};const sign=node('label');const box=node('input');box.type='checkbox';box.checked=r.signRequired;box.onchange=()=>{r.signRequired=box.checked;};sign.append(box,node('span',' Required to sign'));row.append(sign);const order=field(row,'Signing order (0 signs first)','number');order.value=String(r.signOrder);order.oninput=()=>{r.signOrder=Math.max(0,Math.floor(Number(order.value)||0));};row.append(node('small','Number recipients in signing order; 0 signs first. Leave 0 when no signing order is needed.'));if(wiz.recipients.length>1)row.append(button('Remove',()=>{wiz.recipients.splice(i,1);wiz.error='';draw();},true));list.append(row);});};
    drawRows();
-   c.append(button('Add recipient',()=>{wiz.recipients.push({name:'',email:'',signRequired:false,signOrder:0});drawRows();},true));
+   c.append(button('Add recipient',()=>{
+    // Closer fix (Dec 9, 2026, E2E M1 root cause): "Add recipient" used
+    // to append a blank row unconditionally, so every click stacked
+    // another blank row that then blocked "Next: email". Only append
+    // when the last row already has a name or an email; when the last
+    // row is still blank, move focus to its Name field instead, so the
+    // click still does something useful. The empty-row filter on Next
+    // stays as defence in depth.
+    const lastRow=wiz.recipients[wiz.recipients.length-1];
+    if(lastRow&&!lastRow.name.trim()&&!lastRow.email.trim()){drawRows();const rows=list.children;const rowEl=rows[rows.length-1];const nameInput=rowEl&&rowEl.querySelector('input[type="text"]');if(nameInput)nameInput.focus();return;}
+    wiz.recipients.push({name:'',email:'',signRequired:false,signOrder:0});drawRows();},true));
    c.append(button('Next: email',()=>{
     // PR2 M1 (Dec 9, 2026): "Add recipient" used to append a blank row
     // that then blocked "Next: email" with "Recipient 2 needs a name and

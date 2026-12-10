@@ -131,6 +131,8 @@ test("dashboard loaders run on first load, wizard drops empty rows, single revie
   assert.ok(js.includes("void loadTemplates();void loadContentLibrary();void loadApprovalInbox();"), "B2: templates/library/approvals must load on init");
   assert.ok(js.includes("wiz.recipients=wiz.recipients.filter(r=>r.name.trim()||r.email.trim());"), "M1: empty recipient rows must be dropped before validation");
   assert.ok(js.includes("wiz.recipients.splice(i,1);wiz.error='';draw();"), "M1: removing a row must clear the stale error");
+  assert.ok(js.includes("if(lastRow&&!lastRow.name.trim()&&!lastRow.email.trim()){drawRows();"), "M1 root cause (closer fix): Add recipient must not append a blank row while the last row is still blank");
+  assert.ok(js.includes("rowEl.querySelector('input[type=\"text\"]')"), "M1 root cause (closer fix): a blocked Add click must focus the blank row's Name field");
   assert.ok(js.includes("form(c,'Review requirement'"), "M4: one Review requirement form per requirement");
   assert.ok(!js.includes("form(c,'Human compliance decision'"), "M4: the old per-requirement compliance form must be gone");
   assert.ok(!js.includes("form(c,'Assess evidence coverage'"), "M4: the old coverage form must be gone");
