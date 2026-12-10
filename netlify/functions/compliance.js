@@ -45,7 +45,11 @@ async function workspace(config, token, user, id) {
   return { analysis: { id: a.id, fingerprint: a.fingerprint, status: a.status,
     documents: a.documents, facts: a.facts, warnings: a.warnings,
     processed: a.cursor, total_chunks: a.chunks.length, attempts: a.attempts,
-    error_code: a.error_code, processing_until: a.lease_until, created_at: a.created_at },
+    error_code: a.error_code, processing_until: a.lease_until, created_at: a.created_at,
+    // Marks a free-shredder analysis saved to the workspace, so import
+    // skips the Knowledge Library source-file copy (there are no
+    // kb_documents for it). Paid analyses carry no marker.
+    engine_version: a.engine_version || null },
     requirements, similar_pairs: similarPairs(requirements) };
 }
 function validateReview(changes) {

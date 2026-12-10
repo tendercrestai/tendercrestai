@@ -718,3 +718,40 @@ export function auditSummary(findings, requirements, sections) {
   }
   return {total: list.length, distinct: groups.length, bySeverity, byType};
 }
+// Format a date-only value (YYYY-MM-DD) as a local calendar date. A
+// date-only ISO string parses as UTC midnight, so toLocaleDateString()
+// renders it one day earlier in US timezones (2027-01-01 becomes
+// 12/31/2026 in America/Los_Angeles). Parsing the parts as a local date
+// keeps the displayed day the stored day. Other values fall back to the
+// previous Date-parse behaviour.
+export function formatLocalDate(value) {
+  if (typeof value !== "string") return String(value ?? "Not supplied");
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
+}
+// Sentence-shred re-run message: report what changed between the shred
+// before the re-run and the shred after it, so "Break into requirements
+// again" visibly reports its result instead of a bare "saved".
+export function shredRerunMessage(before, after) {
+  const describe = (c) => c ? (c.total + " sentences, " + c.requirements + " requirements, " + (c.linked ?? 0) + " linked") : "no previous shred";
+  if (!after) return "Sentence shred saved: " + describe(before) + ".";
+  if (!before) return "Sentence shred saved: " + describe(after) + ".";
+  const changed = before.total !== after.total || before.requirements !== after.requirements || (before.linked ?? 0) !== (after.linked ?? 0);
+  if (!changed) return "Sentence shred re-run: no changes (" + describe(after) + ").";
+  return "Sentence shred re-run: " + describe(after) + " (was " + describe(before) + ").";
+}
+// My Grants board progress line: prefer the readiness summary (evidence
+// accepted + sections drafted move it) over the pipeline-task count,
+// which stays 0 until the user manually adds pipeline tasks.
+export function boardProgressLine(progress, pipeline) {
+  if (progress && Number.isSafeInteger(progress.done) && Number.isSafeInteger(progress.total)) {
+    return progress.done + " of " + progress.total + " readiness items done";
+  }
+  const pl = pipeline || {done: 0, total: 0};
+  return pl.done + " of " + pl.total + " done";
+}

@@ -73,6 +73,91 @@ function sourceUnits(segment) {
   }
   flush(); return units;
 }
+// Atomic splitting: one sentence can bundle several distinct obligations
+// ("Requirements: 5+ years of experience; 2 staff holding Security+; a
+// SOC 2 report; ... pricing; 3 references; ...") or several scored
+// criteria ("Technical approach 40 points, experience 30 points, ...").
+// A model that selects the sentence selects one requirement, so the shred
+// undercounts and the evaluation weights never attach (each criterion must
+// carry exactly one weight). Splitting a sentence into its atomic items
+// before the catalog is built — and again when a model-selected quote is
+// validated — keeps one row per obligation. The split only fires when
+// every part is recognisable as an item, so ordinary sentences are
+// untouched.
+const SECTION_LABEL_STRIP = /^(?:evaluation|requirements?|scope|background|eligibility|activities|criteria|deliverables|instructions)\s*:\s*/i;
+const ITEM_MARKER = /^(?:\(\d+\)|\d+[.)]|[a-z][.)])\s/;
+const LEAD_IN = /^[^:]{1,80}:\s*$/;
+function splitAtomicItems(sentence) {
+  const text = String(sentence || "").trim();
+  if (!text) return { parts: [text], kind: null };
+  // Evaluation criteria: comma-separated parts, each carrying its own weight.
+  if (/evaluat|scor/i.test(text)) {
+    // Strip a leading "Evaluation ...:" lead-in, including a points total
+    // ("Evaluation criteria (100 points total):"), so the total is never
+    // mistaken for a criterion's own weight.
+    const body = text.replace(/^(?:evaluation|scoring|criteria)[^:]{0,60}:\s*/i, "");
+    let parts = body.split(/,\s*/).map(p => p.trim()).filter(Boolean);
+    // A criterion name followed by a bare weight ("Organizational
+    // capacity and experience, 25 points.") is one criterion: merge them.
+    const merged = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i], next = parts[i + 1];
+      if (!WEIGHT_RE.test(p) && next && /^\d+(?:\.\d+)?\s*(?:%|points?)\.?$/.test(next)) { merged.push(p + ", " + next); i++; }
+      else merged.push(p);
+    }
+    parts = merged;
+    if (parts.length >= 2 && parts.every(p => /\b\d+(?:\.\d+)?\s*(?:%|points?\b)/i.test(p))) return { parts, kind: "evaluation" };
+  }
+  // Numbered items: "(1) ... (2) ..." or "1. ... 2. ...". A leading label
+  // ("Scope:") or lead-in clause is dropped; the items are the rows.
+  const numbered = text.split(/(?=\(\d+\)\s)|(?<=\s)(?=\d+[.)]\s)/).map(s => s.trim()).filter(Boolean);
+  if (numbered.length >= 2) {
+    const items = numbered.filter(p => ITEM_MARKER.test(p)).map(p => p.replace(/;\s*$/, ""));
+    const leadIns = numbered.filter(p => !ITEM_MARKER.test(p) && (LEAD_IN.test(p) || /:\s*$/.test(p)));
+    if (items.length >= 2 && items.length + leadIns.length === numbered.length) return { parts: items, kind: "numbered" };
+  }
+  // Semicolon-separated clauses: each clause is usually one obligation.
+  if ((text.match(/;/g) || []).length >= 2) {
+    const parts = text.split(/;\s*/).map((p, i) => (i === 0 ? p.replace(SECTION_LABEL_STRIP, "") : p).trim()).filter(p => p.length >= 3);
+    if (parts.length >= 2) return { parts, kind: "semicolon" };
+  }
+  return { parts: [text], kind: null };
+}
+const WEIGHT_RE = /\b\d+(?:\.\d+)?\s*(?:%|points?\b)/;
+// The first weight in a quote, preferring one outside parentheses: a
+// points total in parens ("Evaluation criteria (100 points total):
+// Organizational capacity and experience, 25 points.") is not the
+// criterion's own weight, and attaching it would misstate the score.
+function weightOf(text) {
+  const t = String(text || "");
+  const matches = [...t.matchAll(new RegExp(WEIGHT_RE.source, "g"))];
+  if (!matches.length) return null;
+  const outside = matches.filter(m => { const before = t.slice(0, m.index); return before.lastIndexOf("(") <= before.lastIndexOf(")"); });
+  return (outside.length ? outside[0] : matches[0])[0];
+}
+// Section hint for an excerpt: segments from pasted text carry no
+// section, but the source paragraph is usually labelled ("Scope:",
+// "Background:", "Eligible activities:"). The label at the start of the
+// excerpt itself, or the last label before the excerpt in the segment
+// text, is the hint. Used by the synthesis backstop and the sentence
+// shred so numbered items and background facts are recognised even
+// when the segment has no stored section.
+const SECTION_LABEL_RE = /([A-Z][A-Za-z0-9 &/()\-]{1,50}):\s/g;
+// A label is a section label only when it names a document section
+// ("Scope:", "Eligible activities:"). A topic label inside an item
+// ("(3) Cybersecurity: endpoint protection...") is not one, so it must
+// not become the hint for the items after it.
+const KNOWN_SECTION_LABEL = /^(background|scope|requirements?|evaluation|eligibility|eligible activities|application contents|instructions|criteria|deliverables|activities|specifications|reporting|other requirements|program description|funding|award information|submission|proposal|timeline|budget|qualifications)\b/i;
+function sectionHint(segmentText, excerptText) {
+  const excerpt = String(excerptText || "");
+  const atStart = excerpt.match(/^([A-Z][A-Za-z0-9 &/()\-]{1,50}):\s/);
+  if (atStart && KNOWN_SECTION_LABEL.test(atStart[1])) return atStart[1];
+  const text = normalize(String(segmentText || ""));
+  const pos = text.indexOf(normalize(excerpt));
+  const before = pos >= 0 ? text.slice(0, pos) : text;
+  const labels = [...before.matchAll(SECTION_LABEL_RE)].map((m) => m[1]).filter((label) => KNOWN_SECTION_LABEL.test(label));
+  return labels.length ? labels[labels.length - 1] : "";
+}
 function excerptCatalog(segments) {
   const excerpts = [];
   const splitter = new Intl.Segmenter("en", { granularity: "sentence" });
@@ -95,7 +180,15 @@ function excerptCatalog(segments) {
       } else sentences.push({segment_id: segment.id, text: sentence, merged: false});
     }
   }
-  for (const {segment_id, text: sentence} of sentences) {
+  // Split multi-item sentences into atomic excerpts (see splitAtomicItems):
+  // one catalog entry per obligation, so a model selection cannot merge a
+  // whole paragraph of requirements into a single row.
+  const atomic = [];
+  for (const s of sentences) {
+    const { parts, kind } = splitAtomicItems(s.text);
+    for (const part of parts) atomic.push({ segment_id: s.segment_id, text: part, merged: s.merged, atomic: kind });
+  }
+  for (const {segment_id, text: sentence, atomic: atomicKind} of atomic) {
     // Preserve all bytes of long sentences, but flag fragment classification as uncertain.
     for (let offset = 0; offset < sentence.length; offset += 3000) {
       const quote = sentence.slice(offset, offset + 3000), id = "e" + excerpts.length;
@@ -109,8 +202,14 @@ function excerptCatalog(segments) {
       const colon = quote.indexOf(":");
       if (colon >= 0) add(quote.slice(colon + 1).trim().replace(/\.$/, ""), "text");
       for (const match of quote.matchAll(/\b(?:UTC|GMT|[ECMP][SD]T)\b/g)) add(match[0], "timezone");
-      for (const match of quote.matchAll(/\b\d+(?:\.\d+)?\s*(?:%|points?\b)/g)) add(match[0], "weight");
-      excerpts.push({ id, segment_id, text: quote, fragmented: sentence.length > 3000, options });
+      // Weight options prefer weights outside parentheses (see weightOf):
+      // a "(100 points total)" parenthetical must not become a weight
+      // option, or the single-weight rule would see two weights and
+      // attach neither.
+      const weightMatches = [...quote.matchAll(new RegExp(WEIGHT_RE.source, "g"))];
+      const outsideWeights = weightMatches.filter(m => { const before = quote.slice(0, m.index); return before.lastIndexOf("(") <= before.lastIndexOf(")"); });
+      for (const match of outsideWeights.length ? outsideWeights : weightMatches) add(match[0], "weight");
+      excerpts.push({ id, segment_id, text: quote, fragmented: sentence.length > 3000, atomic: atomicKind, options });
     }
   }
   return excerpts;
@@ -137,7 +236,10 @@ function resolveReferences(output, catalog) {
   // These are literal source facts, not model-generated scoring or inferred timezones.
   for (const excerpt of catalog) {
     const weights = excerpt.options.filter(o => o.kind === "weight");
-    if (weights.length === 1 && /evaluat|scor|weight|points/i.test(excerpt.text)) {
+    // A threshold ("Applications scoring below 70 points will not be
+    // considered") is not a scored criterion: its points are a cutoff,
+    // not a weight to attach.
+    if (weights.length === 1 && /evaluat|scor|weight|points/i.test(excerpt.text) && !/\b(below|above|at least|at most|minimum|maximum|threshold|cutoff)\b/i.test(excerpt.text)) {
       const existing = resolved.requirements.find(r => r.segment_id === excerpt.segment_id && r.quote === excerpt.text);
       if (existing) { existing.category = "Evaluation"; existing.weight = weights[0].value; }
       else resolved.requirements.push({ segment_id: excerpt.segment_id, quote: excerpt.text,
@@ -265,11 +367,121 @@ function dropRequirementReason(quote, weight) {
   if (words.length < 3) return "fragment";
   return null;
 }
+// Backstop for model omissions: a model that selects only part of a
+// document drops obligations the workspace then never shows (a scope item,
+// a deadline, an eligibility clause). Excerpts that state one of those
+// structural omissions and are not already covered by a kept requirement
+// or a fact are synthesised into a requirement, guarded by the same drop
+// rules that filter model rows — fragments, buyer-side statements and
+// optional wording never become requirements. Plain modal sentences are
+// the model's job and are deliberately not synthesised: the model selects
+// them, and synthesising them would duplicate what it already returns.
+// Semicolon-clause parts start with a lowercase letter ("at least 2 staff
+// holding..."), so the continuation-fragment rule is waived for them only.
+const SCOPE_SECTIONS = /scope|requirement|eligib|deliverab|activit|specificat|evaluation|criteria/i;
+const IMPERATIVE_START = /^(?:\d+[.)]\s*|\(\d+\)\s*)?(?:submit|provide|furnish|include|attach|deliver|demonstrate|maintain|obtain|ensure|comply with|complete|prepare|present|supply|file|upload)\b/i;
+const DUE_DATE_RE = /\b(?:due|deadline|submit(?:ted)? by|closing date)\b/i;
+const DATE_TOKEN_RE = /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\b/i;
+function synthesizedCategory(text, section) {
+  const t = String(text || "");
+  if (DUE_DATE_RE.test(t) && DATE_TOKEN_RE.test(t)) return "Submission";
+  const w = weightOf(t);
+  if (w && /evaluat|scor|weight|points/i.test(t)) return "Evaluation";
+  if (/\b(eligib\w*|experience|certification|references?|qualified|qualifications|years of)\b/i.test(t)) return "Eligibility";
+  if (/\b(pric|pricing|cost|fee|payment|budget|invoice)\b/i.test(t)) return "Financial";
+  if (/\b(contract|liability|indemnif|warranty|termination|insurance)\b/i.test(t)) return "Legal";
+  if (/\b(attach|appendix|exhibit)\b/i.test(t)) return "Attachment";
+  if (/\b(cyber|network|monitor|software|hardware|system|endpoint|patch|support|help desk|service level|uptime|technician|disaster recovery)\b/i.test(t)) return "Technical";
+  if (/scope/i.test(section || "")) return "Technical";
+  if (/requirement|eligib/i.test(section || "")) return "Eligibility";
+  return "Other";
+}
+function synthesizedMandatory(text) {
+  const t = String(text || "");
+  if (/\b(not required|not mandatory|optional|may submit|may provide)\b/i.test(t)) return "No";
+  if (/\b(if|unless|except|may be required)\b/i.test(t)) return "Unclear";
+  if (/\b(shall|must|required|mandatory)\b/i.test(t) || IMPERATIVE_START.test(t.trim()) || (DUE_DATE_RE.test(t) && DATE_TOKEN_RE.test(t))) return "Yes";
+  return "Unclear";
+}
+function synthesizeMissing(kept, facts, segments, documents) {
+  const catalog = excerptCatalog(segments);
+  const segById = new Map(segments.map(s => [s.id, s]));
+  const covered = text => {
+    const n = normalize(text);
+    return kept.some(r => normalize(r.requirement).includes(n) || (r.sources || []).some(s => normalize(s.quote).includes(n)));
+  };
+  const out = [];
+  for (const excerpt of catalog) {
+    if (kept.length + out.length >= 80) break;
+    const text = excerpt.text.trim();
+    if (!text || covered(text)) continue;
+    const seg = segById.get(excerpt.segment_id) || {};
+    const section = seg.section || sectionHint(seg.text, text);
+    const isDueDate = DUE_DATE_RE.test(text) && DATE_TOKEN_RE.test(text);
+    const isNumbered = ITEM_MARKER.test(text) && SCOPE_SECTIONS.test(section);
+    const isEligibility = /\beligib\w*\b/i.test(text);
+    const kind = isDueDate ? "due-date" : isNumbered ? "numbered" : excerpt.atomic === "semicolon" ? "semicolon" : isEligibility ? "eligibility" : null;
+    if (!kind) continue;
+    if (/background/i.test(section) && kind !== "due-date") continue;
+    // A deadline already captured as a fact (any fact whose source is this
+    // excerpt, or whose value carries the same date) is not duplicated as
+    // a requirement; a questions deadline or a proposals-due line with no
+    // fact still becomes a requirement, so it is not lost.
+    if (kind === "due-date") {
+      const dateValue = (text.match(DATE_TOKEN_RE) || [])[0];
+      if (facts.some(f => (f.source && normalize(f.source.quote) === normalize(text)) || (dateValue && normalize(f.value).includes(normalize(dateValue))))) continue;
+    }
+    const reason = dropRequirementReason(text, weightOf(text));
+    if (reason && !(kind === "semicolon" && reason === "continuation-fragment")) continue;
+    const category = synthesizedCategory(text, section);
+    const mandatory = synthesizedMandatory(text);
+    let source;
+    try { source = sourceFor({ segment_id: excerpt.segment_id, quote: text }, segments, documents); } catch { continue; }
+    out.push({ requirement: text, fingerprint: fingerprint(text), category, mandatory,
+      evaluation_weight: category === "Evaluation" ? weightOf(text) : null,
+      sources: [source], sourceNeedsReview: sourceNeedsReview(source, text),
+      uncertain: mandatory === "Unclear", status: "Needs Review",
+      evidence: "", evidence_reference: "", response_owner: "", comments: "",
+      recommendation: category === "Attachment" ? "Verify the required attachment is present and current."
+        : "Provide source-backed company evidence and have a reviewer assess this requirement." });
+  }
+  return out;
+}
+function synthesizeBackgroundFacts(baseFacts, segments, documents) {
+  const extra = [];
+  const has = (type, value) => [...baseFacts, ...extra].some(f => f.type === type && normalize(f.value) === normalize(value));
+  for (const segment of segments) {
+    for (const line of sourceUnits(segment)) for (const sentence of line.split(/(?<=[.!?])\s+/)) {
+      const s = sentence.trim();
+      if (!s || s.length < 20 || !/\d/.test(s)) continue;
+      if (!/background/i.test(segment.section || sectionHint(segment.text, s))) continue;
+      if (!/\b(staff|sites?|years?|starting|starts|period|duration|locations?|employees)\b/i.test(s)) continue;
+      // The fact value drops the leading section label ("Background: ")
+      // so it reads as the scope statement, not the label.
+      const value = s.replace(/^[A-Z][A-Za-z0-9 &/()\-]{1,50}:\s/, "");
+      if (has("Scope of Work", value)) continue;
+      if (baseFacts.length + extra.length >= 40) return extra;
+      try { extra.push({ type: "Scope of Work", value, source: sourceFor({ segment_id: segment.id, quote: s }, segments, documents) }); } catch { /* sentence is not citable as written */ }
+    }
+  }
+  // A submission deadline the model omitted is still a fact, but only when
+  // the statement is about the proposal/submission/application itself — a
+  // questions deadline is a requirement, not the submission deadline.
+  for (const excerpt of excerptCatalog(segments)) {
+    const text = excerpt.text.trim();
+    if (!DUE_DATE_RE.test(text) || !DATE_TOKEN_RE.test(text) || !/proposals?|submission|response|application|closing/i.test(text)) continue;
+    const value = (text.match(DATE_TOKEN_RE) || [])[0];
+    if (!value || !validDeadline(value) || has("Submission Deadline", value)) continue;
+    if (baseFacts.length + extra.length >= 40) return extra;
+    try { extra.push({ type: "Submission Deadline", value, source: sourceFor({ segment_id: excerpt.segment_id, quote: text }, segments, documents) }); } catch { /* not citable as written */ }
+  }
+  return extra;
+}
 function validateOutput(output, segments, documents) {
   if (!exactKeys(output, ["requirements", "facts"]) ||
       !Array.isArray(output.requirements) || output.requirements.length > 80 ||
       !Array.isArray(output.facts) || output.facts.length > 40) invalid();
-  const requirements = output.requirements.map(row => {
+  const mappedRequirements = output.requirements.map(row => {
     if (!exactKeys(row, ["segment_id", "quote", "category", "mandatory", "weight", "uncertain"]) ||
         !CATEGORIES.includes(row.category) || !["Yes", "No", "Unclear"].includes(row.mandatory) ||
         typeof row.uncertain !== "boolean" ||
@@ -310,6 +522,21 @@ function validateOutput(output, segments, documents) {
       recommendation: row.category === "Attachment" ? "Verify the required attachment is present and current."
         : "Provide source-backed company evidence and have a reviewer assess this requirement." };
   });
+  // A model-selected quote that bundles several items becomes one row per
+  // item (see splitAtomicItems). Evaluation parts carry their own weight.
+  const requirements = mappedRequirements.flatMap(r => {
+    const { parts } = splitAtomicItems(r.requirement);
+    if (parts.length === 1) return [r];
+    return parts.filter(p => distinctiveWords(p).length > 0).map(p => {
+      const weight = weightOf(p);
+      const isEvaluation = weight !== null && /evaluat|scor|weight|points|%/i.test(p);
+      return { ...r, requirement: p, fingerprint: fingerprint(p),
+        category: isEvaluation ? "Evaluation" : r.category,
+        mandatory: isEvaluation ? "Unclear" : r.mandatory,
+        evaluation_weight: isEvaluation ? weight : null,
+        sourceNeedsReview: sourceNeedsReview(r.sources[0], p) };
+    });
+  });
   const facts = output.facts.map(row => {
     if (!exactKeys(row, ["type", "value", "segment_id", "quote"]) ||
         !FACTS.includes(row.type) || !text(row.value) ||
@@ -321,12 +548,36 @@ function validateOutput(output, segments, documents) {
   // Fragments and buyer-side statements are dropped by the same rule (see
   // dropRequirementReason); the drop is recorded, not silent.
   const dropped = [];
+  // Atomic parts start with a lowercase letter ("at least 2 staff
+  // holding...", "experience and references 30 points"), so the
+  // continuation-fragment rule would drop every one of them. The catalog
+  // split them into separate excerpts, so they are clauses, not line-wrap
+  // continuations: the rule is waived for catalog atomic parts only.
+  const atomicParts = new Set(excerptCatalog(segments).filter(e => e.atomic).map(e => normalize(e.text)));
   const keptRequirements = requirements.filter(r => {
     const reason = dropRequirementReason(r.requirement, r.evaluation_weight);
+    if (reason === "continuation-fragment" && atomicParts.has(normalize(r.requirement))) return true;
     if (reason) dropped.push({ quote: r.requirement, reason });
     return !reason;
   });
-  return { requirements: keptRequirements, dropped, facts: facts.filter(f => f.type !== "Submission Deadline" || validDeadline(f.value)) };
+  const baseFacts = facts.filter(f => f.type !== "Submission Deadline" || validDeadline(f.value));
+  // Synthesise obligations the model omitted, then restore document order:
+  // draft sections are built from requirements order, so a shuffled model
+  // selection would otherwise shuffle the draft. The due-date skip inside
+  // uses the unfiltered facts: a deadline fact whose value does not parse
+  // as a date is dropped from the facts list, but it still proves the
+  // deadline was captured and must not be duplicated as a requirement.
+  const allRequirements = [...keptRequirements, ...synthesizeMissing(keptRequirements, facts, segments, documents)];
+  const segIndex = new Map(segments.map((s, i) => [s.id, i]));
+  const positionOf = r => {
+    const src = r.sources && r.sources[0];
+    const seg = segments.find(s => s.id === (src && src.segment_id));
+    if (!seg) return [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+    const pos = normalize(seg.text).indexOf(normalize(r.requirement));
+    return [segIndex.get(seg.id) ?? Number.MAX_SAFE_INTEGER, pos < 0 ? Number.MAX_SAFE_INTEGER : pos];
+  };
+  allRequirements.sort((a, b) => { const [ai, ap] = positionOf(a), [bi, bp] = positionOf(b); return ai - bi || ap - bp; });
+  return { requirements: allRequirements, dropped, facts: [...baseFacts, ...synthesizeBackgroundFacts(baseFacts, segments, documents)] };
 }
 function deduplicate(rows) {
   const merged = new Map();
@@ -394,4 +645,4 @@ async function analyzeChunk(segments, documents, fetcher = fetch, options = {}) 
     estimatedCostUSD: validated.estimatedCostUSD }));
   return validated;
 }
-module.exports = { schema, SYSTEM, GRANT_SYSTEM, validateOutput, deduplicate, fingerprint, normalize, similarPairs, SIMILAR_PAIRS_MAX_ROWS, analyzeChunk, excerptCatalog, resolveReferences, usageTokens, estimateCostUSD, modelPrices, validDeadline, FACTS, CATEGORIES, distinctiveWords, citationMatch, sectionLooksLikeFragment, quoteLooksLikeFragment, sourceNeedsReview, dropRequirementReason };
+module.exports = { schema, SYSTEM, GRANT_SYSTEM, validateOutput, deduplicate, fingerprint, normalize, similarPairs, SIMILAR_PAIRS_MAX_ROWS, analyzeChunk, excerptCatalog, resolveReferences, usageTokens, estimateCostUSD, modelPrices, validDeadline, FACTS, CATEGORIES, distinctiveWords, citationMatch, sectionLooksLikeFragment, quoteLooksLikeFragment, sourceNeedsReview, dropRequirementReason, sectionHint, splitAtomicItems };

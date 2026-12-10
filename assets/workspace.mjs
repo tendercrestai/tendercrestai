@@ -4,7 +4,7 @@ import {identifyUsage} from './analytics.mjs';
 import {enhancementUI} from './customer-workspace.mjs';
 import {uploadRfp} from './private-rfp-upload.mjs';
 import {filterReadinessItems,readinessStatusLabels,readinessKindLabels,requiredForms} from './readiness-model.mjs';
-import {createActionQueue,truncate,isNeedsInputOnly,draftNoTextMessage,partitionJobs,dedupeDraftJobs,matchEvidenceOutcome,matchEvidenceMessage,evidenceSupportValue,matchOutcomeSurvivesTabChange,countText,formatFileSize,formatWarningReview,checklistCountsLine,formatActivityDate,shortId,sourceLineText,searchListItems,paginateList,pageRangeText,readableBlocker,blockerSearchText,blockerBreakdownLine,memberLabel,sourceNeedsReview,sourceReviewNote,requirementSourceNeedsReview,mergeablePairs,pipelineCountdown,nextPipelineTask,PIPELINE_TASK_TYPES,pipelineTaskType,buildGrantsCsv,ANSWER_CATEGORIES,answerCategory} from './ui-helpers.mjs';
+import {createActionQueue,truncate,isNeedsInputOnly,draftNoTextMessage,partitionJobs,dedupeDraftJobs,matchEvidenceOutcome,matchEvidenceMessage,evidenceSupportValue,matchOutcomeSurvivesTabChange,countText,formatFileSize,formatWarningReview,checklistCountsLine,formatActivityDate,shortId,sourceLineText,searchListItems,paginateList,pageRangeText,readableBlocker,blockerSearchText,blockerBreakdownLine,memberLabel,sourceNeedsReview,sourceReviewNote,requirementSourceNeedsReview,mergeablePairs,pipelineCountdown,nextPipelineTask,PIPELINE_TASK_TYPES,pipelineTaskType,buildGrantsCsv,ANSWER_CATEGORIES,answerCategory,shredRerunMessage,boardProgressLine} from './ui-helpers.mjs';
 import {amendmentKindLabels,amendmentChangeTypeLabels,amendmentChangeStatusLabels,amendmentCounts} from './amendment-model.mjs';
 import {askConfirm} from './in-page-confirm.mjs';
 const $=id=>document.getElementById(id),node=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
@@ -162,8 +162,24 @@ async function projects(page=0){const data=await api({action:'list',page,query:p
 // by list paging, and it respects the organization filter. The stage
 // filter re-renders from the loaded grants without another fetch.
 // Contract (RFP) projects never appear here.
-let boardGrants=[],boardStage='',boardFiltered=[];
-async function loadGrantsBoard(){try{const grants=[];let page=0,more=true;while(more&&page<10){const data=await api({action:'list',page,...(orgFilter?{orgId:orgFilter}:{})});grants.push(...data.projects.filter(p=>p.grant));more=data.hasMore;page++;}boardGrants=grants;renderGrantsBoard();}catch(e){message('My Grants could not be loaded: '+e.message,true);}}
+let boardGrants=[],boardStage='',boardFiltered=[],boardProgress=new Map();
+const BOARD_PROGRESS_LIMIT=25;
+// Concurrent board loads share one in-flight request, keyed by the
+// organization filter so a filter change still starts a fresh load.
+// showProjects refreshes the board and awaits it in the same pass, so
+// without this the board would load twice per return to the dashboard.
+let boardLoad=null;
+async function loadGrantsBoard(){if(boardLoad&&boardLoad.filter===orgFilter)return boardLoad.promise;const promise=loadGrantsBoardInner().finally(()=>{if(boardLoad&&boardLoad.promise===promise)boardLoad=null;});boardLoad={filter:orgFilter,promise};return promise;}
+async function loadGrantsBoardInner(){try{const grants=[];let page=0,more=true;while(more&&page<10){const data=await api({action:'list',page,...(orgFilter?{orgId:orgFilter}:{})});grants.push(...data.projects.filter(p=>p.grant));more=data.hasMore;page++;}boardGrants=grants;
+ // Board progress (Dec 10, 2026): the pipeline-task count stays 0 until
+ // the user manually adds pipeline tasks, so a project with accepted
+ // evidence and a drafted section still read "0 of 0 done". The readiness
+ // summary moves with that work, so the board shows it instead, capped
+ // at 25 readiness calls per load with a task-count fallback beyond it.
+ boardProgress=new Map();
+ const results=await Promise.allSettled(grants.slice(0,BOARD_PROGRESS_LIMIT).map(async p=>{const r=await api({action:'readiness',projectId:p.id});return [p.id,r.readinessView&&r.readinessView.summary?{done:r.readinessView.summary.done,total:r.readinessView.summary.total}:null];}));
+ for(const x of results)if(x.status==='fulfilled'&&x.value[1])boardProgress.set(x.value[0],x.value[1]);
+ renderGrantsBoard();}catch(e){message('My Grants could not be loaded: '+e.message,true);}}
 // Saved searches (Feature 5): org-level Grants.gov searches, listed on
 // the dashboard with run, rename and delete. Run opens the feed with
 // the saved keyword; the daily alert email is sent by the scheduled
@@ -439,7 +455,7 @@ function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.r
    // Same fallback as the feed card: a failed dossier endpoint falls
    // back to a detail call so agency, ceiling, floor and eligibility
    // still render with history marked unavailable.
-   try{const det=await call('grants-opportunities',{action:'detail',notice:p.grantNotice});clearTimeout(progressTimer);renderBoardDossier(c,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});fb.remove();}catch(detailError){clearTimeout(progressTimer);fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}
+   try{const det=await call('grants-opportunities',{action:'detail',notice:p.grantNotice});clearTimeout(progressTimer);renderBoardDossier(c,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});fb.remove();}catch(detailError){clearTimeout(progressTimer);fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',boardProgressLine(boardProgress.get(p.id),pl)));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}
   host.append(col);
  }
 }
@@ -551,7 +567,13 @@ function dashboardHome(){
  try{saved=sessionStorage.getItem('tendercrest.dashboardHome');}catch{saved=null;}
  return saved==='grants'?'grants':'proposals';
 }
-function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadDashboardChecklist();loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
+// The board reload is awaited alongside the project list: deleteProject
+// awaits showProjects, and a fire-and-forget board load left the deleted
+// project visible until the next reload. loadGrantsBoard dedupes
+// in-flight requests, so the refresh call and the awaited call below
+// share one load. (Single-line function: the currently-open-label test
+// extracts this line verbatim.)
+function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadDashboardChecklist();loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return Promise.all([projects(),loadGrantsBoard()]).catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
 function unresolvedCard(parent){const items=view.unresolved||[];if(!items.length)return;const c=card(parent,'Unresolved traceability items ('+items.length+')');c.append(node('p','Unsupported statements stay visible here until evidence coverage is confirmed and the response is approved. Coverage and response approval are separate: a well-supported requirement can still have an unapproved response.'));for(const item of items.slice(0,10))c.append(node('p',item.stableId+' · '+truncate(item.text,120)+' · '+item.reasons.join('; ')));if(items.length>10)c.append(node('p','Showing 10 of '+items.length+'. Open the Requirements tab for the full list.'));}
@@ -888,19 +910,23 @@ function requirements(parent,s){if(!s.requirements.length){parent.append(node('p
 // deterministic across re-analyses.
 function sentenceShredPanel(parent,s,reqSearch,drawRequirements){
  const shred=s.sentenceShred||null;
+ // Re-run reporting (Dec 10, 2026): the re-break button used to message
+ // only "Sentence shred saved.", which showed nothing about what changed.
+ // The counts before and after the re-run are now compared and reported.
+ const rerunShred=async(beforeCounts)=>{await mutate('sentenceShred',{});render();const after=view&&view.project&&view.project.state.sentenceShred?view.project.state.sentenceShred.counts:null;message(shredRerunMessage(beforeCounts,after));};
  const c=card(parent,'Sentence-level compliance shred');
  c.append(node('p','A classification pass over the uploaded RFP: every sentence gets a row (page, sentence, Is Requirement yes/no, category, one-line justification). It classifies only; the requirement-to-answer mapping stays in the compliance matrix.'));
  if(!shred){
   // PR2 shred re-run nit (Dec 9, 2026): the first-run wording only
   // shows when there is nothing to re-run. Requirements without a shred
   // still get the re-run wording.
-  if(canWrite())c.append(button(s.requirements.length?'Break into requirements again':'Break into requirements',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
+  if(canWrite())c.append(button(s.requirements.length?'Break into requirements again':'Break into requirements',async()=>{await rerunShred(null);},true));
   else c.append(node('p','No shred yet. A writer can run it from this tab.'));
   return;
  }
  const counts=shred.counts||{};
  c.append(node('p','Shredded '+new Date(shred.at).toLocaleString()+' · '+(counts.total??shred.rows.length)+' sentences · '+(counts.requirements??'')+' requirements · '+(counts.nonRequirements??'')+' non-requirements · '+(counts.linked??'')+' linked to a requirement'+(shred.truncated?' · truncated at 2000 rows':'')));
- if(canWrite())c.append(button('Break into requirements again',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
+ if(canWrite())c.append(button('Break into requirements again',async()=>{await rerunShred(counts);},true));
  const search=field(c,'Search shred rows','search',shredQuery);
  const list=node('div');c.append(list);
  const draw=()=>{
@@ -1491,7 +1517,12 @@ if(ceiling!==null&&/^\d+(\.\d+)?$/.test(ceiling.trim())){const value=Number(ceil
 // never blocks project creation; the manual ceiling field on the
 // Pipeline card still works.
 if(/^\d{1,12}$/.test(notice||'')&&settingsFields.grantAwardCeiling===undefined){try{const det=await call('grants-opportunities',{action:'detail',notice});const value=det&&det.item&&det.item.awardCeiling;if(typeof value==='number'&&Number.isFinite(value)&&value>=0){settingsFields.grantAwardCeiling=value;linked=true;notes.push('Award ceiling saved to this grant project.');}}catch{/* Ceiling stays blank; see above. */}}
-if(linked)await mutate('settings',settingsFields);}if(/^\d{4}-\d{2}-\d{2}$/.test(deadline||'')&&!Number.isNaN(Date.parse(deadline+'T00:00:00Z'))&&new Date(deadline+'T00:00:00Z').toISOString().slice(0,10)===deadline&&view.project.state.grant){await mutate('pipeline',{status:'Considering',deadline,tasks:[]});notes.push('Close date '+deadline+' saved to this grant project.');}if(params.get('assistant')==='1'){let run=null;try{run=JSON.parse(sessionStorage.getItem('tendercrest.grantAssistantRun')||'null');}catch{run=null;}if(run&&typeof run.description==='string'&&run.description.trim()&&Array.isArray(run.matches)){await mutate('assistantRun',{description:run.description.trim(),answers:run.answers||{},matches:run.matches,projectName:(run.projectName||'').trim()||view.project.state.title});sessionStorage.removeItem('tendercrest.grantAssistantRun');notes.push('Assistant run saved on this project. Re-run it from the Grants.gov feed with edited answers.');}}// PR2 M17 (Dec 9, 2026): a new RFP project lands on the RFP tab (see
+if(linked)await mutate('settings',settingsFields);}if(/^\d{4}-\d{2}-\d{2}$/.test(deadline||'')&&!Number.isNaN(Date.parse(deadline+'T00:00:00Z'))&&new Date(deadline+'T00:00:00Z').toISOString().slice(0,10)===deadline&&view.project.state.grant){await mutate('pipeline',{status:'Considering',deadline,tasks:[]});notes.push('Close date '+deadline+' saved to this grant project.');}if(params.get('assistant')==='1'){let run=null;try{run=JSON.parse(sessionStorage.getItem('tendercrest.grantAssistantRun')||'null');}catch{run=null;}if(run&&typeof run.description==='string'&&run.description.trim()&&Array.isArray(run.matches)){await mutate('assistantRun',{description:run.description.trim(),answers:run.answers||{},matches:run.matches,projectName:(run.projectName||'').trim()||view.project.state.title});sessionStorage.removeItem('tendercrest.grantAssistantRun');notes.push('Assistant run saved on this project. Re-run it from the Grants.gov feed with edited answers.');}}
+// Feed "Break into requirements" landing (Dec 10, 2026): a grant project
+// created from the feed with the NOFO flag lands on the RFP tab, where
+// the NOFO upload lives, instead of an empty Proposal Studio.
+if(params.get('nofo')==='1'&&view.project.state.grant){tab='RFP';notes.push('Upload the full funding opportunity (NOFO) on the RFP tab to break it into requirements.');}
+// PR2 M17 (Dec 9, 2026): a new RFP project lands on the RFP tab (see
 // tab='RFP' above) with the guided next step stated, instead of an empty
 // Proposal Studio with no call to action.
 if(!view.project.state.grant)notes.push('Next step: upload your RFP on the RFP tab, then break it into requirements.');if(notes.length){render();message(notes.join(' '));}});};

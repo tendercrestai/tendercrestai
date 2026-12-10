@@ -1,6 +1,6 @@
 import {api,node}from './free-tools.mjs';
 import {askConfirm}from './in-page-confirm.mjs';
-import {truncateWord, nextPageDisabled, daysLeft} from './ui-helpers.mjs';
+import {truncateWord, nextPageDisabled, daysLeft, formatLocalDate} from './ui-helpers.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
 // Funder dossier (Feature 2): agency, award ceiling/floor and eligibility
@@ -34,7 +34,10 @@ function renderDossier(card,d){
  }
  card.append(panel);
 }
-function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
+// Posted and close dates are YYYY-MM-DD calendar dates: format them as
+// local dates, not UTC-midnight parses, so a Jan 1 close date never
+// renders as Dec 31 in US timezones (see formatLocalDate).
+function sourceDate(value){return formatLocalDate(value);}
 // The dossier is sequential (detail up to 10 s, then USAspending rounds
 // up to 20 s), so its worst case exceeds the default 25 s frontend
 // timeout: the dossier path gets 45 s. One retry on a transient 429
@@ -113,7 +116,13 @@ function applyGrantStartHrefs() {
   a.href = workspaceGrantUrl({id:a.dataset.notice||'',title:a.dataset.title||'',deadline:a.dataset.deadline||'',agency:a.dataset.agency||'',awardCeiling:a.dataset.ceiling!==undefined&&a.dataset.ceiling!==''?Number(a.dataset.ceiling):null});
  }
 }
-void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); if(value)void loadSavedSearchOrgs(); });
+function applyGrantBreakdownHrefs() {
+ if (signedIn !== true) return;
+ for (const a of document.querySelectorAll('.grant-breakdown')) {
+  a.href = workspaceGrantUrl({id:a.dataset.notice||'',title:a.dataset.title||'',deadline:a.dataset.deadline||'',agency:a.dataset.agency||'',awardCeiling:null}) + '&nofo=1';
+ }
+}
+void checkSignedIn().then((value) => { signedIn = value; applyGrantStartHrefs(); applyGrantBreakdownHrefs(); if(value)void loadSavedSearchOrgs(); });
 async function grantDestination(item) {
  const shred = '/tools/shredder?provider=grants&notice=' + encodeURIComponent(item.id);
  if (await checkSignedIn()) return workspaceGrantUrl(item);
@@ -128,7 +137,12 @@ function render(){
   if(left!==null)card.append(node('p',left<0?'Close date passed. Verify the current status on Grants.gov.':left===0?'Closes today.':left<=14?('Closing soon: '+left+(left===1?' day':' days')+' left.'):left+' days left.'));
   if(item.status==='forecasted')card.append(node('p','Forecasted: announced, not yet open. The full NOFO may not be published yet.'));
   card.append(node('p','Eligibility and award amounts are on the original grant page. Check them before drafting.'));
-  const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const breakdown=node('a','Break into requirements');breakdown.className='button secondary';breakdown.href='/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
+  const original=node('a','View original grant on Grants.gov');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';const breakdown=node('a','Break into requirements');breakdown.className='button secondary grant-breakdown';breakdown.dataset.notice=item.id;breakdown.dataset.title=item.title.slice(0,200);breakdown.dataset.deadline=item.deadline||'';breakdown.dataset.agency=item.agency&&item.agency!=='Agency not supplied'?item.agency:'';
+  // Signed in, the breakdown goes to the workspace with the grant
+  // pre-linked and the NOFO flag, so the customer lands on the RFP tab
+  // with the NOFO upload in front of them instead of a free shred of the
+  // synopsis. Signed out, it stays the free shredder link.
+  breakdown.href=signedIn===true?workspaceGrantUrl(item)+'&nofo=1':'/tools/shredder?provider=grants&notice='+encodeURIComponent(item.id);
   const start=grantStartLink(item,'Start a grant proposal');
   const amounts=node('button','Award amounts and eligibility');amounts.type='button';amounts.className='secondary';amounts.onclick=async()=>{amounts.disabled=true;amounts.textContent='Loading award details…';try{const d=await api({action:'detail',notice:item.id},'grants-opportunities');const ceiling=money(d.item.awardCeiling),floor=money(d.item.awardFloor);
   // Stash the feed-stated ceiling on the feed item so the Start link can
@@ -148,7 +162,12 @@ function render(){
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities on this page · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
 }
 async function search(){const current=++run;$('grants-status').textContent='Loading federal grant opportunities…';try{const d=await api({action:'search',keyword:$('grants-keyword').value.trim(),page},'grants-opportunities');if(current!==run)return;data=d;$('grants-status').textContent=d.items.length+' federal grant opportunities on page '+(page+1);render();}catch(error){if(current!==run)return;data=null;$('grants-notices').replaceChildren();$('grants-status').textContent=error.message;$('grants-source-status').textContent='No live grants data is shown. Use the official source, search federal contract opportunities, or paste a funding opportunity into the free shredder.';$('grants-previous').disabled=true;$('grants-next').disabled=true;}}
-$('grants-form').onsubmit=e=>{e.preventDefault();page=0;void search();};$('grants-sort').onchange=render;$('grants-previous').onclick=()=>{page--;void search();};$('grants-next').onclick=()=>{page++;void search();};
+$('grants-form').onsubmit=e=>{e.preventDefault();page=0;void search();};
+// Enter in the keyword field submits the search directly, so keyboard
+// submission works even if the form's native submit is ever intercepted.
+// Guarded: a stubbed DOM without addEventListener still loads the feed.
+const keywordEl=$('grants-keyword');if(keywordEl&&typeof keywordEl.addEventListener==='function')keywordEl.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();page=0;void search();}});
+$('grants-sort').onchange=render;$('grants-previous').onclick=()=>{page--;void search();};$('grants-next').onclick=()=>{page++;void search();};
 // A keyword in the URL (?keyword=...) starts the search: the homepage hero
 // search box links here with a GET form.
 const initialKeyword=new URLSearchParams(location.search).get('keyword');if(initialKeyword)$('grants-keyword').value=initialKeyword.slice(0,100);
@@ -286,7 +305,10 @@ $('assistant-save-project').onclick=async()=>{
   $('assistant-status').textContent='Could not save directly. Opening the workspace to choose an organization.';
  }
  try{sessionStorage.setItem('tendercrest.grantAssistantRun',JSON.stringify(assistantRun));}catch{/* Private mode: the workspace opens without the saved run. */}
- location.href='/workspace.html?grant=1&title='+encodeURIComponent(name.slice(0,200))+'&assistant=1';
+ // With a best match, the fallback prefill carries the opportunity
+ // (number, deadline, agency, ceiling) instead of only the title, so the
+ // project is created as a grant project with the opportunity linked.
+ location.href=best?workspaceGrantUrl(best)+'&assistant=1':'/workspace.html?grant=1&title='+encodeURIComponent(name.slice(0,200))+'&assistant=1';
 };
 
 // --- Saved searches and daily alerts (Feature 5) ---

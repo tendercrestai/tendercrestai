@@ -26,9 +26,9 @@
 // the same RFP can segment or extract differently (the known extraction
 // variance). Acceptance checks shape and correctness on a fixed sample,
 // not exact counts across runs.
-const {excerptCatalog, normalize} = require('./compliance-ai');
+const {excerptCatalog, normalize, sectionHint} = require('./compliance-ai');
 
-const SHRED_CATEGORIES = ['administrative', 'technical', 'management', 'financial', 'legal', 'operational'];
+const SHRED_CATEGORIES = ['administrative', 'technical', 'eligibility', 'management', 'financial', 'legal', 'operational'];
 const SHRED_MAX_ROWS = 2000;
 // A sentence the catalog split into 3000-character continuation chunks:
 // the catalog slices long sentences into exact 3000-character pieces,
@@ -56,6 +56,11 @@ const PLACEHOLDER = /^\s*(?:\[[^\]]*\]|\([^)]*\)|tbd|n\/a|none|—|-)?\s*$/i;
 const CATEGORY_KEYWORDS = {
   administrative: ['submission', 'submit', 'deadline', 'due date', 'format', 'page limit', 'copies', 'envelope', 'proposal submission', 'forms', 'signature', 'contact', 'questions', 'address', 'delivery instructions', 'packaging'],
   technical: ['technical', 'system', 'software', 'hardware', 'performance', 'specification', 'architecture', 'integration', 'cybersecurity', 'data', 'platform', 'functionality', 'uptime', 'service level', 'interface', 'database', 'network', 'cloud', 'hosting', 'saas', 'api'],
+  // Eligibility/qualifications: experience, certifications, references.
+  // "insurance" stays in legal only, so "Submit proof of insurance..."
+  // still classifies legal. "security+" cannot be a keyword (a word
+  // boundary never follows "+"), so it is covered by "certification".
+  eligibility: ['eligibility', 'eligible', 'experience', 'certification', 'certifications', 'references', 'reference', 'qualifications', 'qualified', 'years of experience', 'staff holding', 'cissp', 'soc 2', 'municipal'],
   management: ['staffing', 'personnel', 'project management', 'schedule', 'timeline', 'manager', 'team', 'organization', 'project plan', 'reporting', 'milestone', 'governance', 'key personnel', 'resume', 'experience'],
   financial: ['price', 'pricing', 'cost', 'fee', 'payment', 'invoice', 'budget', 'dollar', 'rate', 'compensation', 'financial', 'audit', 'billing', 'reimbursement', 'tax'],
   legal: ['contract', 'legal', 'liability', 'indemnify', 'indemnification', 'warranty', 'termination', 'dispute', 'governing law', 'clause', 'regulation', 'compliance with law', 'far', 'certification of', 'insurance'],
@@ -76,7 +81,7 @@ function categoryFor(sentence) {
   }
   return best || 'administrative';
 }
-function classifySentence(sentence) {
+function classifySentence(sentence, section) {
   const text = String(sentence || '').trim();
   if (!text || PLACEHOLDER.test(text) || text.replace(/[^A-Za-z]/g, '').length < 3) {
     return {isRequirement: false, category: 'administrative', justification: 'Blank or placeholder text states no obligation.'};
@@ -96,6 +101,13 @@ function classifySentence(sentence) {
   }
   if (CONDITIONAL_MARKERS.test(text) && /\b(shall|must|required|provide|submit|deliver|include)\b/i.test(text)) {
     return {isRequirement: true, category: categoryFor(text), justification: 'Conditional obligation; applies when the stated condition holds.'};
+  }
+  // A numbered item in a scope/requirements/deliverables/activities
+  // section is a scoped obligation even without a modal or imperative
+  // verb ("(2) 24x7 network monitoring and a 15-minute alert response
+  // time."). Without the section gate a numbered item is background.
+  if (/^(?:\(\d+\)|\d+[.)]|[a-z][.)])\s/.test(text) && /scope|requirement|eligib|deliverab|activit|specificat|evaluation|criteria/i.test(String(section || ''))) {
+    return {isRequirement: true, category: categoryFor(text), justification: 'Numbered item in the ' + String(section).trim() + ' section; states a scoped obligation.'};
   }
   return {isRequirement: false, category: categoryFor(text), justification: 'No obligation language; background description.'};
 }
@@ -141,8 +153,15 @@ function shredSentences(segments, documents, requirements) {
     const segment = byId.get(e.segment_id) || {};
     const sentence = String(e.text || '').trim();
     if (!sentence) continue;
-    const classified = classifySentence(sentence);
+    let classified = classifySentence(sentence, segment.section || sectionHint(segment.text, sentence));
     const link = linkRequirement(sentence, requirements);
+    // A row linked to a requirement restates that requirement, so the
+    // classification must agree with it: a linked "No" contradicts the
+    // requirement it points at. The flip names the requirement so the
+    // row stays auditable. Blank/placeholder text never flips.
+    if (link && !classified.isRequirement && !PLACEHOLDER.test(sentence)) {
+      classified = {isRequirement: true, category: classified.category, justification: 'Restates linked requirement ' + (link.stableId || link.requirementId) + '; states an obligation.'};
+    }
     rows.push({
       sentence,
       page: segment.page ?? null,
@@ -164,6 +183,7 @@ function shredSentences(segments, documents, requirements) {
     nonRequirements: rows.filter(r => !r.isRequirement).length,
     byCategory: Object.fromEntries(SHRED_CATEGORIES.map(c => [c, rows.filter(r => r.category === c).length])),
     linked: rows.filter(r => r.requirementId).length,
+    unlinkedRequirements: rows.filter(r => r.isRequirement && !r.requirementId).length,
   };
   return {rows, truncated, counts};
 }
