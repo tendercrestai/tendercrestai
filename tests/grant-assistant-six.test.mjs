@@ -863,6 +863,38 @@ test('feature 5: migration creates grant_saved_searches with the scope columns, 
  for(const fn of ['pw_grant_saved_search_list','pw_grant_saved_search_create','pw_grant_saved_search_rename','pw_grant_saved_search_delete','pw_grant_alert_target'])assert.match(sql,new RegExp('grant execute on function public\\.'+fn+'\\([^)]*\\) to service_role;'));
 });
 
+test('feature 5 fix: upgrade migration moves the old saved-searches schema to the new signatures',()=>{
+ const sql=readFileSync(new URL('../supabase/migrations/20261209070000_grant_saved_searches_upgrade.sql',import.meta.url),'utf8');
+ // Production already holds an older saved-searches table (id,
+ // org_id, user_id, name, query, filters, created_at, updated_at)
+ // with no keyword, last_run_at or last_seen_notice_ids, so
+ // 20261208030000 cannot apply there verbatim (CREATE TABLE fails
+ // 42P07). The upgrade adds the three columns if they are missing
+ // and backfills keyword from the old query column.
+ assert.match(sql,/alter table public\.grant_saved_searches/);
+ assert.match(sql,/add column if not exists keyword text not null default '' check \(length\(keyword\) <= 100\)/);
+ assert.match(sql,/add column if not exists last_run_at timestamptz/);
+ assert.match(sql,/add column if not exists last_seen_notice_ids jsonb not null default '\[\]' check \(jsonb_typeof\(last_seen_notice_ids\) = 'array'\)/);
+ // The backfill only runs where the old query column exists, so a
+ // fresh database (no query column) is a no-op, not an error.
+ assert.match(sql,/if exists \(select 1 from information_schema\.columns where table_schema = 'public' and table_name = 'grant_saved_searches' and column_name = 'query'\)/);
+ assert.match(sql,/update public\.grant_saved_searches set keyword = left\(coalesce\(query, ''\), 100\) where keyword = '';/);
+ // The five new-signature functions are created-or-replaced, so the
+ // file applies both on production (old schema) and on a fresh
+ // database (20261208030000 already created them).
+ for(const fn of ['pw_grant_saved_search_list\\(p_org uuid, p_user uuid\\)','pw_grant_saved_search_create\\(p_org uuid, p_user uuid, p_name text, p_keyword text, p_filters jsonb\\)','pw_grant_saved_search_rename\\(p_id uuid, p_org uuid, p_user uuid, p_name text\\)','pw_grant_saved_search_delete\\(p_id uuid, p_org uuid, p_user uuid\\)','pw_grant_alert_target\\(p_user uuid\\)'])assert.match(sql,new RegExp('create or replace function public\\.'+fn));
+ // The old-signature functions are dropped; nothing in the repo calls
+ // them (proposals.js calls only the new signatures). The old query
+ // and updated_at columns are left in place, never dropped.
+ assert.match(sql,/drop function if exists public\.pw_grant_saved_search_list\(uuid\);/);
+ assert.match(sql,/drop function if exists public\.pw_grant_saved_search_create\(uuid, text, text, jsonb\);/);
+ assert.match(sql,/drop function if exists public\.pw_grant_saved_search_rename\(uuid, text\);/);
+ assert.match(sql,/drop function if exists public\.pw_grant_saved_search_delete\(uuid\);/);
+ assert.ok(!sql.includes('drop column'));
+ // The 20-per-organization cap still lives in the new create.
+ assert.match(sql,/if n >= 20 then raise exception 'At most 20 saved searches per organization' using errcode = '22023'; end if;/);
+});
+
 test('feature 5: no migration is needed for pw_commit, and the daily schedule is recorded in netlify.toml',()=>{
  const prior=readFileSync(new URL('../supabase/migrations/20261208000000_pw_commit_assistant_updated.sql',import.meta.url),'utf8');
  const allowlist=s=>s.match(/if p_operation not in \(([^)]*)\)/)[1];
