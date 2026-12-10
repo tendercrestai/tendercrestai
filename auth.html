@@ -69,6 +69,8 @@
       cursor: pointer;
     }
     .hidden { display: none; }
+    .terms { font-weight: 400; }
+    .terms input { display: inline-block; width: auto; margin: 0 6px 0 0; vertical-align: middle; }
     main footer { margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 16px; }
     main footer p { font-size: 13px; }
     #privacy-choices { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; color: #64748b; }
@@ -104,6 +106,8 @@
 
     <section id="signup" class="hidden">
       <h2>Create your account</h2>
+      <p id="signupPlan">Your 14-day trial starts when you create your account. Pick your plan at checkout.</p>
+      <p>Your 14-day trial needs a payment card and bills the selected plan automatically afterward unless you cancel. What happens next: create your account, confirm your email, then sign in to start your trial.</p>
       <form id="signupForm">
         <label>Full name
           <input id="signupName" type="text" maxlength="100"
@@ -118,6 +122,7 @@
                  autocomplete="new-password" minlength="12" required>
         </label>
         <p>Use at least 12 characters.</p>
+        <label class="terms"><input id="signupTerms" type="checkbox" required> I agree to the <a href="/terms.html">Terms of Service</a> and <a href="/privacy.html">Privacy Policy</a>.</label>
         <button type="submit">Create account</button>
       </form>
       <button class="link" data-view="login">Already have an account? Log in</button>
@@ -167,14 +172,14 @@
     </footer>
   </main>
 
-  <script>window.__authLoginFallback=setTimeout(function(){var s=document.getElementById('login');if(s)s.classList.remove('hidden');},5000);</script>
+  <script>window.__authLoginFallback=setTimeout(function(){var m=new URLSearchParams(location.search).get('mode');var s=document.getElementById(m==='signup'?'signup':'login');if(s)s.classList.remove('hidden');},5000);</script>
   <script type="module">
     import {createCustomerHub} from "/assets/customer-hub.mjs";
     import {createAccountUsage} from "/assets/account-usage.mjs";
     import {identifyUsage} from "/assets/analytics.mjs";
     import {customerFetch, withTimeout} from "/assets/customer-request.mjs";
 
-    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery,signOutCompletely} from "/assets/auth-journey.mjs";
+    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery,signOutCompletely,initialAuthView,signupPlan} from "/assets/auth-journey.mjs";
 clearTimeout(window.__authLoginFallback);
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
 const supabaseModule=authConfig?await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.").catch(error=>{showAuthUnavailable(error);return null;}):null;
@@ -201,7 +206,7 @@ if(authConfig&&supabaseModule){
       // Nov 25 full-site review, logged-in #15: the tab title said
       // "Customer Login" while the heading said "My account", and the
       // account view was squeezed into the 440px login card.
-      document.title = view === "account" ? "My account | TenderCrest AI" : "Customer Login | TenderCrest AI";
+      document.title = view === "account" ? "My account | TenderCrest AI" : view === "signup" ? "Create account | TenderCrest AI" : "Customer Login | TenderCrest AI";
       document.querySelector("main.card").classList.toggle("wide", view === "account");
     }
 
@@ -338,6 +343,7 @@ if(authConfig&&supabaseModule){
 
       const params = new URLSearchParams(location.search);
       const isReset = params.get("mode") === "reset";
+      const firstView = initialAuthView(location.search, !!data.session);
 
       if (isReset) {
         recoveryMode = true;
@@ -346,10 +352,17 @@ if(authConfig&&supabaseModule){
           show("login");
           notify("Open the password reset link from your email, or request a new one.", true);
         }
-      } else if (!recoveryMode && data.session) {
+      } else if (firstView === "account") {
         await showAccount(data.session.user);
       } else if (!recoveryMode) {
-        show("login");
+        // mode=signup (finding #11): a trial visitor lands on the
+        // create-account form, with the plan named when the link
+        // carried one, instead of the "Welcome back" login form.
+        show(firstView);
+        if (firstView === "signup") {
+          const plan = signupPlan(location.search);
+          if (plan) $("signupPlan").textContent = "Plan: " + plan.name + ", " + plan.price + " (" + plan.allowance + "). Your 14-day trial starts when you create your account; the plan bills automatically afterward unless you cancel.";
+        }
       }
 
       // Post-checkout return (?checkout=complete / ?checkout=canceled):

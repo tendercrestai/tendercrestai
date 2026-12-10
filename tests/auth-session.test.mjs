@@ -137,6 +137,12 @@ test('every header variant carries a working Log in link',()=>{
  }
 });
 
+test('footer names the compare product XaitPorter, matching the compare hub',()=>{
+ assert.match(siteFooter('about.html'),/>XaitPorter</);
+ assert.ok(!/>Xait</.test(siteFooter('about.html')),'footer must not shorten the product name to Xait');
+ assert.equal(siteFooter('index.html').match(/>XaitPorter</g).length,1);
+});
+
 test('footer link columns are identical on every page, with consistent casing',()=>{
  const columns=(html)=>html.match(/<div class="site-footer-cols">[\s\S]*?<\/div><div id="privacy-choices">/)[0];
  assert.equal(columns(siteFooter('index.html')),columns(siteFooter('about.html')));
@@ -174,6 +180,26 @@ test('workspace gates through the classifier, never the bare user-id check',()=>
  assert.ok(!source.includes('Account changed. Sign in and reload.'),'old mislabelled message must be gone');
  assert.match(source,/Your session ended\. Sign in again to continue\./);
  assert.match(source,/You are now signed in as /);
+});
+
+test('customer hub gates through the classifier, never the bare epoch check',()=>{
+ const source=readFileSync(join(root,'assets/customer-hub.mjs'),'utf8');
+ assert.match(source,/resolveAuthChange\('SIGNED_OUT',null,owner,getSession\)/);
+ assert.ok(!source.includes("throw Error('Account changed.');"),'old mislabelled throw must be gone');
+ assert.match(source,/Your session ended\. Sign in again\./);
+ assert.match(source,/Account changed\. Sign in again\./);
+});
+
+test('mode=signup shows the create-account form with plan, trial, next steps and terms',()=>{
+ const html=readFileSync(join(root,'auth.html'),'utf8');
+ assert.match(html,/initialAuthView\(location\.search/);
+ assert.match(html,/id="signupPlan"/);
+ assert.match(html,/Your 14-day trial starts when you create your account/);
+ assert.match(html,/What happens next: create your account, confirm your email, then sign in to start your trial/);
+ assert.match(html,/id="signupTerms" type="checkbox" required/);
+ assert.match(html,/I agree to the <a href="\/terms\.html">Terms of Service<\/a> and <a href="\/privacy\.html">Privacy Policy<\/a>/);
+ assert.match(html,/signupPlan\(location\.search\)/);
+ assert.match(html,/document\.title = view === "account" \? "My account \| TenderCrest AI" : view === "signup" \? "Create account \| TenderCrest AI"/);
 });
 
 test('lane sort label reads Sort these results in all seven lane files',()=>{

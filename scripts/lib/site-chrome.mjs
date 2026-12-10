@@ -56,7 +56,7 @@ const COLUMNS = [
     ['Responsive', '/compare/responsive'],
     ['Loopio', '/compare/loopio'],
     ['Qvidian', '/compare/qvidian'],
-    ['Xait', '/compare/xait'],
+    ['XaitPorter', '/compare/xait'],
     ['ChatGPT & Claude', '/compare/chatgpt'],
     ['Grantable', '/compare/grantable'],
     ['Granted AI', '/compare/granted-ai'],
