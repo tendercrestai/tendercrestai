@@ -28,6 +28,10 @@ async function database(config,path,{token,method='GET',body,service=false,fetch
   // transient outage: name it so the next failure is diagnosable from
   // the UI instead of hiding behind the generic 503.
   if(error.code==='PGRST202'||error.code==='PGRST205')fail(503,'A required database function or table is missing on this deployment. Apply the pending database migration, then try again.');
+  // A query naming a column that does not exist is a code/deployment
+  // mismatch, not a transient outage: name it the same way, so a bad
+  // filter surfaces as a database failure instead of the generic 503.
+  if(error.code==='42703')fail(503,'Database request failed: a referenced column does not exist.');
   const codes={'42501':403,'P0002':404,'40001':409,'PT409':409,'55P03':409,'P0001':429,'22023':400,'23514':400,'23505':409};const status=codes[error.code]||503;fail(status,{403:'Organization access denied.',404:'Knowledge record not found.',409:'The record changed or is no longer available. Reload before retrying.',429:'Knowledge usage or retry limit reached.',400:'Invalid knowledge request.'}[status]||'Knowledge data is temporarily unavailable.');}
  return response.status===204?null:response.json();
 }

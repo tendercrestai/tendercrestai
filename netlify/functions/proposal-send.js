@@ -35,9 +35,14 @@ function normalizeRecipients(list){
 }
 async function exportPdf(config,user,p){
  // Latest completed export of the current revision and evidence epoch.
- const rows=await S.db(config,'pw_files?project_id=eq.'+p.id+'&kind=eq.export&revision=eq.'+p.revision+'&evidence_epoch=eq.'+p.evidence_epoch+'&status=eq.Completed&select=id&order=created_at.desc&limit=1');
- if(!rows.length)fail(400,'Export a draft package of the current revision first (Exports tab), then send with an attachment.');
- let signed;try{signed=await S.signedFile(config,user,p,rows[0].id);}catch(e){fail(400,e&&e.message?e.message:'That export is not available for sending.');}
+ // Availability is checked through pw_jobs, not pw_files: pw_files has
+ // no status column, so filtering it by status=eq.Completed made the
+ // database reject the call and the wizard stall with a generic error.
+ // The export file id is the export job id: the worker stores the
+ // package under the job id, and signedFile verifies the job is complete.
+ const jobs=await S.db(config,'pw_jobs?project_id=eq.'+p.id+'&kind=eq.export&revision=eq.'+p.revision+'&evidence_epoch=eq.'+p.evidence_epoch+'&status=eq.Completed&select=id&order=created_at.desc&limit=1');
+ if(!jobs.length)fail(400,'Export a draft package of the current revision first (Exports tab), then send with an attachment.');
+ let signed;try{signed=await S.signedFile(config,user,p,jobs[0].id);}catch(e){fail(400,e&&e.message?e.message:'That export is not available for sending.');}
  const res=await fetch(signed.url,{signal:AbortSignal.timeout(30000)});
  if(!res.ok)fail(502,'The export file could not be downloaded.');
  let entries;try{entries=unzipSync(new Uint8Array(await res.arrayBuffer()));}catch{fail(502,'The export file is not a readable package.');}
@@ -62,8 +67,8 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
   const proj=await S.project(config,{id:user.id},p.projectId,['manager','author']);
   if(p.action==='preview'){
    const totals=core.pricingTotals(core.pricingState(proj.state),null);
-   const files=await S.db(config,'pw_files?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
-   return kb.reply(200,{pricingTotals:totals,exportAvailable:files.length>0,verified:true});
+   const jobs=await S.db(config,'pw_jobs?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
+   return kb.reply(200,{pricingTotals:totals,exportAvailable:jobs.length>0,verified:true});
   }
   // Preview sends nothing, so it never needs the email provider key:
   // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
