@@ -18,9 +18,11 @@ test('feature 1: share token round-trips and a tampered token is rejected',()=>{
  const id='11111111-1111-4111-8111-111111111111';
  const token=share.sign(id);
  assert.equal(share.verifyShareToken(token),id);
- assert.throws(()=>share.verifyShareToken(token.slice(0,-1)+'0'),e=>e.status===401);
- assert.throws(()=>share.verifyShareToken('not-a-token'),e=>e.status===401);
- assert.throws(()=>share.verifyShareToken(id),e=>e.status===401);
+ assert.throws(()=>share.verifyShareToken(token.slice(0,-1)+'0'),e=>e.status===401&&/invalid/.test(e.message));
+ assert.throws(()=>share.verifyShareToken('not-a-token'),e=>e.status===401&&/invalid/.test(e.message));
+ // A bare share id is not a token: the link is incomplete, not forged.
+ // It fails before any database call, so no view is ever recorded.
+ assert.throws(()=>share.verifyShareToken(id),e=>e.status===401&&/incomplete/.test(e.message));
 });
 test('feature 1: a free-tools job token never verifies as a share token',()=>{
  const F=require('../netlify/functions/lib/free-tools');
@@ -78,9 +80,21 @@ test('feature 1: public view returns the public model and records one open',asyn
  const token=share.sign(other);const r=await run({action:'view',token});assert.equal(r.statusCode,200);const v=JSON.parse(r.body).view;assert.equal(v.sections.length,1);assert.equal(v.recipientName,'Pat');assert.ok(calls.includes('proposal_share_view'));assert.ok(calls.includes('ft_admit'));
 });
 test('feature 1: expired and revoked links return 410, bad tokens 401',async()=>{
- shareRow.expires_at='2020-01-01T00:00:00Z';let r=await run({action:'view',token:share.sign(other)});assert.equal(r.statusCode,410);
- shareRow.expires_at=null;shareRow.revoked_at='2026-12-09T00:00:00Z';r=await run({action:'view',token:share.sign(other)});assert.equal(r.statusCode,410);
- shareRow.revoked_at=null;r=await run({action:'view',token:'bad.token'});assert.equal(r.statusCode,401);
+ shareRow.expires_at='2020-01-01T00:00:00Z';let r=await run({action:'view',token:share.sign(other)});assert.equal(r.statusCode,410);assert.match(JSON.parse(r.body).error,/expired/);
+ shareRow.expires_at=null;shareRow.revoked_at='2026-12-09T00:00:00Z';r=await run({action:'view',token:share.sign(other)});assert.equal(r.statusCode,410);assert.match(JSON.parse(r.body).error,/revoked/);
+ shareRow.revoked_at=null;r=await run({action:'view',token:'bad.token'});assert.equal(r.statusCode,401);assert.match(JSON.parse(r.body).error,/invalid/);
+});
+test('feature 1: a bare share id reads as an incomplete link, not an invalid one, and never reaches the database',async()=>{
+ // Dec 9, 2026 live check: opening share.html?t=<bare proposal_shares
+ // id> returned 401 'Share link is invalid.' with no view recorded,
+ // even though the share was active. The id alone is not the token;
+ // the issued link is <id>.<hmac>. The page must say the link is
+ // incomplete so the recipient uses the full link, and validation must
+ // still fail before proposal_share_open or ft_admit run.
+ const r=await run({action:'view',token:other});assert.equal(r.statusCode,401);assert.match(JSON.parse(r.body).error,/incomplete/);
+ assert.ok(!calls.includes('proposal_share_open'));
+ assert.ok(!calls.includes('proposal_share_view'));
+ assert.ok(!calls.includes('ft_admit'));
 });
 test('share page diagnostic: a failed load shows the HTTP status, so 401 (bad token) reads differently from 404 (no share row)',()=>{
  const {readFileSync}=require('node:fs');
@@ -339,6 +353,19 @@ test('feature 3: export package includes sentence-shred.xlsx once a shred is sav
  assert.ok(files.files['sentence-shred.xlsx']);
  assert.ok(files.files['sentence-shred.xlsx'].subarray(0,2).equals(Buffer.from('PK')));
  assert.ok(files.manifest.files.some(f=>f.name==='sentence-shred.xlsx'));
+});
+
+test('feature 3 fix: the sentence-shred buttons use the plain-language label',()=>{
+ // The live check found the run control still reading "Run sentence
+ // shred" after the UX rename ("Shred" becomes "Break into
+ // requirements" on buttons). Both the run and re-run buttons use the
+ // plain-language label now.
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes("button('Break into requirements'"));
+ assert.ok(ws.includes("button('Break into requirements again'"));
+ assert.ok(!ws.includes('Run sentence shred'));
+ assert.ok(!ws.includes('Re-run sentence shred'));
 });
 
 // --- Feature 8: template gallery + reusable content library ---

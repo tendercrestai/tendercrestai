@@ -107,7 +107,7 @@ test('feature 2: sections with no linked requirements are not-assessed, never si
 const sendHandler=require('../netlify/functions/proposal-send');
 const shareHandler=require('../netlify/functions/proposal-share');
 const sendProjectId='11111111-1111-4111-8111-111111111111',sendOrgId='22222222-2222-4222-8222-222222222222';
-let sendOrig,sendEnv,sendCalls,sendEmails,sendFiles,sendRole;
+let sendOrig,sendEnv,sendCalls,sendEmails,sendJobs,sendQueries,sendRole;
 function sendProject(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];return {id:sendProjectId,revision:4,org_id:sendOrgId,state:s,evidence_epoch:0};}
 beforeEach(()=>{
  sendEnv={...process.env};
@@ -119,7 +119,7 @@ beforeEach(()=>{
  sendOrig.config=S.kb.configuration;sendOrig.auth=S.kb.authenticate;
  S.kb.configuration=()=>({});
  S.kb.authenticate=async e=>{if(!e.headers.authorization)S.kb.fail(401,'Sign in');return {user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'};};
- sendCalls=[];sendEmails=[];sendFiles=[];
+ sendCalls=[];sendEmails=[];sendJobs=[];sendQueries=[];
  sendRole='manager';
  S.rpc=async(c,n,args)=>{
   sendCalls.push(n);
@@ -130,7 +130,8 @@ beforeEach(()=>{
  };
  S.project=async(c,u,x,roles)=>{if(x!==sendProjectId)S.kb.fail(403,'Denied');if(roles&&!roles.includes(sendRole))S.kb.fail(403,'Denied');return sendProject();};
  S.db=async(c,q,opts)=>{
-  if(typeof q==='string'&&q.startsWith('pw_files'))return sendFiles;
+  if(typeof q==='string')sendQueries.push(q);
+  if(typeof q==='string'&&q.startsWith('pw_jobs'))return sendJobs;
   if(opts&&opts.method==='POST')return [{id:'66666666-6666-4666-8666-666666666666'}];
   if(opts&&opts.method==='PATCH')return [];
   return [];
@@ -184,6 +185,44 @@ test('feature 4: preview returns pricing totals and export availability',async()
  assert.equal(body.verified,true);
  assert.equal(body.exportAvailable,false);
  assert.ok(body.pricingTotals&&'totals' in body.pricingTotals);
+});
+test('feature 4 fix: preview checks export availability through completed export jobs',async()=>{
+ // The preview used to filter pw_files by status=eq.Completed, but
+ // pw_files has no status column, so the database rejected the call
+ // and the wizard stalled on Step 3 with a generic error. The preview
+ // now asks pw_jobs for a completed export job of the current revision
+ // and evidence epoch.
+ sendJobs=[{id:'88888888-8888-4888-8888-888888888888'}];
+ const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ assert.equal(r.statusCode,200);
+ assert.equal(JSON.parse(r.body).exportAvailable,true);
+ const query=sendQueries.find(q=>q.startsWith('pw_jobs'));
+ assert.ok(query.includes('kind=eq.export'));
+ assert.ok(query.includes('revision=eq.4'));
+ assert.ok(query.includes('evidence_epoch=eq.0'));
+ assert.ok(query.includes('status=eq.Completed'));
+ assert.ok(!sendQueries.some(q=>q.startsWith('pw_files')));
+});
+test('feature 4 fix: attachment delivery resolves the export file from the completed export job',async()=>{
+ // The export file id is the export job id, so the send path hands the
+ // completed job's id to signedFile instead of a pw_files row.
+ sendJobs=[{id:'88888888-8888-4888-8888-888888888888'}];
+ const origSignedFile=S.signedFile;
+ let signedId=null;
+ S.signedFile=async(c,u,p,id)=>{signedId=id;throw Error('signed stub');};
+ try{
+  const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
+  assert.equal(r.statusCode,400);
+  assert.equal(JSON.parse(r.body).error,'signed stub');
+  assert.equal(signedId,'88888888-8888-4888-8888-888888888888');
+ }finally{S.signedFile=origSignedFile;}
+ assert.equal(sendEmails.length,0);
+});
+test('feature 4 fix: no pw_files query in proposal-send.js filters by status',()=>{
+ const {readFileSync}=require('node:fs');
+ const src=readFileSync(new URL('../netlify/functions/proposal-send.js',import.meta.url),'utf8');
+ const queries=src.match(/pw_files\?[^'"]*/g)||[];
+ assert.ok(queries.every(q=>!q.includes('status=eq')));
 });
 test('feature 4 fix: preview needs no Resend key, but send still does',async()=>{
  // The preview only computes pricing totals and export availability, so

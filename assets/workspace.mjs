@@ -704,13 +704,13 @@ function sentenceShredPanel(parent,s,reqSearch,drawRequirements){
  const c=card(parent,'Sentence-level compliance shred');
  c.append(node('p','A classification pass over the uploaded RFP: every sentence gets a row (page, sentence, Is Requirement yes/no, category, one-line justification). It classifies only; the requirement-to-answer mapping stays in the compliance matrix.'));
  if(!shred){
-  if(canWrite())c.append(button('Run sentence shred',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
+  if(canWrite())c.append(button('Break into requirements',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
   else c.append(node('p','No shred yet. A writer can run it from this tab.'));
   return;
  }
  const counts=shred.counts||{};
  c.append(node('p','Shredded '+new Date(shred.at).toLocaleString()+' · '+(counts.total??shred.rows.length)+' sentences · '+(counts.requirements??'')+' requirements · '+(counts.nonRequirements??'')+' non-requirements · '+(counts.linked??'')+' linked to a requirement'+(shred.truncated?' · truncated at 2000 rows':'')));
- if(canWrite())c.append(button('Re-run sentence shred',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
+ if(canWrite())c.append(button('Break into requirements again',async()=>{await mutate('sentenceShred',{});render();message('Sentence shred saved.');},true));
  const search=field(c,'Search shred rows','search',shredQuery);
  const list=node('div');c.append(list);
  const draw=()=>{

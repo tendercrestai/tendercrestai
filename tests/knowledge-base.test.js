@@ -181,3 +181,12 @@ test('missing database function or table is named as a setup failure, not a gene
  const generic=async()=>json({code:'XX000',message:'boom'},500);
  await assert.rejects(kb.database(config,'rpc/other',{method:'POST',body:{},service:true,fetcher:generic}),e=>{assert.equal(e.status,503);assert.equal(e.message,'Knowledge data is temporarily unavailable.');return true;});
 });
+
+test('a query naming a missing column is named as a database failure, not a generic outage',async()=>{
+ // The live check's case: the send preview filtered pw_files by a
+ // status column that does not exist, and the wizard showed only the
+ // generic "Knowledge data is temporarily unavailable" notice.
+ const config={url:'https://kb-test.invalid',key:'publishable',serviceKey:'server-only'};
+ const missingColumn=async()=>json({code:'42703',message:'column pw_files.status does not exist'},400);
+ await assert.rejects(kb.database(config,'pw_files?status=eq.Completed&select=id',{fetcher:missingColumn}),e=>{assert.equal(e.status,503);assert.match(e.message,/referenced column does not exist/);return true;});
+});
