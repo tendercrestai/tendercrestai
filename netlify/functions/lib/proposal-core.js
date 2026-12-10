@@ -83,7 +83,20 @@ function aggregateEvidenceSupport(s,requirementId){
 }
 function invalidateResponseApproval(s,requirementId,actor,reason,force=false){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.responseApproval.status!=='approved')return;if(!force&&t.responseApproval.responseHash&&t.responseApproval.responseHash===responseHash(s,requirementId))return;const prior={...t.responseApproval};t.responseApproval={...t.responseApproval,status:'needs-reconfirmation'};traceHistoryPush(t,{action:'response-invalidated',actor,reason,requirementRevision:r.revision,responseRevision:responseRevision(s,requirementId),priorStatus:prior.status});}
 function markCoverageReconfirmation(s,requirementId,actor,reason){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);if(t.coverageSource!=='human-confirmed'||t.needsReconfirmation)return;t.needsReconfirmation=true;traceHistoryPush(t,{action:'coverage-needs-reconfirmation',actor,reason,requirementRevision:r.revision});}
-function evidenceSuggested(s,requirementId,actor){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);const mappings=s.evidence.filter(e=>e.requirementId===requirementId&&e.decision!=='rejected');if(t.coverageSource!=='human-confirmed'){t.coverage=suggestCoverage(mappings);t.coverageSource='ai-suggested';t.explanation='';t.reviewedBy=null;t.reviewedAt=null;}else markCoverageReconfirmation(s,requirementId,actor,'Linked evidence changed after human coverage confirmation.');invalidateResponseApproval(s,requirementId,actor,'Linked evidence changed after response approval.',true);traceHistoryPush(t,{action:'evidence-suggested',actor,coverage:t.coverage,coverageSource:t.coverageSource,requirementRevision:r.revision});}
+function evidenceSuggested(s,requirementId,actor){const r=s.requirements.find(x=>x.id===requirementId);if(!r)return;const t=ensureTrace(r);const mappings=s.evidence.filter(e=>e.requirementId===requirementId&&e.decision!=='rejected');if(t.coverageSource!=='human-confirmed'){t.coverage=suggestCoverage(mappings);
+  // The flag is provenance, not a verdict (E2E follow-up Dec 10, 2026,
+  // item 12 / slice-1 note): 'ai-suggested' must point at AI-suggested
+  // mappings that still exist. A re-match drops undecided suggestions
+  // and may return none, yet the old code re-stamped 'ai-suggested'
+  // anyway — so the UI showed "Missing evidence" while the compliance
+  // matrix still said "AI-suggested", with no suggestion anywhere behind
+  // it. With no accepted or suggested mapping left, the verdict stands
+  // as missing-evidence with no source recorded ("Unrecorded" in the
+  // matrix). The re-match drop itself is deliberate and stays: keeping
+  // undecided suggestions would re-accumulate the irrelevant passages
+  // item 12 is about. A human-confirmed assessment is never cleared
+  // here; that branch only flags reconfirmation.
+  t.coverageSource=mappings.length?'ai-suggested':null;t.explanation='';t.reviewedBy=null;t.reviewedAt=null;}else markCoverageReconfirmation(s,requirementId,actor,'Linked evidence changed after human coverage confirmation.');invalidateResponseApproval(s,requirementId,actor,'Linked evidence changed after response approval.',true);traceHistoryPush(t,{action:'evidence-suggested',actor,coverage:t.coverage,coverageSource:t.coverageSource,requirementRevision:r.revision});}
 // Re-matching evidence ("Find evidence") must not destroy a
 // reviewer's decisions: keep accepted, non-stale mappings AND rejected
 // mappings for the requirement, drop only the undecided suggestions, and

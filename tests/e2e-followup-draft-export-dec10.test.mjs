@@ -184,6 +184,46 @@ test('item 12: an accepted source passage is labelled as accepted, not unapprove
  assert.equal(C.evidenceLabel(undecided),'Unapproved source passage (kb-test-guide.pdf)');
 });
 
+// --- Item 12 (slice-1 note): the ai-suggested flag must not outlive its suggestions ---
+// Re-matching drops undecided suggestions (deliberate: fresh suggestions
+// replace stale ones), but evidenceSuggested re-stamped coverageSource
+// 'ai-suggested' even when the pass left no mapping at all — so the UI
+// showed "Missing evidence" while the compliance matrix still said
+// "AI-suggested", with no suggestion anywhere behind it. The flag now
+// tracks what exists: it clears when the last mapping is dropped.
+test('item 12: re-match with no fresh suggestions clears the ai-suggested flag; with fresh ones it stays',()=>{
+ const s=C.initial('Fictional proposal','Fictional Co');
+ s.requirements=[{id:REQ_UUID,text:'Provide three past performance references.',mandatory:'Yes',category:'Past Performance',status:'Needs Review',support:'needs review',sources:[]}];
+ s.sections=[{id:R,title:'Past performance',requirementIds:[REQ_UUID],text:'',revision:0,status:'draft',claims:[],unverified:true}];
+ const suggestion={id:'map-1',kind:'source',chunkId:'chunk-1',answerId:null,revision:null,requirementId:REQ_UUID,text:'Scanned, image-only PDFs are out of scope here.',decision:'suggested',stale:false,citations:[{id:'chunk-1',documentId:'doc-1',fileName:'kb-test-guide.pdf',page:1,section:'Scope',quote:'Scanned, image-only PDFs are out of scope here.',sha256:'a'.repeat(64)}]};
+ s.evidence=[suggestion];
+ C.evidenceSuggested(s,REQ_UUID,U);
+ assert.equal(s.requirements[0].trace.coverage,'missing-evidence');
+ assert.equal(s.requirements[0].trace.coverageSource,'ai-suggested','a live suggestion behind the verdict keeps the flag');
+ // Re-match returns nothing: the undecided suggestion is dropped by
+ // design, and the flag must go with it.
+ C.mergeSuggestedEvidence(s,REQ_UUID,[]);
+ assert.equal(s.evidence.filter(e=>e.requirementId===REQ_UUID).length,0,'re-match drops the undecided suggestion');
+ C.evidenceSuggested(s,REQ_UUID,U);
+ assert.equal(s.requirements[0].trace.coverage,'missing-evidence');
+ assert.equal(s.requirements[0].trace.coverageSource,null,'no mapping left, no ai-suggested flag');
+ const view=E.complianceView({id:U,revision:1,evidence_epoch:0,state:s});
+ const row=traceRow(view.requirements[0]);
+ assert.equal(row.coverageSource,'Unrecorded','the matrix no longer says AI-suggested with nothing behind it');
+ assert.equal(row.reviewStatus,'Not assessed');
+ // Control: a re-match that finds a fresh suggestion keeps the flag.
+ const fresh={answerId:U,revision:1,question:'What cloud experience?',text:'Migrated 38 legacy applications to the cloud.',citations:[]};
+ C.mergeSuggestedEvidence(s,REQ_UUID,[fresh]);
+ C.evidenceSuggested(s,REQ_UUID,U);
+ assert.equal(s.requirements[0].trace.coverageSource,'ai-suggested');
+ assert.equal(s.evidence.filter(e=>e.requirementId===REQ_UUID&&e.decision==='suggested').length,1);
+ // And a human-confirmed assessment is never cleared by a later match.
+ const confirmed=C.apply(s,'assessCoverage',{requirementId:REQ_UUID,coverage:'missing-evidence',explanation:'Checked the library; nothing covers this.'},U,{reviewer:true});
+ C.mergeSuggestedEvidence(confirmed,REQ_UUID,[]);
+ C.evidenceSuggested(confirmed,REQ_UUID,U);
+ assert.equal(confirmed.requirements[0].trace.coverageSource,'human-confirmed');
+});
+
 // --- Item 16: preview assembles accepted evidence for procedural requirements ---
 // Live grant case: section 17 ("Need and service area, 20 points",
 // category Evaluation) previewed as [NEEDS INPUT] despite accepted
