@@ -340,11 +340,13 @@ async function loadExportsPanel(view) {
     "mutate", "waitJob", "canWrite", "canReview", "view", "checklist", "download",
     "partitionJobs", "dedupeDraftJobs", "jobErrorText", "isNeedsInputOnly", "draftNoTextMessage",
     "truncate", "shortId", "user", "blockerBreakdownLine", "memberLabel", "formatFileSize",
+    "sampleBlockers", "sampleBlockerMessage",
     ownLine + "\n" + fnSrc + "; return exportsPanel;")(
     nodeStub, buttonStub, cardStub, formStub, fieldStub, selectStub, submitStub,
     async () => ({}), async () => {}, () => true, () => true, view, () => {}, async () => {},
     partitionJobs, dedupeDraftJobs, () => null, isNeedsInputOnly, draftNoTextMessage,
-    truncate, shortId, { id: JOB_USER }, blockerBreakdownLine, memberLabel, formatFileSize);
+    truncate, shortId, { id: JOB_USER }, blockerBreakdownLine, memberLabel, formatFileSize,
+    () => [], () => "");
 }
 
 test("exports job cards show Retry / resume only to the requester (m7)", async () => {

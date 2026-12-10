@@ -68,12 +68,21 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
   if(p.action==='preview'){
    const totals=core.pricingTotals(core.pricingState(proj.state),null);
    const jobs=await S.db(config,'pw_jobs?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
-   return kb.reply(200,{pricingTotals:totals,exportAvailable:jobs.length>0,verified:true});
+   const sampleBlockers=core.sampleBlockers(proj.state);
+   return kb.reply(200,{pricingTotals:totals,exportAvailable:jobs.length>0,verified:true,sampleBlocked:sampleBlockers.length>0,sampleBlockers});
   }
   // Preview sends nothing, so it never needs the email provider key:
   // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
   // whenever the key was unset, even though the preview is only pricing
   // totals and export availability. Only the send branch needs the key.
+  // Sample hard block (seed-the-library, Slice 3): fictional demo
+  // evidence can draft but can never be emailed to a buyer as a real
+  // proposal. Checked before the provider key so the refusal names
+  // the sample content instead of hiding behind configuration. The
+  // wizard shows the same block client-side; this is the server
+  // enforcement, and no acknowledgement overrides it.
+  const sampleMessage=core.sampleBlockerMessage(proj.state);
+  if(sampleMessage)fail(409,sampleMessage);
   if(!process.env.RESEND_API_KEY)return kb.reply(503,{error:'Email sending is not configured.'});
   const recipients=normalizeRecipients(p.recipients);
   const subject=typeof p.subject==='string'?p.subject.trim():'';

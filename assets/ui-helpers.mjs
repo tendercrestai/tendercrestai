@@ -221,13 +221,20 @@ export function suggestedEvidenceSummary(state, requirementId) {
 // when the submission checklist is unresolved or the latest evaluator
 // review verdict says so; sending then needs an explicit acknowledgement,
 // never a silent pass-through. The emailed-draft workflow itself is
-// unchanged — this only gates the Send button.
-export function sendReadinessGate(readiness, reviewRuns) {
+// unchanged — this only gates the Send button. Sample content
+// (seed-the-library, Slice 3) is a HARD block on top: a draft with
+// accepted sample evidence or sample-drafted sections can never be
+// sent, and no acknowledgement overrides it. sampleBlockers is the
+// client mirror of proposal-core sampleBlockers; the server enforces
+// the same block in proposal-send.js.
+export function sendReadinessGate(readiness, reviewRuns, sampleBlockers = []) {
   const latest = Array.isArray(reviewRuns) && reviewRuns.length ? reviewRuns[reviewRuns.length - 1] : null;
   const reviewNotReady = !!latest && latest.verdict === "Not ready for submission";
   const checklistNotReady = !readiness || readiness.ready !== true;
   const blockers = Array.isArray(readiness?.blockers) ? readiness.blockers : [];
-  return {notReady: checklistNotReady || reviewNotReady, checklistNotReady, reviewNotReady, blockers, verdict: latest ? latest.verdict || null : null};
+  const sampleList = Array.isArray(sampleBlockers) ? sampleBlockers : [];
+  const sampleBlocked = sampleList.length > 0;
+  return {notReady: checklistNotReady || reviewNotReady || sampleBlocked, checklistNotReady, reviewNotReady, sampleBlocked, sampleBlockers: sampleList, blockers, verdict: latest ? latest.verdict || null : null};
 }
 
 // Item 14: saved analyses are org-owned, not project-owned, so the only

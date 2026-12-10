@@ -107,6 +107,7 @@ function toLibraryEntry(row) {
   category: ANSWER_CATEGORIES.includes(row.category) ? row.category : 'Other',
   reviewAt: row.review_at ? String(row.review_at).slice(0, 10) : null,
   inLibrary: row.in_library === true,
+  sample: row.is_sample === true,
   updatedAt: row.updated_at || null,
  };
 }
