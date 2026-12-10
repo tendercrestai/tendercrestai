@@ -69,6 +69,53 @@
       cursor: pointer;
     }
     .hidden { display: none; }
+    /* My account (Dec 9, 2026 simplification): three cards, one job each —
+       Plan & usage, Email notifications, Quick links. The long explanatory
+       paragraphs and the usage history live behind <details> inside the
+       Plan & usage card, so the page is about half its old scroll length
+       on a phone. Nothing is removed, only reorganized/collapsed. */
+    .acct-card {
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin: 16px 0;
+      text-align: left;
+    }
+    .acct-card > h3 { margin: 0 0 8px; }
+    .acct-card p { margin: 8px 0; }
+    .allowance-headline {
+      font-size: 20px;
+      font-weight: 700;
+      color: #0f172a;
+      margin: 8px 0;
+    }
+    .allowance-plan { font-size: 14px; }
+    .allowance-bar {
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 10px 0 16px;
+    }
+    .allowance-bar-fill {
+      height: 100%;
+      background: #2563eb;
+      border-radius: 999px;
+    }
+    .allowance-details { margin: 12px 0; }
+    .allowance-details summary {
+      cursor: pointer;
+      color: #2563eb;
+      font-weight: 600;
+    }
+    .allowance-details h3 { margin-top: 12px; }
+    /* Quick-links entries in the hub are plain links, not gray buttons. */
+    .hub-load-link {
+      display: block;
+      padding: 6px 0;
+      color: #2563eb;
+      font-weight: 600;
+    }
     .terms { font-weight: 400; }
     .terms input { display: inline-block; width: auto; margin: 0 6px 0 0; vertical-align: middle; }
     main footer { margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 16px; }
@@ -153,15 +200,24 @@
     <section id="account" class="hidden">
       <h2>My account</h2>
       <p id="accountEmail"></p>
-      <section id="accountUsage" aria-label="Proposal allowance" aria-live="polite" style="border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0"></section>
-      <section id="notificationPrefs" aria-label="Notification preferences" aria-live="polite" style="border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0"></section>
-      <section id="customerHub" hidden aria-label="Proposals and document requests"></section>
-      <button id="workspaceBtn">Open Proposal Workspace</button>
-      <p><a href="/#portal">Generate an emailed proposal draft</a> · <a href="/rfp-upload.html">Upload an RFP for an emailed draft</a></p>
-      <p><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer">Manage subscription, payment methods and invoices</a> · <a href="/#pricing">View plans and trial terms</a></p>
-      <p><a href="/contact.html">Get account or billing help</a></p>
+      <section class="acct-card" aria-label="Plan and usage">
+        <h3>Plan &amp; usage</h3>
+        <section id="accountUsage" aria-label="Proposal allowance" aria-live="polite"></section>
+        <p><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer">Manage subscription, payment methods and invoices</a></p>
+      </section>
+      <section class="acct-card" aria-label="Email notifications">
+        <h3>Email notifications</h3>
+        <section id="notificationPrefs" aria-label="Notification preferences" aria-live="polite"></section>
+      </section>
+      <section class="acct-card" aria-label="Quick links">
+        <h3>Quick links</h3>
+        <section id="customerHub" hidden aria-label="Proposals and document requests"></section>
+        <button id="workspaceBtn">Open Proposal Workspace</button>
+        <p><a href="/#portal">Generate an emailed proposal draft</a> · <a href="/rfp-upload.html">Upload an RFP for an emailed draft</a></p>
+        <p><a id="knowledgeBtn" href="/knowledge.html">Open Knowledge Base</a></p>
+        <p><a href="/#pricing">View plans and trial terms</a> · <a href="/contact.html">Get account or billing help</a></p>
+      </section>
 
-      <button id="knowledgeBtn" type="button">Open Knowledge Base</button>
       <button id="logoutBtn" class="secondary">Log out</button>
     </section>
 
@@ -351,9 +407,8 @@ if(authConfig&&supabaseModule){
       location.href = "/workspace.html";
     });
 
-    $("knowledgeBtn").addEventListener("click", () => {
-      location.href = "/knowledge.html";
-    });
+    // "Open Knowledge Base" is a plain link in the Quick links card
+    // (Dec 9, 2026 simplification); it navigates by its href, no listener.
 
     $("logoutBtn").addEventListener("click", async () => {
       const button=$("logoutBtn");button.disabled=true;button.textContent="Signing out…";
