@@ -121,7 +121,10 @@ test('R9: a resources strip links the five existing pages', async () => {
 // --- R12: mobile QA — tap targets, sticky demo CTA -----------------------------
 test('R12: mobile tap targets are at least 44px and a sticky demo CTA shows on mobile only', async () => {
   const html = await homepage();
-  assert.match(html, /<div class="mobile-sticky-cta"/, 'mobile sticky demo CTA bar exists');
+  // Mobile audit Dec 9, 2026, public #3: the bar now starts with
+  // .cta-hidden (it shows only once the hero CTAs have scrolled out of
+  // view), so the markup match allows the extra class.
+  assert.match(html, /<div class="mobile-sticky-cta( cta-hidden)?"/, 'mobile sticky demo CTA bar exists');
   assert.match(html, /href="\/demo\.html#interactive-demo"[^>]*>Try the interactive demo/, 'sticky bar links the interactive demo');
   const mobile = section(html, '@media(max-width:720px)', '</style>');
   assert.match(mobile, /\.mobile-sticky-cta\s*\{[^}]*display:\s*flex/, 'sticky bar shows on mobile');

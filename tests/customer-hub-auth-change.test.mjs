@@ -32,7 +32,7 @@ function setup(){
  const container=new FakeEl('section');
  const hub=createCustomerHub(container,getSession);
  const status=()=>container.children.find((el)=>el.tagName==='p'&&el.attrs.role==='status');
- const loadButton=()=>container.children.find((el)=>el.tagName==='button'&&el.textContent==='Load proposal history');
+ const loadButton=()=>container.children.find((el)=>el.tagName==='a'&&el.textContent==='Load proposal history');
  return {hub,container,status,loadButton,get careCalled(){return careCalled;},resolveCare:()=>careResolve(),setLiveSession:(session)=>{liveSession=session;}};
 }
 

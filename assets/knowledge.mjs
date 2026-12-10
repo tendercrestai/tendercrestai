@@ -72,10 +72,16 @@ function paginate(id,data,load,label='results'){
 function empty(container,text){container.append(node(container.tagName==='UL'?'li':'p',text));container.lastChild.className='empty';}
 function renderDocuments(items,container){
  container.replaceChildren();if(!items.length){empty(container,'No documents match. Adjust the filters or upload your first source.');return;}
- for(const d of items){const size=formatFileSize(d.size_bytes);const li=node('li',d.file_name+(size?' ('+size+')':'')+' — '+knowledgeDocumentStatusText(d));for(const w of d.warnings||[])li.append(node('p','Review warning: '+w));
-  if(d.status==='Ready')li.append(button('Verify source',()=>viewSource(d.id)));
-  if(['Uploaded','Processing','Failed'].includes(d.status)&&['owner','editor'].includes(role))li.append(button('Process / retry',async()=>{if(!$('consent').checked)throw Error('Tick the consent box in the upload form above, then use Process / retry.');await process(d.id);await refresh();}));
-  if(d.status!=='Archived'&&['owner','editor'].includes(role))li.append(button('Archive',async()=>{if(!await askConfirm('Archive this source and revoke dependent approvals?'))return;await api({action:'archive',orgId:org,documentId:d.id});clearSearch();resetAnswer();await refresh();},true));
+ for(const d of items){const size=formatFileSize(d.size_bytes);const li=node('li');li.append(node('span',d.file_name+(size?' ('+size+')':'')+' — '+knowledgeDocumentStatusText(d)));for(const w of d.warnings||[])li.append(node('p','Review warning: '+w));
+  // Dec 9, 2026 mobile workspace audit #4: the action buttons used to
+  // sit inline right after the status text with no gap, abutting (and
+  // appearing to cover) its final character. They live in their own
+  // wrapping row now (.doc-actions), so they can never touch the text.
+  const actions=node('div');actions.className='doc-actions';
+  if(d.status==='Ready')actions.append(button('Verify source',()=>viewSource(d.id)));
+  if(['Uploaded','Processing','Failed'].includes(d.status)&&['owner','editor'].includes(role))actions.append(button('Process / retry',async()=>{if(!$('consent').checked)throw Error('Tick the consent box in the upload form above, then use Process / retry.');await process(d.id);await refresh();}));
+  if(d.status!=='Archived'&&['owner','editor'].includes(role))actions.append(button('Archive',async()=>{if(!await askConfirm('Archive this source and revoke dependent approvals?'))return;await api({action:'archive',orgId:org,documentId:d.id});clearSearch();resetAnswer();await refresh();},true));
+  if(actions.children.length)li.append(actions);
   container.append(li);
  }
 }

@@ -64,7 +64,12 @@ test("public build excludes internal source and preserves public module dependen
   // the poster's headline text.
   assert.match(homepage, /\.hero-actions\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(homepage, /\.hero-actions\s*\.btn\s*\{[^}]*flex:\s*0 1 220px/);
-  assert.match(homepage, /grid-template-columns:\s*1fr 1fr/);
+  // Mobile audit Dec 9, 2026, public #2: plain "1fr 1fr" tracks with the
+  // default min-width:auto were forced wider than the viewport by the
+  // buttons' min-content width, cutting "Watch the 30-second overview"
+  // to "Watch the 30-". minmax(0,1fr) lets the tracks shrink so the
+  // labels wrap inside their cell instead of running off-screen.
+  assert.match(homepage, /grid-template-columns:\s*minmax\(0,1fr\) minmax\(0,1fr\)/);
   assert.match(homepage, /\.grant-search\s*\{[^}]*display:\s*flex/);
   assert.match(homepage, /\.grant-search\s+input\s*\{[^}]*flex:\s*1 1 240px/);
   assert.match(homepage, /text-wrap:\s*pretty/);

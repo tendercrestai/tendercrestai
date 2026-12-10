@@ -93,18 +93,70 @@ export function syncSiteHeaderSession(doc = document, storage = globalThis.local
   } catch {}
   return false;
 }
+// Mobile nav disclosure (mobile audit Dec 9, 2026, public #1): the header
+// nav is a Menu button on phones (see scripts/lib/site-chrome.mjs and
+// assets/site-chrome.css). One binding, guarded so a second evaluation
+// cannot double-bind; Escape closes, and tapping a link closes too, so
+// the panel never lingers over the next page's content.
+export function bindSiteNavToggle(doc = document) {
+  try {
+    const button = doc.querySelector(".site-nav-toggle");
+    if (!button || button.dataset.tcNavBound) return false;
+    button.dataset.tcNavBound = "1";
+    const header = button.closest("header");
+    const nav = doc.querySelector("#site-nav-panel");
+    const setOpen = (open) => {
+      if (!header) return;
+      header.classList.toggle("nav-open", open);
+      button.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    button.addEventListener("click", () => {
+      setOpen(!header || !header.classList.contains("nav-open"));
+    });
+    if (nav) nav.addEventListener("click", (event) => {
+      if (event.target && event.target.closest("a")) setOpen(false);
+    });
+    if (typeof doc.addEventListener === "function") {
+      doc.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") setOpen(false);
+      });
+    }
+    return true;
+  } catch {}
+  return false;
+}
 // Kept name: the original one-direction swap. It now sets both states
 // (see syncSiteHeaderSession), so it returns true whenever a header link
 // was found and set, in either direction.
 export const syncSiteHeaderSessionLink = syncSiteHeaderSession;
 try {
   syncSiteHeaderSession();
+  bindSiteNavToggle();
   if (typeof globalThis.addEventListener === "function") {
     globalThis.addEventListener("storage", (event) => {
       if (!event.key || (event.key.startsWith("sb-") && event.key.includes("-auth-token"))) syncSiteHeaderSession();
     });
     globalThis.addEventListener("pageshow", () => { syncSiteHeaderSession(); });
+    // Mobile audit Dec 9, 2026, public #6 (MAJOR): the homepage header
+    // showed "Log in" while /shredder and /auth.html showed the same
+    // browser profile signed in. All three read the same stored token,
+    // but only the header trusted a single scan at module-evaluation
+    // time: a token the Supabase client writes after parse (for example
+    // after an email-link sign-in settles, or after a slow storage write)
+    // never reached the header, because a storage event only fires in
+    // OTHER tabs and neither pageshow nor visibilitychange fires on a
+    // plain first load. The header now re-syncs on every event that can
+    // follow a session change in this tab — DOMContentLoaded, window
+    // focus, and one delayed re-check after load — and the homepage's own
+    // live auth check re-syncs it too (see index.html
+    // checkAuthentication), so the header converges on the real session
+    // instead of the first scan.
+    globalThis.addEventListener("focus", () => { syncSiteHeaderSession(); });
+    if (typeof globalThis.setTimeout === "function") {
+      globalThis.setTimeout(() => { syncSiteHeaderSession(); }, 1000);
+    }
     if (typeof globalThis.document !== "undefined" && globalThis.document && typeof globalThis.document.addEventListener === "function") {
+      globalThis.document.addEventListener("DOMContentLoaded", () => { syncSiteHeaderSession(); });
       globalThis.document.addEventListener("visibilitychange", () => {
         if (!globalThis.document.hidden) syncSiteHeaderSession();
       });

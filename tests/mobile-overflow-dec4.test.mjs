@@ -130,7 +130,9 @@ test('D3: sticky demo CTA bar shows on phones and stays hidden on desktop', asyn
   assert.equal(effectiveValue(rules, '.mobile-sticky-cta', 'display', 390), 'flex');
   assert.equal(effectiveValue(rules, '.mobile-sticky-cta', 'display', 1280), 'none');
   // The bar is fixed to the bottom, so the page must reserve room for it.
-  assert.equal(effectiveValue(rules, 'body', 'padding-bottom', 360), '4.5rem');
+  // Mobile audit Dec 9, 2026, public #3/#7 slimmed the bar (.6rem padding
+  // instead of .75rem), so the reserve is 4rem, not 4.5rem.
+  assert.equal(effectiveValue(rules, 'body', 'padding-bottom', 360), '4rem');
 });
 
 // --- Grid sanity: the feature grid collapses to one column below 824px -------
