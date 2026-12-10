@@ -83,7 +83,7 @@ test('search sends keyword and paging to Grants.gov, filters past deadlines, cac
   const second=await G.search(h.c,h.e,{keyword:'',page:0});assert.equal(second.cached,true);assert.equal(s.calls.length,1);
   const keyword=await G.search(h.c,h.e,{keyword:'fictional',page:0});assert.equal(keyword.items.length,2);assert.equal(s.calls[1].body.keyword,'fictional');
   const page=await G.search(h.c,h.e,{keyword:'',page:1});assert.equal(s.calls[2].body.startRecordNum,25);
-  assert.ok(s.admissions.every(p=>p.p_kind==='grants'&&p.p_limit===10&&p.p_global===50));
+  assert.ok(s.admissions.every(p=>p.p_kind==='grants'&&p.p_limit===50&&p.p_global===500));
  }finally{h.restore();}
 });
 test('a failed cache write never discards a good Grants.gov fetch',async()=>{
@@ -162,5 +162,64 @@ test('search deduplicates identical grant ids',async()=>{
   const first=await G.search(h.c,h.e,{keyword:'',page:0});
   assert.equal(first.items.length,1);
   assert.equal(first.total,2);
+ }finally{h.restore();}
+});
+
+// Dec 9, 2026 fix, root cause 1: the grants feed and the assistant died
+// on the anonymous free-tool daily budget for kind='grants' (10 per IP,
+// 50 shared per UTC day), and the shared P0001 mapping reported it as
+// "Knowledge usage or retry limit reached." — a misnomer, since the
+// public feed never reads an org allowance or AI/knowledge quota.
+test('an exhausted grants budget is a grants-specific daily-limit 429, never the shared knowledge message',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ const kb=require('../netlify/functions/lib/knowledge-base');
+ const mockRpc=kb.rpc;
+ // Simulate kb.database mapping the ft_admit P0001 to 429 with the
+ // shared text, exactly as production throws it.
+ kb.rpc=async(c,name,p)=>{if(name==='ft_admit'){const e=new Error('Knowledge usage or retry limit reached.');e.status=429;throw e;}return mockRpc(c,name,p);};
+ try{
+  s.hits=[hit()];s.hitCount=1;
+  await assert.rejects(G.search(h.c,h.e,{keyword:'',page:0}),e=>{
+   assert.equal(e.status,429);
+   assert.match(e.message,/daily limit/);
+   assert.match(e.message,/midnight UTC/);
+   assert.ok(!e.message.includes('Knowledge usage'),'shared knowledge text leaked into the grants error');
+   return true;
+  });
+  // The handler returns the same grants-specific 429 to the caller.
+  const F=require('../netlify/functions/lib/free-tools'),handler=require('../netlify/functions/grants-opportunities').handler;
+  const saved={enabled:F.enabled,configuration:kb.configuration};F.enabled=()=>true;kb.configuration=()=>h.c;
+  try{
+   const res=await handler({httpMethod:'POST',headers:{'x-nf-client-connection-ip':'192.0.2.1'},body:JSON.stringify({action:'search',keyword:'',page:0})});
+   assert.equal(res.statusCode,429);
+   const body=JSON.parse(res.body);
+   assert.match(body.error,/daily limit/);
+   assert.match(body.error,/midnight UTC/);
+   assert.ok(!body.error.includes('Knowledge usage'),'shared knowledge text leaked into the handler response');
+  }finally{F.enabled=saved.enabled;kb.configuration=saved.configuration;}
+ }finally{kb.rpc=mockRpc;h.restore();}
+});
+test('one assistant run admits once on a cold cache, not once per sub-call',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ s.hits=[hit()];s.hitCount=1;
+ try{
+  // One hit, so the run takes every sub-call path: the keyword search,
+  // the blank fallback search (<5 items), and a detail fetch — the
+  // shape that used to burn up to 12 admissions for one run.
+  const out=await G.assistant(h.c,h.e,{description:'Fictional grant opportunity workforce development',answers:{}});
+  assert.equal(out.matches.length,1);
+  assert.equal(s.admissions.length,1,'one assistant run admitted '+s.admissions.length+' times');
+  assert.ok(s.admissions.every(p=>p.p_kind==='grants'&&p.p_limit===50&&p.p_global===500));
+ }finally{h.restore();}
+});
+test('a cached second search admits nothing further',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ s.hits=[hit()];s.hitCount=1;
+ try{
+  await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(s.admissions.length,1);
+  await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(s.admissions.length,1,'cached search admitted again');
+  assert.equal(s.calls.length,1);
  }finally{h.restore();}
 });

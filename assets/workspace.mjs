@@ -19,6 +19,12 @@ let reqListQuery='',reqListStatus='',reqListPage=0,evListQuery='',evListCoverage
 let readinessFilters={mandatory:'',owner:'',category:'',status:''};
 let client,user,view,tab='Overview',busy=false,dirty=false,saveTimer,previewJob,analysis,pause=false,accountEpoch=0,sessionEndReason=null,featureFlags={},prefillAnalysisId=null,settingsOpen=false;
 let lastRenderedTab=null,lastMatchOutcome=null,lastOpenedId=null;
+// Dec 9, 2026 fix: the send wizard creates share links server-side but
+// sits above the tracking hub, which only re-rendered on tab load or
+// from its own form/revoke/follow-up handlers — so a wizard-created link
+// did not appear until reload. tracking() publishes its re-render here;
+// the wizard calls it after a send that created links.
+let refreshTrackingHub=null;
 // Dec 9, 2026 (PR2, UX #5): seven fixed tabs in workflow order. The
 // old 15-tab list (with names that changed with feature flags) is gone:
 // Readiness + Compliance and Quality fold into Review; Bid assessment +
@@ -1346,7 +1352,7 @@ function sendWizard(parent,s){
    else chk.append(node('p','Not run yet.'));
    chk.append(button('Run Document Checker',async()=>{const r=await mutate('checkDocument');wiz.checker=r.project.state.checkerResult;draw();message('Document check saved.');},true));
    c.append(button('Back',()=>{wiz.error='';wiz.step=3;draw();},true));
-   const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){wiz.error=e.message||'Send failed.';draw();}});
+   const sendBtn=button('Send',async()=>{sendBtn.disabled=true;try{const r=await call('proposal-send',{action:'send',projectId:view.project.id,recipients:wiz.recipients,subject:wiz.subject,message:wiz.message,delivery:wiz.delivery,expiresAt:wiz.expiresAt?new Date(wiz.expiresAt+'T23:59:59').toISOString():''});wiz.results=r;draw();if(r.sent.some(x=>x.link)&&refreshTrackingHub)await refreshTrackingHub();message(r.sent.length?('Sent to '+r.sent.length+' recipient'+(r.sent.length>1?'s':'')+(r.failed.length?'; '+r.failed.length+' failed.':'.')):'Nothing was sent.');}catch(e){wiz.error=e.message||'Send failed.';draw();}});
    if(!verified){sendBtn.disabled=true;c.append(node('p','Verify your email to send. The server rejects sends from an unverified sender.'));}
    c.append(sendBtn);
   }
@@ -1424,6 +1430,10 @@ async function tracking(parent,s){parent.append(node('p','Share a read-only host
    // text is built server-side and only says "on a section"; the
    // sectionId rides on the event, so the name is resolved here.
    if(e.kind==='dwell'&&e.sectionId){const sec=s.sections.find(x=>x.id===e.sectionId);text=e.text.replace('on a section','on '+(sec?'"'+sec.title+'"':'a section that is no longer in this proposal'));}feed.append(node('p',new Date(e.at).toLocaleString()+' · '+text));}}
+ // The send wizard publishes link creations through this hook (see the
+ // module-level refreshTrackingHub): a fresh drawHub after a wizard send
+ // is what puts the new link in the list without a reload.
+ refreshTrackingHub=drawHub;
  await drawHub();}
 
 async function download(id){const r=await api({action:'download',projectId:view.project.id,fileId:id});const a=node('a');a.href=r.url;a.download=r.name;a.rel='noopener';document.body.append(a);a.click();a.remove();}
