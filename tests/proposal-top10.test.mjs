@@ -341,6 +341,19 @@ test('feature 3: export package includes sentence-shred.xlsx once a shred is sav
  assert.ok(files.manifest.files.some(f=>f.name==='sentence-shred.xlsx'));
 });
 
+test('feature 3 fix: the sentence-shred buttons use the plain-language label',()=>{
+ // The live check found the run control still reading "Run sentence
+ // shred" after the UX rename ("Shred" becomes "Break into
+ // requirements" on buttons). Both the run and re-run buttons use the
+ // plain-language label now.
+ const {readFileSync}=require('node:fs');
+ const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
+ assert.ok(ws.includes("button('Break into requirements'"));
+ assert.ok(ws.includes("button('Break into requirements again'"));
+ assert.ok(!ws.includes('Run sentence shred'));
+ assert.ok(!ws.includes('Re-run sentence shred'));
+});
+
 // --- Feature 8: template gallery + reusable content library ---
 
 const T=require('../netlify/functions/lib/proposal-templates');
