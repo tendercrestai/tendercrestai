@@ -78,10 +78,16 @@ function createHandler(adapters={}){return async event=>{
   // Grant deadline reminders (Feature 4): the org-level on/off toggle,
   // default on. Org-scoped, so it runs before the project load below; the
   // SQL function enforces organization owner/editor. No new commit
-  // operation, so pw_commit needs no change for this toggle.
+  // operation, so pw_commit needs no change for this toggle. Naming:
+  // S.rpc prefixes the name with 'pw_' (proposal-service.js), so the
+  // unprefixed 'grant_reminders' here correctly reaches
+  // pw_grant_reminders — do NOT rename it to the pw_ name (that would
+  // apply the prefix a second time, reaching a function that does not exist).
   if(action==='grantReminders'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid grant reminder setting.');await S.rpc(config,'grant_reminders',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
   // Proposal follow-ups (Feature 6): org-level toggle, mirroring
   // grantReminders. The SQL function enforces organization owner/editor.
+  // Same naming rule as grantReminders: S.rpc adds the 'pw_' prefix, so
+  // 'proposal_followups' here correctly reaches pw_proposal_followups.
   if(action==='proposalFollowups'){kb.exact(data,['action','orgId','enabled']);if(typeof data.enabled!=='boolean')kb.fail(400,'Invalid proposal follow-up setting.');await S.rpc(config,'proposal_followups',{p_org:kb.uuid(data.orgId),p_user:user.id,p_enabled:data.enabled});return kb.reply(200,{saved:true,enabled:data.enabled});}
   // Saved searches (Feature 5): org-level Grants.gov searches with a
   // daily alert email for new matches. Org-scoped, so they run before

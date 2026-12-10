@@ -780,6 +780,66 @@ test('feature 4: grantReminders action saves the org toggle without loading a pr
  }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.rpc=originalRpc;process.env=env;}
 });
 
+test('notification prefs: toggle actions reach the pw_ database functions through S.rpc (Dec 9, 2026)',async()=>{
+ // Root-cause check, not a rename: proposals.js calls S.rpc with the
+ // UNPREFIXED names 'grant_reminders' / 'proposal_followups', and
+ // proposal-service.js:12 prefixes every S.rpc name with 'pw_' before
+ // calling kb.rpc, so the wire call is rpc/pw_grant_reminders and
+ // rpc/pw_proposal_followups — the functions the migrations define.
+ // Renaming the S.rpc calls to the pw_ names would double-prefix them
+ // (rpc/pw_pw_grant_reminders, which does not exist) and break both
+ // toggles. This test pins the full chain at the kb.rpc boundary.
+ const env={...process.env};
+ process.env.PROPOSAL_WORKSPACE_ENABLED='true';
+ const S=require('../netlify/functions/lib/proposal-service');
+ const originalConfig=S.kb.configuration,originalAuth=S.kb.authenticate,originalRpc=S.kb.rpc;
+ S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id:'11111111-1111-4111-8111-111111111111'},token:'test'});
+ const calls=[];
+ S.kb.rpc=async(c,name,args)=>{calls.push({name,args});return null;};
+ const createHandler=require('../netlify/functions/proposals').createHandler;
+ const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ try{
+  const on=await post({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true});
+  assert.equal(on.statusCode,200);
+  assert.deepEqual(JSON.parse(on.body),{saved:true,enabled:true});
+  const off=await post({action:'proposalFollowups',orgId:'22222222-2222-4222-8222-222222222222',enabled:false});
+  assert.equal(off.statusCode,200);
+  assert.deepEqual(JSON.parse(off.body),{saved:true,enabled:false});
+  // Admit first, then the toggle — both with the pw_ prefix applied
+  // by S.rpc, and the exact (p_org, p_user, p_enabled) args the
+  // migration functions accept.
+  assert.deepEqual(calls.map(c=>c.name),['pw_admit','pw_grant_reminders','pw_admit','pw_proposal_followups']);
+  assert.deepEqual(calls[1].args,{p_org:'22222222-2222-4222-8222-222222222222',p_user:'11111111-1111-4111-8111-111111111111',p_enabled:true});
+  assert.deepEqual(calls[3].args,{p_org:'22222222-2222-4222-8222-222222222222',p_user:'11111111-1111-4111-8111-111111111111',p_enabled:false});
+ }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.kb.rpc=originalRpc;process.env=env;}
+});
+
+test('notification prefs: guard against the double-prefix rename (Dec 9, 2026)',()=>{
+ const src=readFileSync(new URL('../netlify/functions/proposals.js',import.meta.url),'utf8');
+ const service=readFileSync(new URL('../netlify/functions/lib/proposal-service.js',import.meta.url),'utf8');
+ const followups=readFileSync(new URL('../netlify/functions/lib/proposal-followups.js',import.meta.url),'utf8');
+ // S.rpc prefixes 'pw_' itself (proposal-service.js:12), so callers
+ // must pass the unprefixed names — a pw_ name here would reach the
+ // database as pw_pw_* and 404.
+ assert.ok(src.includes("S.rpc(config,'grant_reminders'"));
+ assert.ok(src.includes("S.rpc(config,'proposal_followups'"));
+ assert.ok(!src.includes("S.rpc(config,'pw_grant_reminders'"));
+ assert.ok(!src.includes("S.rpc(config,'pw_proposal_followups'"));
+ assert.ok(!/S\.rpc\(config,'pw_/.test(src));
+ assert.ok(!src.includes('pw_pw_'));
+ assert.ok(!service.includes('pw_pw_'));
+ assert.ok(!followups.includes('pw_pw_'));
+ // No direct kb.rpc call (which does NOT prefix) uses the unprefixed
+ // names either: kb.rpc callers pass the full function name.
+ assert.ok(!/kb\.rpc\(config,'(grant_reminders|proposal_followups)'/.test(src));
+ assert.ok(!/kb\.rpc\(config,'(grant_reminders|proposal_followups)'/.test(followups));
+ // The pw_ functions accept exactly what the toggles pass.
+ const sql=readFileSync(new URL('../supabase/migrations/20261209030000_proposal_followups.sql',import.meta.url),'utf8');
+ assert.match(sql,/create function public\.pw_proposal_followups\(p_org uuid, p_user uuid, p_enabled boolean\) returns void/);
+ assert.match(sql,/perform public\.kb_require\(p_org, p_user, array\['owner', 'editor'\]\);/);
+ assert.match(sql,/update public\.kb_organizations set proposal_followups_enabled = p_enabled where id = p_org;/);
+});
+
 test('feature 4: organizations list carries the grant reminders toggle, and no new cron schedule is added',()=>{
  const src=readFileSync(new URL('../netlify/functions/knowledge.js',import.meta.url),'utf8');
  assert.ok(src.includes('kb_organizations(id,name,grant_reminders_enabled,proposal_followups_enabled)'));
