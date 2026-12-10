@@ -5,6 +5,7 @@ import {
   truncate, matchEvidenceOutcome, matchEvidenceMessage,
   requirementSourceNeedsReview, searchListItems, paginateList, pageRangeText,
   dedupeDraftJobs, partitionJobs, isNeedsInputOnly, draftNoTextMessage, shortId,
+  blockerBreakdownLine, memberLabel, formatFileSize,
 } from "../assets/ui-helpers.mjs";
 
 // Regression tests for the Dec 5, 2026 logged-in E2E review, client side
@@ -48,6 +49,31 @@ async function workspaceSource() {
   return readFile(new URL("assets/workspace.mjs", root), "utf8");
 }
 
+// PR2 (Dec 9, 2026): requirements() is multi-line since the M4 form
+// collapse, so a single-line grab truncates it mid-expression. Extract
+// by brace depth instead, stripping string literals (including template
+// literals with their ${} interpolations, whose braces are balanced
+// inside the literal) and line comments first.
+function extractBalancedFunction(source, startPrefix) {
+  const lines = source.split("\n");
+  const start = lines.findIndex((l) => l.startsWith(startPrefix));
+  assert.ok(start >= 0, startPrefix + " must exist in assets/workspace.mjs");
+  const strip = (s) => s
+    .replace(/\/\/.*$/, "")
+    .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/`(?:[^`\\]|\\.)*`/g, "``");
+  let depth = 0;
+  for (let i = start; i < lines.length; i++) {
+    for (const ch of strip(lines[i])) {
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+    }
+    if (depth === 0 && i > start) return lines.slice(start, i + 1).join("\n");
+  }
+  throw new Error(startPrefix + " never closes");
+}
+
 // recoverableJobs() and exportsPanel() span several lines, unlike the
 // single-line renderers: take the lines from the start line through the
 // first following line that is exactly "}".
@@ -84,17 +110,26 @@ const pagerStub = (container, page) => { container.append(makeEl("p", pageRangeT
 
 // --- M2: Requirements tab must not present human coverage and accepted
 // evidence support as if they were one value. -------------------------------
+// PR2 (Dec 9, 2026, M4 + M5): the three per-requirement forms collapsed
+// into one "Review requirement" step and the status derives from one model:
+// a single status line names each layer (evidence, compliance, response)
+// and coverage is derived from accepted evidence, not asked again. The
+// old two-line labels and the assess-coverage form are gone by design.
 async function loadRequirements() {
   const source = await workspaceSource();
-  const line = source.split("\n").find((l) => l.startsWith("function requirements(parent,s){"));
-  assert.ok(line, "requirements() must exist in assets/workspace.mjs");
+  const line = extractBalancedFunction(source, "function requirements(parent,s){");
+  // PR2 M5 (Dec 9, 2026): requirements() calls the module-level
+  // requirementStatusLine() helper; extract it the same way the other
+  // loaders extract isOwnJob.
+  const statusLine = source.split("\n").find((l) => l.startsWith("function requirementStatusLine(r){"));
+  assert.ok(statusLine, "requirementStatusLine() must exist in assets/workspace.mjs");
   const view = { project: { state: null } };
   const requirements = new Function("node", "button", "card", "form", "select", "field", "sources",
     "duplicatePairs", "assignment", "canWrite", "canReview", "mutate", "message", "render", "submit",
     "truncate", "matchEvidenceOutcome", "matchEvidenceMessage", "requirementSourceNeedsReview",
     "searchListItems", "paginateList", "appendPager", "sentenceShredPanel",
     "reqListQuery", "reqListStatus", "reqListPage", "lastMatchOutcome", "tab", "evListQuery", "evListPage", "view",
-    line + "; return requirements;")(
+    statusLine + "\n" + line + "; return requirements;")(
     nodeStub, buttonStub, cardStub, formStub, selectStub, fieldStub, () => {},
     () => {}, () => {}, () => true, () => true, async () => ({}), () => {}, () => {}, submitStub,
     truncate, matchEvidenceOutcome, matchEvidenceMessage, requirementSourceNeedsReview,
@@ -119,16 +154,18 @@ test("requirements tab labels accepted mappings and human judgement separately (
   };
   requirements(parent, state);
   const texts = collectText(parent);
-  assert.ok(texts.some((t) => t === "Evidence support (accepted mappings): supported · human compliance: Compliant"),
-    "support line must name the accepted-mappings layer");
-  assert.ok(texts.some((t) => t === "Coverage (human judgement): supported (human-confirmed) · response approval: approved"),
-    "coverage line must name the human-judgement layer");
+  assert.ok(texts.some((t) => t === "Ready — evidence supported, compliance confirmed, response approved."),
+    "status line must name each layer separately when all three hold");
+  assert.ok(texts.some((t) => t === "Coverage (derived from evidence): supported"),
+    "coverage must be shown as derived from evidence, not as a human judgement");
   assert.ok(!texts.some((t) => t.startsWith("Evidence support: ")),
     "the bare 'Evidence support:' label must not remain");
   assert.ok(!texts.some((t) => t.startsWith("Coverage: ")),
     "the bare 'Coverage:' label must not remain");
-  assert.ok(texts.includes("Human coverage does not change evidence support and does not unblock readiness or a Compliant decision."),
-    "the assess-coverage form must carry the plain note that coverage does not change support or unblock readiness");
+  assert.ok(texts.some((t) => t === "Coverage is derived from accepted evidence: supported. Response approval is a button on the drafted section in the Draft tab."),
+    "the single Review requirement form must explain where coverage and response approval come from");
+  assert.ok(texts.includes("Review requirement"),
+    "the single Review requirement form must be present");
 });
 
 // --- m3: detached-anchor downloads do not fire in Safari/Firefox. ---------
@@ -302,12 +339,12 @@ async function loadExportsPanel(view) {
   return new Function("node", "button", "card", "form", "field", "select", "submit",
     "mutate", "waitJob", "canWrite", "canReview", "view", "checklist", "download",
     "partitionJobs", "dedupeDraftJobs", "jobErrorText", "isNeedsInputOnly", "draftNoTextMessage",
-    "truncate", "shortId", "user",
+    "truncate", "shortId", "user", "blockerBreakdownLine", "memberLabel", "formatFileSize",
     ownLine + "\n" + fnSrc + "; return exportsPanel;")(
     nodeStub, buttonStub, cardStub, formStub, fieldStub, selectStub, submitStub,
     async () => ({}), async () => {}, () => true, () => true, view, () => {}, async () => {},
     partitionJobs, dedupeDraftJobs, () => null, isNeedsInputOnly, draftNoTextMessage,
-    truncate, shortId, { id: JOB_USER });
+    truncate, shortId, { id: JOB_USER }, blockerBreakdownLine, memberLabel, formatFileSize);
 }
 
 test("exports job cards show Retry / resume only to the requester (m7)", async () => {

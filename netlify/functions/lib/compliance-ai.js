@@ -76,26 +76,41 @@ function sourceUnits(segment) {
 function excerptCatalog(segments) {
   const excerpts = [];
   const splitter = new Intl.Segmenter("en", { granularity: "sentence" });
+  // Collect sentences first, merging a sentence that starts with a
+  // lowercase letter into the previous sentence of the same segment: a
+  // PDF line wrap splits one sentence across lines ("...in writing.\n
+  // would be submitted..."), and the continuation line then reads as its
+  // own sentence. A list marker ("b) ...") is a new item, not a
+  // continuation, so it never merges.
+  const sentences = [];
   for (const segment of segments) for (const line of sourceUnits(segment)) {
     for (const part of splitter.segment(line.replace(/\n/g, " "))) {
       const sentence = line.slice(part.index, part.index + part.segment.length).trim();
       if (!sentence) continue;
-      // Preserve all bytes of long sentences, but flag fragment classification as uncertain.
-      for (let offset = 0; offset < sentence.length; offset += 3000) {
-        const quote = sentence.slice(offset, offset + 3000), id = "e" + excerpts.length;
-        const options = [];
-        function add(value, kind) {
-          const existing = options.find(x => x.value === value);
-          if (existing && kind !== "text") existing.kind = kind;
-          else if (value && !existing) options.push({ id: id + "v" + options.length, value, kind });
-        }
-        add(quote, "text");
-        const colon = quote.indexOf(":");
-        if (colon >= 0) add(quote.slice(colon + 1).trim().replace(/\.$/, ""), "text");
-        for (const match of quote.matchAll(/\b(?:UTC|GMT|[ECMP][SD]T)\b/g)) add(match[0], "timezone");
-        for (const match of quote.matchAll(/\b\d+(?:\.\d+)?\s*(?:%|points?\b)/g)) add(match[0], "weight");
-        excerpts.push({ id, segment_id: segment.id, text: quote, fragmented: sentence.length > 3000, options });
+      const prev = sentences[sentences.length - 1];
+      if (prev && prev.segment_id === segment.id && /^[a-z]/.test(sentence) &&
+          !/^(?:[-•*]|\d+[.)]|[a-z][.)])\s/.test(sentence)) {
+        prev.text += " " + sentence;
+        prev.merged = true;
+      } else sentences.push({segment_id: segment.id, text: sentence, merged: false});
+    }
+  }
+  for (const {segment_id, text: sentence} of sentences) {
+    // Preserve all bytes of long sentences, but flag fragment classification as uncertain.
+    for (let offset = 0; offset < sentence.length; offset += 3000) {
+      const quote = sentence.slice(offset, offset + 3000), id = "e" + excerpts.length;
+      const options = [];
+      function add(value, kind) {
+        const existing = options.find(x => x.value === value);
+        if (existing && kind !== "text") existing.kind = kind;
+        else if (value && !existing) options.push({ id: id + "v" + options.length, value, kind });
       }
+      add(quote, "text");
+      const colon = quote.indexOf(":");
+      if (colon >= 0) add(quote.slice(colon + 1).trim().replace(/\.$/, ""), "text");
+      for (const match of quote.matchAll(/\b(?:UTC|GMT|[ECMP][SD]T)\b/g)) add(match[0], "timezone");
+      for (const match of quote.matchAll(/\b\d+(?:\.\d+)?\s*(?:%|points?\b)/g)) add(match[0], "weight");
+      excerpts.push({ id, segment_id, text: quote, fragmented: sentence.length > 3000, options });
     }
   }
   return excerpts;
@@ -219,6 +234,37 @@ function sourceNeedsReview(source, requirementText) {
   if (!citationMatch(source.quote, requirementText)) return "quote-mismatch";
   return null;
 }
+// A model-selected excerpt is not a requirement just because the model
+// selected it. PDF line wraps and form layouts produce excerpts that are
+// fragments of a sentence ("Eastern Time.", "would be submitted in
+// writing...") or buyer-side statements about the buyer's own process
+// ("Late proposals will not be evaluated.", "A 30-day extension may be
+// granted, subject to prior approval."). Those are background, not
+// obligations, and treating them as requirements inflates every
+// downstream count (checklist items, audit findings, readiness items).
+// validateOutput drops them and records why, so the drop is auditable
+// instead of silent. A complete sentence that states an obligation —
+// modal verb, imperative verb, deadline, optional/conditional wording,
+// or an evaluation weight — is kept.
+const OBLIGATION_SIGNAL = /\b(shall|must|should|required|mandatory|is required to|are required to|will be required to)\b/i;
+const BUYER_SIDE_PASSIVE = /\b(?:will|shall|may)\s+(?:not\s+)?be\s+(?:evaluated|granted|awarded|considered|reviewed|rejected|accepted|notified)\b/i;
+function dropRequirementReason(quote, weight) {
+  const text = String(quote || "").trim();
+  if (!text) return "empty";
+  if (/^[a-z]/.test(text)) return "continuation-fragment";
+  if (/\.\.\.$|…$/.test(text)) return "truncated";
+  if (quoteLooksLikeFragment(text)) return "fragment";
+  const words = text.match(/[\p{L}\p{N}]+/gu) || [];
+  const imperative = /^(?:\d+[.)]\s*)?(?:submit|provide|furnish|include|attach|deliver|demonstrate|maintain|obtain|ensure|comply with|complete|prepare|present|supply|file|upload)\b/i.test(text);
+  const dueDate = /\b(due|deadline)\b/i.test(text) && /\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\b|\b\d+\s+(?:days|weeks|months|years)\b/i.test(text);
+  const optional = /\b(not required|not mandatory|optional|may submit|may provide|at the bidder'?s (?:option|discretion)|if (?:requested|required|applicable))\b/i.test(text);
+  const conditional = /\b(if|unless|except|when|where applicable|as applicable|subject to)\b/i.test(text) && /\b(shall|must|required|provide|submit|deliver|include)\b/i.test(text);
+  if (weight !== null && weight !== undefined) return null;
+  if (OBLIGATION_SIGNAL.test(text) || imperative || dueDate || optional || conditional) return null;
+  if (BUYER_SIDE_PASSIVE.test(text)) return "buyer-statement";
+  if (words.length < 3) return "fragment";
+  return null;
+}
 function validateOutput(output, segments, documents) {
   if (!exactKeys(output, ["requirements", "facts"]) ||
       !Array.isArray(output.requirements) || output.requirements.length > 80 ||
@@ -272,7 +318,15 @@ function validateOutput(output, segments, documents) {
   });
   // A model-selected deadline that does not parse as a date is dropped, not
   // stored: the same form-noise failure as the server-derived path above.
-  return { requirements, facts: facts.filter(f => f.type !== "Submission Deadline" || validDeadline(f.value)) };
+  // Fragments and buyer-side statements are dropped by the same rule (see
+  // dropRequirementReason); the drop is recorded, not silent.
+  const dropped = [];
+  const keptRequirements = requirements.filter(r => {
+    const reason = dropRequirementReason(r.requirement, r.evaluation_weight);
+    if (reason) dropped.push({ quote: r.requirement, reason });
+    return !reason;
+  });
+  return { requirements: keptRequirements, dropped, facts: facts.filter(f => f.type !== "Submission Deadline" || validDeadline(f.value)) };
 }
 function deduplicate(rows) {
   const merged = new Map();
@@ -340,4 +394,4 @@ async function analyzeChunk(segments, documents, fetcher = fetch, options = {}) 
     estimatedCostUSD: validated.estimatedCostUSD }));
   return validated;
 }
-module.exports = { schema, SYSTEM, GRANT_SYSTEM, validateOutput, deduplicate, fingerprint, normalize, similarPairs, SIMILAR_PAIRS_MAX_ROWS, analyzeChunk, excerptCatalog, resolveReferences, usageTokens, estimateCostUSD, modelPrices, validDeadline, FACTS, CATEGORIES, distinctiveWords, citationMatch, sectionLooksLikeFragment, quoteLooksLikeFragment, sourceNeedsReview };
+module.exports = { schema, SYSTEM, GRANT_SYSTEM, validateOutput, deduplicate, fingerprint, normalize, similarPairs, SIMILAR_PAIRS_MAX_ROWS, analyzeChunk, excerptCatalog, resolveReferences, usageTokens, estimateCostUSD, modelPrices, validDeadline, FACTS, CATEGORIES, distinctiveWords, citationMatch, sectionLooksLikeFragment, quoteLooksLikeFragment, sourceNeedsReview, dropRequirementReason };

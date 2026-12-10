@@ -30,7 +30,10 @@ test("explicit optional/negated requirements do not become mandatory; prohibitio
     assert.equal(ai.validateOutput(output([row({quote})]),s,docs).requirements[0].mandatory,expected);
   }
   const s=[{...segments[0],text:"The vendor is not required to provide a certificate."}];
-  assert.equal(ai.validateOutput(output([row({quote:"required to provide a certificate."})]),s,docs).requirements[0].mandatory,"No");
+  // Dec 9, 2026 (PR2, M2): a lowercase mid-sentence fragment is no
+  // longer a requirement at all, so the negated case is now asserted on
+  // the complete sentence instead of the fragment quote.
+  assert.equal(ai.validateOutput(output([row({quote:"The vendor is not required to provide a certificate."})]),s,docs).requirements[0].mandatory,"No");
 });
 test("exact duplicate merging retains all sources and flags classification conflict",()=>{
   const r=ai.validateOutput(output([row()]),segments,docs).requirements[0];
@@ -173,6 +176,53 @@ test("imperative obligations and due-date statements are mandatory, not unclear"
   assert.equal(ai.validateOutput(output([row({quote:"Bidders may submit questions by email."})]),s2,docs).requirements[0].mandatory,"No");
   const s3=[{...segments[0],text:"Payment is due 30 days after invoice."}];
   assert.equal(ai.validateOutput(output([row({quote:"Payment is due 30 days after invoice.",mandatory:"No"})]),s3,docs).requirements[0].mandatory,"No");
+});
+test("fragment excerpts are dropped, not stored as requirements (PR2 M2)",()=>{
+  // Audit fragments (Dec 9, 2026): "Eastern Time.", "would be submitted
+  // in writing...", "Late proposals will not be evaluated.", "A 30-day
+  // extension may be granted, subject to prior approval." Each was a
+  // requirement, checklist item and audit finding. They are background,
+  // not obligations, and are now dropped with a recorded reason.
+  const check=(quote,reason)=>{
+    const s=[{...segments[0],text:quote}];
+    const out=ai.validateOutput(output([row({quote})]),s,docs);
+    assert.equal(out.requirements.length,0,quote);
+    assert.equal(out.dropped.length,1,quote);
+    assert.equal(out.dropped[0].reason,reason,quote);
+  };
+  check("Eastern Time.","fragment");
+  check("would be submitted in writing...","continuation-fragment");
+  check("Late proposals will not be evaluated.","buyer-statement");
+  check("A 30-day extension may be granted, subject to prior approval.","buyer-statement");
+  // Real obligations survive the same filter, including the deadline
+  // line and the soft "should" obligation.
+  const keep=(quote)=>{
+    const s=[{...segments[0],text:quote}];
+    const out=ai.validateOutput(output([row({quote})]),s,docs);
+    assert.equal(out.requirements.length,1,quote);
+    assert.equal(out.dropped.length,0,quote);
+  };
+  keep("The vendor must provide three references.");
+  keep("Format: Submit one PDF proposal.");
+  keep("Deadline: 30 November 2026.");
+  keep("The vendor should describe its sustainability program.");
+  keep("Payment is due 30 days after invoice.");
+  assert.equal(ai.dropRequirementReason("Eastern Time.",null),"fragment");
+  assert.equal(ai.dropRequirementReason("The vendor must provide three references.",null),null);
+  assert.equal(ai.dropRequirementReason("Technical evaluation weight: 40%.","40%"),null);
+});
+test("line-wrap continuations merge back into one excerpt (PR2 M2)",()=>{
+  const ss=[{id:"s1",document_id:"doc",page:2,section:"Section L",text:"Proposals are due by 5:00 PM.\nEastern Time. The vendor must provide three references.\nwould be submitted in writing."}];
+  const catalog=ai.excerptCatalog(ss);
+  // "would be submitted in writing." starts lowercase: it merges into
+  // the previous sentence instead of becoming its own excerpt.
+  assert.ok(!catalog.some(e=>/would be submitted/.test(e.text)&&/^[a-z]/.test(e.text.trim())));
+  assert.ok(catalog.some(e=>/The vendor must provide three references\.\s*would be submitted in writing\./.test(e.text)));
+  // "Eastern Time." stays its own excerpt (capital start) but is dropped
+  // by validateOutput, never stored.
+  const out=ai.validateOutput(ai.resolveReferences({requirements:catalog.map(e=>({excerpt_id:e.id,category:"Administrative",mandatory:"Yes",uncertain:false})),facts:[]},catalog),ss,docs);
+  assert.ok(!out.requirements.some(r=>r.requirement==="Eastern Time."));
+  assert.ok(out.requirements.some(r=>/The vendor must provide three references/.test(r.requirement)));
 });
 test("submission deadlines must parse as real dates; form noise is dropped, not displayed",()=>{
   for(const [value,expected] of [

@@ -197,13 +197,28 @@ test('feature 10: gaps list requirements with no accepted evidence, excluding pr
  assert.equal(out.gaps[0].projectTitle,'Fictional');
  assert.equal(out.truncated,false);
 });
-test('feature 10: gaps cap at 200 and report truncation',()=>{
+test('feature 10: gaps cap per project and interleave, and report the true total (PR2 M11)',()=>{
  const G=require('../netlify/functions/lib/proposal-gaps');
  const s=core.initial('Fictional','Fictional');
  s.requirements=Array.from({length:250},(_,i)=>({id:'r'+i,text:'Requirement '+i,mandatory:'Yes',category:'Other',status:'Needs Review',support:'needs review',sources:[]}));
  const out=G.computeGaps([{id:'p1',state:s}]);
- assert.equal(out.gaps.length,200);
+ // One project can no longer dominate the wall: at most 25 of its gaps
+ // show, and the total is the true count, not the cap.
+ assert.equal(out.gaps.length,25);
+ assert.equal(out.total,250);
  assert.equal(out.truncated,true);
+ // Two projects interleave round-robin: the small project's gaps all
+ // appear, in order, instead of being crowded out by the large one.
+ const big=core.initial('Big','Fictional');
+ big.requirements=Array.from({length:100},(_,i)=>({id:'b'+i,text:'Big requirement '+i,mandatory:'Yes',category:'Other',status:'Needs Review',support:'needs review',sources:[]}));
+ const small=core.initial('Small','Fictional');
+ small.requirements=Array.from({length:3},(_,i)=>({id:'s'+i,text:'Small requirement '+i,mandatory:'Yes',category:'Other',status:'Needs Review',support:'needs review',sources:[]}));
+ const mixed=G.computeGaps([{id:'p-big',state:big},{id:'p-small',state:small}]);
+ assert.equal(mixed.gaps.length,28);
+ assert.equal(mixed.total,103);
+ assert.deepEqual(mixed.gaps.filter(g=>g.projectId==='p-small').map(g=>g.requirementId),['s0','s1','s2']);
+ assert.equal(mixed.gaps[0].requirementId,'b0');
+ assert.equal(mixed.gaps[1].requirementId,'s0');
 });
 test('feature 10: usage totals count shares, opens, drafted words and sign-offs with an honest average',()=>{
  const G=require('../netlify/functions/lib/proposal-gaps');
@@ -225,6 +240,22 @@ test('feature 10: usage totals count shares, opens, drafted words and sign-offs 
  assert.equal(empty.signed,0);
  assert.equal(empty.avgTimeToSignature,null);
  assert.equal(empty.avgTimeToSignatureBasis,null);
+});
+test('feature 10: usage counts completed draft previews once, never twice (PR2 M11)',()=>{
+ const G=require('../netlify/functions/lib/proposal-gaps');
+ const s=core.initial('Fictional','Fictional');
+ s.sections=[{id:'sec-a',title:'Intro',text:'[NEEDS INPUT: evidence]',revision:0,status:'draft',claims:[],unverified:false}];
+ // The saved section is only a placeholder, so the completed preview's
+ // seven words count as drafted words.
+ const withPreview=G.computeUsage([{id:'p1',state:s,created_at:'2026-12-04T00:00:00Z'}],[],[{projectId:'p1',sectionId:'sec-a',text:'We will deliver the work on time.'}]);
+ assert.equal(withPreview.wordsDrafted,7);
+ // Once the preview is accepted into the section, it counts once.
+ s.sections[0].text='We will deliver the work on time.';
+ const accepted=G.computeUsage([{id:'p1',state:s,created_at:'2026-12-04T00:00:00Z'}],[],[{projectId:'p1',sectionId:'sec-a',text:'We will deliver the work on time.'}]);
+ assert.equal(accepted.wordsDrafted,7);
+ // A placeholder-only preview adds no words of its own.
+ const placeholder=G.computeUsage([{id:'p1',state:s,created_at:'2026-12-04T00:00:00Z'}],[],[{projectId:'p1',sectionId:'sec-a',text:'[NEEDS INPUT: evidence]'}]);
+ assert.equal(placeholder.wordsDrafted,7);
 });
 test('feature 10: gaps and usage actions read org projects the caller can see',async()=>{
  const P=require('../netlify/functions/proposals');
@@ -362,8 +393,12 @@ test('feature 3 fix: the sentence-shred buttons use the plain-language label',()
  // plain-language label now.
  const {readFileSync}=require('node:fs');
  const ws=readFileSync(new URL('../assets/workspace.mjs',import.meta.url),'utf8');
- assert.ok(ws.includes("button('Break into requirements'"));
- assert.ok(ws.includes("button('Break into requirements again'"));
+ // PR2 shred re-run nit (Dec 9, 2026): the first-run button reads
+ // "Break into requirements" and the re-run button "Break into
+ // requirements again"; the RFP-tab button picks between them on whether
+ // requirements already exist.
+ assert.ok(ws.includes("button(s.requirements.length?'Break into requirements again':'Break into requirements'"), "RFP-tab shred button does not switch label on existing requirements");
+ assert.ok(ws.includes("button('Break into requirements again'"), "re-run shred button missing");
  assert.ok(!ws.includes('Run sentence shred'));
  assert.ok(!ws.includes('Re-run sentence shred'));
 });
