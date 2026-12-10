@@ -59,6 +59,14 @@ function createHandler(adapters={}){return async event=>{
   if(action==='create'){
    kb.exact(data,['action','orgId','title','company','grant']);const state=core.initial(data.title,data.company,data.grant===true);const id=await S.rpc(config,'create',{p_org:kb.uuid(data.orgId),p_user:user.id,p_title:state.title,p_state:state});return kb.reply(200,{id});
   }
+  // Sample proposal (UX first slice, change 6, Dec 9, 2026): one click
+  // creates the fictional sample project (see lib/sample-proposal.js).
+  // Same create RPC as a blank project, so membership and limits are
+  // identical; the client opens an existing sample instead of creating
+  // a second one.
+  if(action==='sampleCreate'){
+   kb.exact(data,['action','orgId']);const state=require('./lib/sample-proposal').sampleProjectState();const id=await S.rpc(config,'create',{p_org:kb.uuid(data.orgId),p_user:user.id,p_title:state.title,p_state:state});return kb.reply(200,{id});
+  }
   if(action==='clientUsage'){kb.exact(data,['action']);return kb.reply(200,await require('./lib/client-usage').clientUsage(config,user,token));}
   // Grant deadline reminders (Feature 4): the org-level on/off toggle,
   // default on. Org-scoped, so it runs before the project load below; the
@@ -86,7 +94,7 @@ function createHandler(adapters={}){return async event=>{
   // Shares are read with the service key because proposal_shares has no
   // permissive policy; they are scoped to the same project ids. No
   // pw_commit change: nothing is saved here.
-  if(action==='gaps'||action==='usage'){kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);const projects=await kb.database(config,'pw_projects?org_id=eq.'+orgId+'&select=id,org_id,title,created_at,state&order=updated_at.desc&limit='+require('./lib/proposal-gaps').PROJECT_LIMIT,{token});const gapsLib=require('./lib/proposal-gaps');if(action==='gaps')return kb.reply(200,gapsLib.computeGaps(projects));const ids=[...new Set((Array.isArray(projects)?projects:[]).map(p=>p.id).filter(id=>typeof id==='string'))];let shares=[];for(let i=0;i<ids.length;i+=100)shares.push(...await S.db(config,'proposal_shares?project_id=in.('+ids.slice(i,i+100).join(',')+')&select=project_id,first_viewed_at'));return kb.reply(200,gapsLib.computeUsage(projects,shares));}
+  if(action==='gaps'||action==='usage'){kb.exact(data,['action','orgId']);const orgId=kb.uuid(data.orgId);const projects=await kb.database(config,'pw_projects?org_id=eq.'+orgId+'&select=id,org_id,title,created_at,state&order=updated_at.desc&limit='+require('./lib/proposal-gaps').PROJECT_LIMIT,{token});const gapsLib=require('./lib/proposal-gaps');if(action==='gaps')return kb.reply(200,gapsLib.computeGaps(projects));const ids=[...new Set((Array.isArray(projects)?projects:[]).map(p=>p.id).filter(id=>typeof id==='string'))];let shares=[];for(let i=0;i<ids.length;i+=100)shares.push(...await S.db(config,'proposal_shares?project_id=in.('+ids.slice(i,i+100).join(',')+')&select=project_id,first_viewed_at'));let previews=[];for(let i=0;i<ids.length;i+=100)previews.push(...await S.db(config,'pw_jobs?project_id=in.('+ids.slice(i,i+100).join(',')+')&kind=eq.draft&status=eq.Completed&select=project_id,result'));return kb.reply(200,gapsLib.computeUsage(projects,shares,previews.map(j=>({projectId:j.project_id,sectionId:j.result?.sectionId||null,text:j.result?.text||''}))));}
   // Template gallery + reusable content library (Feature 8): org-scoped,
   // so they run before the project load below. Templates are built-ins
   // (org_id null) plus the organization's own saved templates; blocks are

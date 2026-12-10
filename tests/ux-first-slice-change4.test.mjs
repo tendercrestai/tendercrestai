@@ -7,10 +7,10 @@ const require = createRequire(import.meta.url);
 // Change 4 (Dec 9, 2026, UX first slice): the "Your next step" checklist
 // renders on the dashboard for every signed-in user until their first
 // proposal is sent, regardless of the intelligence flag. Completion still
-// reads saved project/org state, never clicks. The flag still gates the
-// Bid Intelligence / Compliance and Quality / Source metadata / Settings
-// and Billing tabs, the "Proposal Studio" naming and the One-click
-// Proposal Studio panel; none of that changes here.
+// reads saved project/org state, never clicks.
+// PR2 (Dec 9, 2026, M12 + UX #5): drafting precedes bid review and the
+// server returns the seven tab names directly (Draft, Review), so the
+// "next" values below are tab names, not the old area names.
 const root = new URL("../", import.meta.url);
 const read = (p) => readFile(new URL(p, root), "utf8");
 const I = require("../netlify/functions/lib/customer-intelligence");
@@ -47,18 +47,18 @@ test("dashboard onboarding aggregates saved state across projects and orgs", () 
   s.analysis = { id: "analysis" };
   const withRfp = I.dashboardOnboarding({ orgCount: 1, documents: 1, projects: [project("p1", s, "2026-12-08T00:00:00.000Z")], sent: false });
   assert.equal(withRfp.completed, 3);
-  assert.equal(withRfp.next, "Bid Intelligence");
+  assert.equal(withRfp.next, "Draft");
   assert.equal(withRfp.projectId, "p1");
 
   s.sections[0].text = "Employee count: 10";
   const withDraft = I.dashboardOnboarding({ orgCount: 1, documents: 1, projects: [project("p1", s, "2026-12-08T00:00:00.000Z")], sent: false });
   assert.equal(withDraft.completed, 4);
-  assert.equal(withDraft.next, "Bid Intelligence");
+  assert.equal(withDraft.next, "Review");
 
   s.strategy = I.strategy(s, 0);
   const done = I.dashboardOnboarding({ orgCount: 1, documents: 1, projects: [project("p1", s, "2026-12-08T00:00:00.000Z")], sent: false });
   assert.equal(done.completed, 5);
-  assert.equal(done.next, "Compliance and Quality");
+  assert.equal(done.next, "Review");
 
   // A stale strategy (content changed after the report) does not count.
   s.sections[0].text = "Employee count: 20";
@@ -123,10 +123,10 @@ test("dashboardOnboarding action renders with the intelligence flag off", async 
   assert.equal(r.statusCode, 200);
   const body = JSON.parse(r.body);
   assert.equal(body.completed, 5);
-  assert.equal(body.next, "Compliance and Quality");
+  assert.equal(body.next, "Review");
   assert.equal(body.sent, false);
   assert.equal(body.projectId, uid);
-  assert.deepEqual(body.steps.map((x) => x.id), ["profile", "knowledge", "rfp", "bid", "proposal"]);
+  assert.deepEqual(body.steps.map((x) => x.id), ["profile", "knowledge", "rfp", "proposal", "bid"]);
 });
 
 test("dashboardOnboarding action reports sent when a share link exists, and empty state with no orgs", async () => {
@@ -154,11 +154,12 @@ test("dashboard checklist is wired in the client without the intelligence flag",
   assert.ok(js.includes("void loadDashboardChecklist();"), "dashboard checklist is not loaded on dashboard open");
   assert.ok(js.includes("loadDashboardChecklist();loadGrantsBoard()"), "dashboard checklist is not refreshed when returning to the project list");
   assert.ok(js.includes("if(r.sent){host.hidden=true;"), "dashboard checklist does not hide once the first proposal is sent");
-  // The loader itself is never gated on the flag; only the Continue
-  // navigation picks the bid tab name the flag controls.
+  // The loader itself is never gated on the flag; the Continue
+  // navigation uses the seven tab names the server returns.
   const loader = js.slice(js.indexOf("async function loadDashboardChecklist(){"), js.indexOf("async function loadClientUsage(){"));
-  assert.ok(!loader.includes("featureFlags.intelligence") || loader.includes("featureFlags.intelligence?'Bid Intelligence':'Bid assessment'"), "dashboard checklist load is gated on the intelligence flag");
+  assert.ok(!loader.includes("featureFlags.intelligence"), "dashboard checklist load is gated on the intelligence flag");
   // The project Overview checklist stays flag-gated; this slice does not turn on the rest.
   assert.ok(js.includes("if(featureFlags.intelligence)enhancement.profile(parent,s);"), "project Overview checklist gating changed");
-  assert.ok(js.includes("(!['Bid Intelligence','Compliance and Quality','Source metadata','Settings and Billing'].includes(name)||featureFlags.intelligence)"), "flag-gated project tabs changed");
+  // PR2 UX #5: the project tabs are seven fixed names, never flag-gated.
+  assert.ok(js.includes("const tabs=['Overview','RFP','Requirements','Evidence','Draft','Review','Send & Track'];"), "project tabs are not the seven fixed names");
 });

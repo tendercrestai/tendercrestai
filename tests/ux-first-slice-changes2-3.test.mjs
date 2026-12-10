@@ -32,7 +32,9 @@ test("the create form is never hidden and carries the inline org field", async (
   assert.ok(!html.includes('<form id="create" hidden'), "create form is hidden in the HTML");
   assert.ok(!js.includes("$('create').hidden="), "create form is still hidden when there is no organization");
   assert.ok(html.includes('<label id="new-organization-label" hidden>Create your organization<input id="new-organization" maxlength="200"'), "inline org field missing from the form");
-  assert.ok(js.includes("knowledge({action:'bootstrap',name})"), "submit does not bootstrap the organization inline");
+  assert.ok(html.includes('id="new-organization-website"'), "inline org website field missing from the form");
+  assert.ok(html.includes('id="new-organization-capability"'), "inline org capability field missing from the form");
+  assert.ok(js.includes("knowledge({action:'bootstrap',name,website:"), "submit does not bootstrap the organization inline with website and capability statement");
   assert.ok(js.includes("renderOrgControls(orgId)"), "submit does not refresh the org controls after inline creation");
   assert.ok(js.includes("if(!name)throw Error('Enter an organization name first.');"), "inline org name is not validated");
   assert.ok(js.includes("Create your organization in the \"Start a proposal\" form above"), "status message still sends the customer to Knowledge base");
@@ -63,14 +65,19 @@ test("renderOrgControls swaps the select for the inline field with no creatable 
     orgSelect.closest = () => orgLabel;
     const newLabel = { hidden: true };
     const newInput = { disabled: true, required: false, value: "Typed Org" };
+    // PR2 UX #8 (Dec 9, 2026): website and capability fields toggle with the name field.
+    const webLabel = { hidden: true };
+    const webInput = { disabled: true, value: "" };
+    const capLabel = { hidden: true };
+    const capInput = { disabled: true, value: "" };
     const filter = { options: [{ value: "" }], append(o) { this.options.push(o); } };
-    const els = { organization: orgSelect, "new-organization-label": newLabel, "new-organization": newInput, "org-filter": filter };
+    const els = { organization: orgSelect, "new-organization-label": newLabel, "new-organization": newInput, "new-organization-website-label": webLabel, "new-organization-website": webInput, "new-organization-capability-label": capLabel, "new-organization-capability": capInput, "org-filter": filter };
     const $ = (id) => els[id];
     let myOrgs = orgs;
     class Option { constructor(text, value) { this.text = text; this.value = value; } }
     const fn = eval(src + "\n;renderOrgControls;");
     fn(selectedId);
-    return { orgSelect, orgLabel, newLabel, newInput, filter };
+    return { orgSelect, orgLabel, newLabel, newInput, webLabel, webInput, capLabel, capInput, filter };
   };
   const org = (id, role, name) => ({ org_id: id, role, kb_organizations: { name } });
   // No orgs at all: select hidden and disabled, inline field live.
@@ -81,16 +88,26 @@ test("renderOrgControls swaps the select for the inline field with no creatable 
   assert.equal(r.newLabel.hidden, false);
   assert.equal(r.newInput.disabled, false);
   assert.equal(r.newInput.required, true);
+  assert.equal(r.webLabel.hidden, false);
+  assert.equal(r.webInput.disabled, false);
+  assert.equal(r.capLabel.hidden, false);
+  assert.equal(r.capInput.disabled, false);
   // Viewer-only membership is not creatable either.
   r = runWith([org("o1", "viewer", "Client Org")], undefined);
   assert.equal(r.orgLabel.hidden, true);
   assert.equal(r.newInput.required, true);
+  assert.equal(r.webLabel.hidden, false);
+  assert.equal(r.capLabel.hidden, false);
   // An owner org: select shown with the org, inline field hidden and disabled.
   r = runWith([org("o1", "owner", "Cedar Consulting")], undefined);
   assert.equal(r.orgLabel.hidden, false);
   assert.equal(r.orgSelect.disabled, false);
   assert.equal(r.orgSelect.required, true);
   assert.equal(r.newLabel.hidden, true);
+  assert.equal(r.webLabel.hidden, true);
+  assert.equal(r.webInput.disabled, true);
+  assert.equal(r.capLabel.hidden, true);
+  assert.equal(r.capInput.disabled, true);
   assert.equal(r.newInput.disabled, true);
   assert.deepEqual(r.orgSelect.options.map((o) => o.value), ["o1"]);
   assert.ok(r.filter.options.some((o) => o.value === "o1"), "org filter did not gain the org");

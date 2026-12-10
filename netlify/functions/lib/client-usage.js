@@ -8,13 +8,18 @@
 // cannot see are dropped, never listed.
 const kb=require('./knowledge-base');
 const PROJECT_LIMIT=1000, JOB_LIMIT=1000, JOB_BATCH=100;
+// Finding #19 (Dec 9, 2026, PR2): the dashboard "Client usage" card
+// showed "N failed" with no way to see which jobs failed or why. Each
+// client row now carries its failed jobs (newest first, capped) with
+// the project, kind, failure code and time, so the card can list them.
+const FAILED_JOBS_PER_ORG=25;
 function aggregateClientUsage({organizations=[],projects=[],jobs=[]}){
  const orgs=Array.isArray(organizations)?organizations:[];
  const visible=new Map((Array.isArray(projects)?projects:[]).filter(p=>p&&typeof p.id==='string').map(p=>[p.id,p]));
  const byOrg=new Map();
  for(const o of orgs){
   if(!o||typeof o.org_id!=='string')continue;
-  byOrg.set(o.org_id,{orgId:o.org_id,name:(o.kb_organizations&&typeof o.kb_organizations.name==='string'&&o.kb_organizations.name)||'Organization',role:typeof o.role==='string'?o.role:'',projects:0,jobs:{total:0,draft:0,export:0,completed:0,failed:0,pending:0},lastActivity:null});
+  byOrg.set(o.org_id,{orgId:o.org_id,name:(o.kb_organizations&&typeof o.kb_organizations.name==='string'&&o.kb_organizations.name)||'Organization',role:typeof o.role==='string'?o.role:'',projects:0,jobs:{total:0,draft:0,export:0,completed:0,failed:0,pending:0},failedJobs:[],failedTruncated:false,lastActivity:null});
  }
  for(const p of visible.values()){
   const row=byOrg.get(p.org_id);if(row)row.projects++;
@@ -25,7 +30,7 @@ function aggregateClientUsage({organizations=[],projects=[],jobs=[]}){
   const row=byOrg.get(p.org_id);if(!row)continue;
   row.jobs.total++;
   if(j.kind==='draft')row.jobs.draft++;else if(j.kind==='export')row.jobs.export++;
-  if(j.status==='Completed')row.jobs.completed++;else if(j.status==='Failed')row.jobs.failed++;else if(j.status==='Pending'||j.status==='Processing')row.jobs.pending++;
+  if(j.status==='Completed')row.jobs.completed++;else if(j.status==='Failed'){row.jobs.failed++;if(row.failedJobs.length<FAILED_JOBS_PER_ORG)row.failedJobs.push({projectId:j.project_id,projectTitle:typeof p.title==='string'&&p.title?p.title:'Untitled project',kind:j.kind||'job',errorCode:typeof j.error_code==='string'?j.error_code:null,createdAt:typeof j.created_at==='string'?j.created_at:null});else row.failedTruncated=true;}else if(j.status==='Pending'||j.status==='Processing')row.jobs.pending++;
   const at=Date.parse(j.created_at||'');
   if(Number.isFinite(at)&&(!row.lastActivity||at>Date.parse(row.lastActivity)))row.lastActivity=new Date(at).toISOString();
  }
@@ -40,7 +45,7 @@ async function clientUsage(config,user,token){
  let jobs=[],jobsTruncated=false;
  for(let i=0;i<ids.length;i+=JOB_BATCH){
   const chunk=ids.slice(i,i+JOB_BATCH);
-  const batch=await kb.database(config,'pw_jobs?project_id=in.('+chunk.join(',')+')&select=project_id,kind,status,created_at&order=created_at.desc&limit='+JOB_LIMIT,{token});
+  const batch=await kb.database(config,'pw_jobs?project_id=in.('+chunk.join(',')+')&select=id,project_id,kind,status,error_code,created_at&order=created_at.desc&limit='+JOB_LIMIT,{token});
   if(Array.isArray(batch)&&batch.length>=JOB_LIMIT)jobsTruncated=true;
   jobs.push(...(Array.isArray(batch)?batch:[]));
  }
@@ -49,4 +54,4 @@ async function clientUsage(config,user,token){
  // stop growing. Report it so the UI can say the totals may be incomplete.
  return {...aggregateClientUsage({organizations,projects,jobs}),truncated:(Array.isArray(projects)&&projects.length>=PROJECT_LIMIT)||jobsTruncated};
 }
-module.exports={aggregateClientUsage,clientUsage,PROJECT_LIMIT,JOB_LIMIT,JOB_BATCH};
+module.exports={aggregateClientUsage,clientUsage,PROJECT_LIMIT,JOB_LIMIT,JOB_BATCH,FAILED_JOBS_PER_ORG};
