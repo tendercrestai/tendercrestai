@@ -215,14 +215,17 @@ begin
    select a.id as "answerId",a.question,a.answer as text,a.revision,a.is_sample as "isSample",
     (select jsonb_agg(jsonb_build_object('id',c.id,'documentId',d.id,'fileName',d.file_name,'page',c.page,'section',c.section,'quote',c.content,'sha256',d.sha256,'metadata',d.metadata,'isSample',d.is_sample) order by c.id)
      from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id and c.org_id=ac.org_id join public.kb_documents d on d.id=c.document_id and d.org_id=c.org_id where ac.answer_id=a.id and ac.org_id=p.org_id) as citations,
-    ts_rank(to_tsvector('english',a.question||' '||a.answer),websearch_to_tsquery('english',regexp_replace(p_query,'\\s+',' OR ','g'))) as relevance,
-    (select count(*)::int from terms tt where tt.lex=any(tsvector_to_array(strip(to_tsvector('english',a.question||' '||a.answer))))) as "matchedTerms",
+    ts_rank(to_tsvector('english',a.question||' '||a.answer),websearch_to_tsquery('english',regexp_replace(p_query,'\s+',' OR ','g'))) as relevance,
+    (select count(*)::int from terms tt where tt.lex=any(tsvector_to_array(strip(to_tsvector('english',a.question||' '||a.answer||' '||coalesce(a.cite_text,'')))))) as "matchedTerms",
     (select n from term_count) as "queryTerms",
     a.updated_at as "updatedAt"
-   from public.kb_answers a where a.org_id=p.org_id and a.approved_revision=a.revision
-    and exists(select 1 from public.kb_answer_citations ac where ac.answer_id=a.id)
-    and not exists(select 1 from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id join public.kb_documents d on d.id=c.document_id where ac.answer_id=a.id and (d.status<>'Ready' or d.org_id<>p.org_id or (d.metadata<>'{}'::jsonb and (d.metadata->>'status'<>'approved' or nullif(d.metadata->>'expiresAt','')::date<current_date))))
-    and to_tsvector('english',a.question||' '||a.answer)@@websearch_to_tsquery('english',regexp_replace(p_query,'\\s+',' OR ','g'))
+   from (
+  select a.*,(select string_agg(c.content,' ') from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id where ac.answer_id=a.id) as cite_text
+  from public.kb_answers a where a.org_id=p.org_id and a.approved_revision=a.revision
+  ) a
+  where exists(select 1 from public.kb_answer_citations ac where ac.answer_id=a.id)
+  and not exists(select 1 from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id join public.kb_documents d on d.id=c.document_id where ac.answer_id=a.id and (d.status<>'Ready' or d.org_id<>p.org_id or (d.metadata<>'{}'::jsonb and ((d.metadata->>'status') in ('archived','expired') or nullif(d.metadata->>'expiresAt','')::date<current_date))))
+  and (to_tsvector('english',a.question||' '||a.answer)@@websearch_to_tsquery('english',regexp_replace(p_query,'\s+',' OR ','g')) or to_tsvector('english',coalesce(a.cite_text,''))@@websearch_to_tsquery('english',regexp_replace(p_query,'\s+',' OR ','g')))
   ) ranked
   where "queryTerms">0 and ("matchedTerms"="queryTerms" or ("matchedTerms">=2 and "matchedTerms"::float/"queryTerms" >= p_min_fraction))
   order by relevance desc,ranked."updatedAt" desc,"answerId" limit 10
@@ -243,12 +246,12 @@ begin
  select coalesce(jsonb_agg(to_jsonb(t)),'[]') into result from (
   select "chunkId","documentId","fileName",page,section,content,sha256,"isSample",relevance,"matchedTerms","queryTerms" from (
    select c.id as "chunkId",c.document_id as "documentId",d.file_name as "fileName",c.page,c.section,c.content,d.sha256,d.is_sample as "isSample",
-    ts_rank(to_tsvector('english',c.content),websearch_to_tsquery('english',regexp_replace(p_query,'\\s+',' OR ','g'))) as relevance,
+    ts_rank(to_tsvector('english',c.content),websearch_to_tsquery('english',regexp_replace(p_query,'\s+',' OR ','g'))) as relevance,
     (select count(*)::int from terms tt where tt.lex=any(tsvector_to_array(strip(to_tsvector('english',c.content))))) as "matchedTerms",
     (select n from term_count) as "queryTerms"
    from public.kb_chunks c join public.kb_documents d on d.id=c.document_id and d.org_id=c.org_id
-   where c.org_id=p_org and d.status='Ready'
-    and to_tsvector('english',c.content)@@websearch_to_tsquery('english',regexp_replace(p_query,'\\s+',' OR ','g'))
+   where c.org_id=p.org_id and d.status='Ready'
+    and to_tsvector('english',c.content)@@websearch_to_tsquery('english',regexp_replace(p_query,'\s+',' OR ','g'))
   ) ranked
   where "queryTerms">0 and ("matchedTerms"="queryTerms" or ("matchedTerms">=2 and "matchedTerms"::float/"queryTerms" >= p_min_fraction))
   order by relevance desc,"chunkId" limit 5
@@ -267,7 +270,7 @@ begin
  ) t;
  select coalesce(jsonb_agg(to_jsonb(a)),'[]') into answers from (
   select ans.id,ans.question,ans.answer,ans.revision,ans.approved_by,ans.approved_at,ans.is_sample as "isSample",
-   (select jsonb_agg(jsonb_build_object('chunk_id',c.id,'document_id',c.document_id,'quote',c.content,'page',c.page,'section',c.section,'file_name',d.file_name))
+   (select jsonb_agg(jsonb_build_object('chunk_id',c.id,'document_id',c.document_id,'quote',c.content,'page',c.page,'section',c.section,'segment_id',c.segment_id,'start_offset',c.start_offset,'file_name',d.file_name) order by c.id)
     from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id join public.kb_documents d on d.id=c.document_id where ac.answer_id=ans.id) as citations
   from public.kb_answers ans where ans.org_id=p_org and ans.approved_revision=ans.revision
    and exists(select 1 from public.kb_answer_citations ac where ac.answer_id=ans.id and ac.chunk_id in (select (x->>'id')::uuid from jsonb_array_elements(hits) x))
@@ -284,7 +287,7 @@ begin
  perform public.kb_require(p_org,p_user,array['owner','reviewer','editor','viewer']);
  if p_type not in ('','pdf','docx','txt') or p_page is null or p_page not between 0 and 40000 or p_size is null or p_size not between 1 and 25 or (p_from is not null and p_to is not null and p_from>p_to) then raise exception 'Invalid semantic options' using errcode='22023'; end if;
  with matched as (
-  select c.id,c.document_id,c.content,c.page,c.section,c.segment_id,c.start_offset,d.file_name,d.is_sample,1-(c.embedding OPERATOR(extensions.<=>) p_embedding) as score
+  select c.id,c.document_id,c.content,c.page,c.section,c.segment_id,c.start_offset,d.file_name,d.is_sample as "isSample",1-(c.embedding OPERATOR(extensions.<=>) p_embedding) as score
   from public.kb_chunks c join public.kb_documents d on d.id=c.document_id and d.org_id=c.org_id
   where c.org_id=p_org and d.status='Ready' and (p_type='' or d.extension=p_type)
    and (p_from is null or d.created_at>=p_from::timestamp at time zone 'UTC') and (p_to is null or d.created_at<(p_to+1)::timestamp at time zone 'UTC')
@@ -292,7 +295,7 @@ begin
  ) select (select count(*) from matched),coalesce((select jsonb_agg(to_jsonb(t) order by t.score desc,t.id) from (select * from matched order by score desc,id limit p_size offset p_page*p_size) t),'[]') into n,hits;
  select coalesce(jsonb_agg(to_jsonb(a)),'[]') into answers from (
   select ans.id,ans.question,ans.answer,ans.revision,ans.approved_by,ans.approved_at,ans.is_sample as "isSample",
-   (select jsonb_agg(jsonb_build_object('chunk_id',c.id,'document_id',c.document_id,'quote',c.content,'page',c.page,'section',c.section,'file_name',d.file_name))
+   (select jsonb_agg(jsonb_build_object('chunk_id',c.id,'document_id',c.document_id,'quote',c.content,'page',c.page,'section',c.section,'segment_id',c.segment_id,'start_offset',c.start_offset,'file_name',d.file_name) order by c.id)
     from public.kb_answer_citations ac join public.kb_chunks c on c.id=ac.chunk_id join public.kb_documents d on d.id=c.document_id where ac.answer_id=ans.id) as citations
   from public.kb_answers ans where ans.org_id=p_org and ans.approved_revision=ans.revision
    and exists(select 1 from public.kb_answer_citations ac where ac.answer_id=ans.id and ac.chunk_id in (select (x->>'id')::uuid from jsonb_array_elements(hits) x))
