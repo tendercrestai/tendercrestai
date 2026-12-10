@@ -226,7 +226,22 @@ async function dossierHistory(c, event, agency, window) {
  try { await kb.rpc(c, 'ft_cache_put_ttl', {p_key: key, p_body: history, p_hours: DOSSIER_CACHE_HOURS}); } catch { /* Best-effort cache: a fresh result is still returned. */ }
  return {...history, cached: false};
 }
-async function dossier(c, event, value, now) {
+async function dossier(c, event, value, now, agencyHint) {
+ // E2E #8: the dossier used to fetch the Grants.gov detail first and
+ // only then the USAspending history, paying both latencies in series
+ // (about 60 seconds observed cold). When the caller already knows the
+ // agency (feed card or board project), the history starts with the
+ // detail instead of after it; the detail still supplies ceiling, floor
+ // and eligibility, and a history failure still degrades to detail-only.
+ const hint = typeof agencyHint === 'string' && agencyHint.trim() && agencyHint !== 'Agency not supplied' ? agencyHint.trim() : null;
+ if (hint) {
+  const window = D.fiscalWindow(now);
+  const [detailResult, historyResult] = await Promise.allSettled([detail(c, event, value), dossierHistory(c, event, hint, window)]);
+  if (detailResult.status !== 'fulfilled') throw detailResult.reason;
+  const item = detailResult.value.item;
+  const history = historyResult.status === 'fulfilled' ? historyResult.value : {available: false, reason: 'Funder history unavailable right now. Try again later.'};
+  return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history};
+ }
  const d = await detail(c, event, value);
  const item = d.item;
  if (!item.agency || item.agency === 'Agency not supplied') {
@@ -399,6 +414,12 @@ async function assistant(c, event, input) {
   try { const d = await detail(c, event, item.id); detailsById[item.id] = d.item; } catch { /* No detail for this grant: it still scores on keywords and deadline. */ }
  }
  const matches = matchAssistant(items, norm, detailsById);
- return {matches, suggestedName: suggestProjectName(norm.description), keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
+ // The project name comes from the best match's opportunity title, not
+ // from the user's description: a description-derived name ("We run a
+ // housing program for low income") is truncated mid-phrase and says
+ // nothing about the grant the project is for (E2E #20). The
+ // description-derived name is only the fallback when nothing matched.
+ const suggestedName = matches.length ? matches[0].item.title.slice(0, 200) : suggestProjectName(norm.description);
+ return {matches, suggestedName, keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
 }
 module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, dossier, dossierHistory, DOSSIER_CACHE_HOURS, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};

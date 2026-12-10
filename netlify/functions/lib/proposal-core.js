@@ -124,12 +124,23 @@ function pipelineStage(stored){if(PIPELINE_STATUSES.includes(stored))return stor
 const PIPELINE_TASK_TYPES=['Full Proposal','LOI','Report','Cultivation','Application','Payment Request','Contract/Agreement','Site Visit','Communications','Event','General','Other'];
 function pipelineTaskType(stored){return PIPELINE_TASK_TYPES.includes(stored)?stored:'General';}
 function defaultPipeline(){return {status:'Considering',deadline:null,tasks:[]};}
-function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:pipelineStage(p.status),deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object').map(t=>({title:String(t.title||''),done:t.done===true,due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type)})):[]};}
+function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:pipelineStage(p.status),deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object').map(t=>({title:String(t.title||''),done:t.done===true,due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type),...pipelineTaskExtras(t)})):[]};}
+// Pipeline task extra fields (Dec 9, 2026, E2E #16): assignee is a project
+// member user id, reminderDays counts days before the due date to remind.
+// Both ride on the stored task; a task without them reads back without
+// them, so older tasks keep their exact shape. The read path is lenient:
+// a damaged value is dropped, never stored, and never breaks the board.
+function pipelineTaskExtras(t){
+ const out={};
+ if(t.assignee!==undefined&&t.assignee!==null&&t.assignee!=='')out.assignee=typeof t.assignee==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.assignee)?t.assignee:null;
+ if(t.reminderDays!==undefined&&t.reminderDays!==null&&t.reminderDays!==''){const n=Number(t.reminderDays);if(Number.isSafeInteger(n)&&n>=0&&n<=30)out.reminderDays=n;}
+ return out;
+}
 // Next open task: earliest due date first, tasks with no due date last,
 // then creation order (the stored task order; Array sort is stable, so
 // equal keys keep it). Done tasks are skipped. Returns {title, due, type}
 // or null when nothing is open. The board and the Pipeline card show it.
-function nextPipelineTask(tasks){const open=(Array.isArray(tasks)?tasks:[]).filter(t=>t&&typeof t==='object'&&t.done!==true);if(!open.length)return null;const sorted=[...open].sort((a,b)=>{const da=typeof a.due==='string'&&a.due?a.due:null,db=typeof b.due==='string'&&b.due?b.due:null;if(da&&db)return da.localeCompare(db);if(da)return -1;if(db)return 1;return 0;});const t=sorted[0];return {title:String(t.title||''),due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type)};}
+function nextPipelineTask(tasks){const open=(Array.isArray(tasks)?tasks:[]).filter(t=>t&&typeof t==='object'&&t.done!==true);if(!open.length)return null;const sorted=[...open].sort((a,b)=>{const da=typeof a.due==='string'&&a.due?a.due:null,db=typeof b.due==='string'&&b.due?b.due:null;if(da&&db)return da.localeCompare(db);if(da)return -1;if(db)return 1;return 0;});const t=sorted[0];return {title:String(t.title||''),due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type),...pipelineTaskExtras(t)};}
 // Award ceiling (Dec 8, 2026): the feed-stated ceiling where the feed
 // states one, else null, never guessed. Stored on the project state JSON
 // as state.grantAwardCeiling, set through the settings action, so no
@@ -667,7 +678,19 @@ function applyAmendmentChange(s,amendment,change,actor){
   const t=ensureTrace(r);traceHistoryPush(t,{action:'amendment-removal-confirmed',actor,reason:'Removal confirmed in amendment version '+version+'. The requirement and its history are kept in this project.',requirementRevision:r.revision});
  }
 }
-function initial(title,company,grant){return {schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,grantAwardCeiling:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''},pricing:{rows:[],choiceGroups:{}}};}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
+// Grant creation (Dec 9, 2026, E2E #3/#5): a grant project created from
+// a feed or assistant opportunity takes the opportunity with it in the
+// same call — number, agency, ceiling and close date — so the project is
+// never created unlinked and linked later by sequential saves. The title
+// is the opportunity title as passed in; no save ever re-derives it.
+function initial(title,company,grant,opts){const state={schema:1,title:text(title,200),company:{name:text(company||title,200),accent:'#1d4ed8'},grant:grant===true,grantNotice:null,grantAgency:null,grantAwardCeiling:null,pipeline:grant===true?defaultPipeline():null,grantAssistant:null,draftLanguage:'en',requirements:[],sections:[],evidence:[],comments:[],facts:[],bidInputs:{},weights:{experience:25,certifications:25,capacity:20,timeline:15,strategy:15},decision:null,assessment:null,finalApproval:null,reviewedEpoch:0,sourceWarnings:[],analysis:null,attachments:[],archivedResponses:[],amendments:[],readiness:{items:{},corrections:{},manual:[]},structureSuggestion:null,budget:{rows:[],narrative:''},pricing:{rows:[],choiceGroups:{}}};
+ if(grant===true&&opts&&typeof opts==='object'&&!Array.isArray(opts)){
+  if(opts.grantNotice!==undefined&&opts.grantNotice!==null){if(!/^\d{1,12}$/.test(opts.grantNotice))kb.fail(400,'Grant opportunity number must be 1 to 12 digits.');state.grantNotice=opts.grantNotice;}
+  if(opts.grantAgency!==undefined&&opts.grantAgency!==null){if(typeof opts.grantAgency!=='string')kb.fail(400,'Grant agency must be text.');state.grantAgency=text(opts.grantAgency,200,true);}
+  if(opts.grantAwardCeiling!==undefined&&opts.grantAwardCeiling!==null){if(typeof opts.grantAwardCeiling!=='number'||!Number.isFinite(opts.grantAwardCeiling)||opts.grantAwardCeiling<0)kb.fail(400,'Grant award ceiling must be a number from 0 up, or empty to clear it.');state.grantAwardCeiling=opts.grantAwardCeiling;}
+  if(opts.pipelineDeadline!==undefined&&opts.pipelineDeadline!==null)state.pipeline.deadline=date(opts.pipelineDeadline);
+ }
+ return state;}function excluded(r){return ['not applicable','extraction error'].includes(r.disposition)&&!!r.reviewReason&&!!r.reviewedBy;}
 // A Submission/Attachment/Evaluation requirement is procedural (satisfied
 // by describing how the instruction is met, not by Knowledge Library
 // evidence) only when its text names no substantive company content. The
@@ -872,8 +895,15 @@ function countBlockers(blockers){
  }
  return counts;
 }
+// Unknown-factor next actions (Dec 9, 2026, E2E #18): a factor with no
+// verified input used to carry the same placeholder reason as every
+// other unknown factor, so "Should we bid?" showed five identical
+// "Unknown" rows with nothing actionable. Each factor now names its own
+// next step: link the approved answer that proves it, or record a human
+// input with a reason.
+const BID_FACTOR_NEXT_ACTIONS={experience:'No verified input supplied. Link the approved answer proving relevant experience, or record this as a human input with a reason.',certifications:'No verified input supplied. Link the approved answer listing current certifications, or record this as a human input with a reason.',capacity:'No verified input supplied. Link the approved answer showing delivery capacity and staffing, or record this as a human input with a reason.',timeline:'No verified input supplied. Check the deadline in the NOFO or RFP and link the approved answer on delivery timing, or record this as a human input with a reason.',strategy:'No verified input supplied. Record the win strategy as a human input with a reason, or link the approved answer that supports it.'};
 function assessment(s,epoch){
- const factors=[];let numerator=0,denominator=0,known=0;for(const key of Object.keys(s.weights)){const w=s.weights[key];if(!Number.isInteger(w)||w<0||w>100)kb.fail(400,'Weights must be whole numbers from 0 to 100.');denominator+=w;let input=s.bidInputs[key]||{value:'unknown',reason:'No verified input supplied.'};if(input.sources?.some(id=>!s.evidence.some(e=>e.id===id&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution))))input={value:'unknown',reason:'Referenced evidence changed or is no longer eligible.'};if(['yes','partial'].includes(input.value)&&!input.sources?.length&&!input.explicitInput)input={value:'unknown',reason:'Supply eligible evidence or explicitly record this as a human input.'};if(!['yes','partial','no','unknown'].includes(input.value))kb.fail(400,'Invalid bid factor.');const score={yes:100,partial:50,no:0,unknown:0}[input.value];numerator+=w*score;if(input.value!=='unknown')known+=w;factors.push({key,weight:w,value:input.value,score,reason:input.reason||'No rationale supplied.',sources:input.sources||[],assumption:input.assumption===true});}
+ const factors=[];let numerator=0,denominator=0,known=0;for(const key of Object.keys(s.weights)){const w=s.weights[key];if(!Number.isInteger(w)||w<0||w>100)kb.fail(400,'Weights must be whole numbers from 0 to 100.');denominator+=w;let input=s.bidInputs[key]||{value:'unknown',reason:BID_FACTOR_NEXT_ACTIONS[key]||'No verified input supplied. Supply eligible evidence or explicitly record this as a human input.'};if(input.sources?.some(id=>!s.evidence.some(e=>e.id===id&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution))))input={value:'unknown',reason:'Referenced evidence changed or is no longer eligible.'};if(['yes','partial'].includes(input.value)&&!input.sources?.length&&!input.explicitInput)input={value:'unknown',reason:'Supply eligible evidence or explicitly record this as a human input.'};if(!['yes','partial','no','unknown'].includes(input.value))kb.fail(400,'Invalid bid factor.');const score={yes:100,partial:50,no:0,unknown:0}[input.value];numerator+=w*score;if(input.value!=='unknown')known+=w;factors.push({key,weight:w,value:input.value,score,reason:input.reason||'No rationale supplied.',sources:input.sources||[],assumption:input.assumption===true});}
  if(!denominator)kb.fail(400,'At least one factor weight must be positive.');const hard=s.requirements.filter(r=>!excluded(r)&&r.mandatory==='Yes'&&r.status==='Non-Compliant').map(r=>({requirementId:r.id,reason:r.reviewReason,sources:r.sources}));const unknown=s.requirements.filter(r=>!excluded(r)&&r.mandatory!=='No'&&(r.status!=='Compliant'||r.support!=='supported'||(!procedural(r)&&!activeEvidence(s,r.id).length))).map(r=>r.id);const score=Math.floor(numerator/denominator);const result={recommendation:hard.length?'pass':unknown.length||known<denominator?'review':score>=70?'pursue':score<40?'pass':'review',fitScore:score,knownWeightPercent:Math.floor(100*known/denominator),hardDisqualifiers:hard,unknownRequirements:unknown,factors,nextActions:[...(hard.length?['Resolve explicit eligibility blockers before pursuing.']:[]),...(unknown.length?['Supply evidence and review the listed mandatory requirements.']:[]),...(known<denominator?['Complete unknown fit factors; unknown values contribute zero to the total.']:[])],rulesVersion:'fit-v1',evidenceEpoch:epoch,contentHash:contentHash(s),stale:false,notWinProbability:true};return {...result,inputHash:hash({requirements:s.requirements,evidence:s.evidence,inputs:s.bidInputs,weights:s.weights,rulesVersion:result.rulesVersion})};
 }
 // Interactive pricing tables (Feature 7, Dec 9, 2026): structured line
@@ -1232,12 +1262,18 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   // (the legacy display alias "In review" is never accepted on save; a
   // project stored as In review must be re-staged to one of the ten),
   // the deadline a real date or empty, task titles capped, at most 50 tasks.
-  // Task type (Feature 4): one of the twelve types; a missing type
-  // defaults to General and an unknown type is rejected, never stored.
+  // Task type (Feature 4, updated Dec 9, 2026, E2E #2): an unknown type
+  // normalizes to General instead of failing the save. The read path
+  // already reads unknown types as General, so rejecting them on write
+  // meant a project carrying one stale task could never save its
+  // pipeline again — not even a stage-only change — while the stage
+  // select kept showing the unsaved value. Task fields (E2E #16): due
+  // date, assignee (a project member user id) and reminderDays (0 to 30
+  // days before the due date; the reminder fires only with a due date).
   if(!PIPELINE_STATUSES.includes(p.status))kb.fail(400,'Choose a pipeline stage: Considering, Planned, LOI In Progress, LOI Submitted, Application In Progress, Application Submitted, Declined, Abandoned, Awarded-Active or Awarded-Closed.');
   const deadline=p.deadline===undefined||p.deadline===null||p.deadline==='' ? null : date(p.deadline);
   if(!Array.isArray(p.tasks)||p.tasks.length>50)kb.fail(400,'Keep at most 50 pipeline tasks per grant.');
-  const tasks=p.tasks.map(t=>{if(!t||typeof t!=='object'||Array.isArray(t))kb.fail(400,'Each pipeline task needs a title.');if(t.type!==undefined&&t.type!==null&&!PIPELINE_TASK_TYPES.includes(t.type))kb.fail(400,'Choose a task type: Full Proposal, LOI, Report, Cultivation, Application, Payment Request, Contract/Agreement, Site Visit, Communications, Event, General or Other.');return {title:text(t.title,200),done:t.done===true,due:t.due===undefined||t.due===null||t.due==='' ? null : date(t.due),type:pipelineTaskType(t.type)};});
+  const tasks=p.tasks.map(t=>{if(!t||typeof t!=='object'||Array.isArray(t))kb.fail(400,'Each pipeline task needs a title.');const assignee=t.assignee===undefined||t.assignee===null||t.assignee==='' ? null : kb.uuid(t.assignee);let reminderDays=null;if(t.reminderDays!==undefined&&t.reminderDays!==null&&t.reminderDays!==''){if(!Number.isSafeInteger(t.reminderDays)||t.reminderDays<0||t.reminderDays>30)kb.fail(400,'Task reminders are 0 to 30 days before the due date.');reminderDays=t.reminderDays;}return {title:text(t.title,200),done:t.done===true,due:t.due===undefined||t.due===null||t.due==='' ? null : date(t.due),type:pipelineTaskType(t.type),...(assignee?{assignee}:{}),...(reminderDays!==null?{reminderDays}:{})};});
   s.pipeline={status:p.status,deadline,tasks,updatedBy:user,updatedAt:new Date().toISOString()};
  }
  // Prospecting assistant run save: the whole run is replaced, so a re-run

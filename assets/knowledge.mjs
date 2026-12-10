@@ -83,7 +83,7 @@ function editAnswer(a){$('answer-id').value=a.id;$('answer-revision').value=Stri
 function renderAnswers(items,container){
  container.replaceChildren();if(!items.length){empty(container,'No answers match. Search for source quotations to create a cited draft.');return;}
  for(const a of items){const approved=a.approved_revision===a.revision;const li=node('li');li.append(node('strong',a.question+' — '));const badge=node('span',(approved?'Approved':'Draft')+' revision '+a.revision);badge.className='badge'+(approved?'':' draft');li.append(badge,node('p',a.answer));
-  if(a.sources_ready===false)li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated. Use Edit draft to replace it with a quotation from a ready source.'));
+  if(a.sources_ready===false){li.append(node('p','A cited source is unavailable. This answer cannot be approved until its citations are updated. Remove the unavailable citations, or use Edit draft to replace them with a quotation from a ready source.'));if(role!=='viewer')li.append(button('Remove unavailable citations',async()=>{const r=await api({action:'answerRepair',orgId:org,id:a.id});clearSearch();await refresh();message(r.remaining>0?('Removed '+r.removed+' unavailable citation'+(r.removed===1?'':'s')+'. '+r.remaining+' remain; the answer can now be approved.'):'Removed '+r.removed+' unavailable citation'+(r.removed===1?'':'s')+'. No citations remain, so re-cite the answer from a ready source before approving it.');},true));}
   if(role!=='viewer')li.append(button('Edit draft',()=>editAnswer(a),true));
   // Reusable answers library (Feature 6): save an approved answer to
   // My answers with its current category and review date. The promote
@@ -95,7 +95,7 @@ function renderAnswers(items,container){
  }
 }
 function renderEvents(items,container){container.replaceChildren();if(!items.length){empty(container,'No activity matches these filters.');return;}for(const e of items)container.append(node('li',formatActivityDate(e.created_at)+' — '+e.action+(e.revision!=null?' · revision '+e.revision:'')+(e.actor_id?' · actor '+shortId(e.actor_id):'')+(e.target_id?' · target '+shortId(e.target_id):'')));}
-function renderHits(items){$('hits').replaceChildren();if(!items.length){empty($('hits'),'No ready source quotations match. Try another query or filter.');return;}for(const c of items){const box=node('div');box.className='hit';const label=node('label'),input=node('input');input.type='checkbox';input.dataset.chunk=c.id;input.checked=citations.has(c.id);input.disabled=role==='viewer';input.onchange=()=>{if(input.checked&&citations.size>=10){input.checked=false;message('Select no more than ten citations.',true);return;}input.checked?citations.add(c.id):citations.delete(c.id);selected();};label.append(input,node('span',citationLabel(c)));box.append(label,node('blockquote',c.content),button('Verify original',()=>viewSource(c.document_id),true));$('hits').append(box);}}
+function renderHits(items){$('hits').replaceChildren();if(!items.length){empty($('hits'),'No ready source quotations match this search. Answers are searched separately, so a matching answer can still be listed.');return;}for(const c of items){const box=node('div');box.className='hit';const label=node('label'),input=node('input');input.type='checkbox';input.dataset.chunk=c.id;input.checked=citations.has(c.id);input.disabled=role==='viewer';input.onchange=()=>{if(input.checked&&citations.size>=10){input.checked=false;message('Select no more than ten citations.',true);return;}input.checked?citations.add(c.id):citations.delete(c.id);selected();};label.append(input,node('span',citationLabel(c)));box.append(label,node('blockquote',c.content),button('Verify original',()=>viewSource(c.document_id),true));$('hits').append(box);}}
 function renderMatches(items){$('matches').replaceChildren();$('approved-matches-title').hidden=false;for(const a of items){const item=node('article');item.append(node('h4',a.question),node('p',a.answer),node('p','Human-approved revision '+a.revision));for(const c of a.citations||[])item.append(node('p',citationLabel(c)),node('blockquote',c.quote));$('matches').append(item);}if(!items.length)empty($('matches'),'No approved answer matches these sources. Drafts are excluded here.');}
 async function browse(kind,page=pages[kind]){
  const result=await api({action:'browse',orgId:requireOrg(),kind,page,pageSize:PAGE_SIZE,...filters[kind]});
@@ -105,6 +105,10 @@ async function browse(kind,page=pages[kind]){
 }
 async function refresh(){
  clearTimeout(timer);overview=await api({action:'overview',orgId:requireOrg()});updateRole(overview.role);
+ // E2E #19: the Members list stayed empty until "Search team" was
+ // clicked, because nothing loaded it on open. Owners see it on open;
+ // a later refresh skips the reload while the list is already shown.
+ if(role==='owner'&&!$('members').children.length)void loadTeam();
  const [documents]=await Promise.all([browse('documents'),browse('answers')]);guide();
  // The queued banner promises the source "will appear as Ready"; once every
  // document has reached a terminal state and one has Failed, that promise is
