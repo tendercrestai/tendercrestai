@@ -41,6 +41,20 @@ test("the create form is never hidden and carries the inline org field", async (
   assert.ok(!js.includes("Create an organization in Knowledge base first."), "old Knowledge base detour message remains");
 });
 
+test("workspace.css restores the [hidden] rule so hidden org fields actually disappear", async () => {
+  const css = await read("assets/workspace.css");
+  // Dec 9, 2026 fix: renderOrgControls() hides the inline org labels
+  // with .hidden, but label{display:block} overrode the browser's
+  // built-in [hidden]{display:none}, so the fields rendered visibly with
+  // dead, disabled inputs inside — the same defeat as the consent
+  // banner (AGENTS.md). knowledge.css already carries this rule. A
+  // fake-DOM test can never catch this: only the stylesheet can, so the
+  // assertion lives here, on the CSS text itself. No computed-style
+  // check is possible in this suite: it runs in plain node:test with no
+  // DOM or browser.
+  assert.ok(css.includes("[hidden]{display:none!important}"), "workspace.css lacks the [hidden] rule");
+});
+
 function makeSelect() {
   const el = { children: [], options: [], value: "", disabled: false, required: false, hidden: false,
     replaceChildren() { this.children = []; this.options = []; },

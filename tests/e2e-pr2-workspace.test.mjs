@@ -147,6 +147,17 @@ test("tracking shows share URLs, names dwell sections, stops follow-ups for view
   assert.ok(js.includes("a section that is no longer in this proposal"), "M19: missing sections must be named honestly, never as a bare id");
 });
 
+test("a wizard send that creates links refreshes the shared-links list live (Dec 9 fix)", async () => {
+  const js = await read("assets/workspace.mjs");
+  // The "Share as link" form already re-rendered the hub after creating
+  // a link; the send wizard did not — its links only appeared after a
+  // page reload. tracking() now publishes its re-render and the wizard
+  // calls it after a send that created links.
+  assert.ok(js.includes("let refreshTrackingHub=null;"), "tracking-hub refresh hook missing");
+  assert.ok(js.includes("refreshTrackingHub=drawHub;"), "tracking() must publish its re-render");
+  assert.ok(js.includes("if(r.sent.some(x=>x.link)&&refreshTrackingHub)await refreshTrackingHub();"), "wizard send must refresh the hub after creating links");
+});
+
 test("bid and intelligence dedupe evidence options and show a score before a report (M14)", async () => {
   const js = await read("assets/workspace.mjs");
   assert.ok(js.includes("refsByQuestion"), "M14: bid refs must be grouped by question");

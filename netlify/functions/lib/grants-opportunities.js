@@ -10,6 +10,17 @@ const STATUSES = 'posted|forecasted';
 const ID = /^\d{1,12}$/;
 const MONTHS = {jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11};
 const SEARCH_NOTICE = 'Federal grant opportunities from Grants.gov. These are grants, not federal contracts. Contracts live on the SAM.gov feed. Results are cached for up to one hour. Award amounts and eligibility are not in the search feed; open the grant on Grants.gov for the award ceiling, award floor, eligibility and the full funding opportunity. Verify the deadline, eligibility, attachments and amendments on the original grant before you apply.';
+// Grants feed daily admission budget (Dec 9, 2026 fix): the anonymous
+// free-tool budget for kind='grants' was 10 per client IP and 50 shared
+// across all visitors per UTC day, and one assistant run on a cold cache
+// could burn up to 12 admissions (two searches plus ten details) — more
+// than the whole per-IP day — leaving the feed dead for that IP until
+// UTC midnight. The budget is now 50 per IP / 500 shared, and one
+// assistant run admits once (see admitGrants). The limits are caller
+// args to ft_admit, so no migration is needed to change them.
+const GRANTS_DAILY_LIMIT = 50;
+const GRANTS_DAILY_GLOBAL_LIMIT = 500;
+const GRANTS_LIMIT_MESSAGE = 'The free grants feed has reached its daily limit (50 uses per visitor per day, 500 shared across all visitors). The limit resets at midnight UTC. Try again after the reset, or open the grant on Grants.gov.';
 const DETAIL_NOTICE = 'Grants.gov synopses are not complete funding opportunity packages. Attachments are not imported. Paste or upload the full funding opportunity and verify the deadline, eligibility and all amendments.';
 function grantId(value) {
  if (typeof value !== 'string') kb.fail(400, 'Enter a Grants.gov grant URL or opportunity ID.');
@@ -144,7 +155,34 @@ async function post(c, event, url, body, timeoutMs) {
  if (!parsed || typeof parsed !== 'object' || parsed.errorcode !== 0 || !parsed.data || typeof parsed.data !== 'object') kb.fail(503, 'Grants.gov could not return grants right now. Please retry later or visit Grants.gov.');
  return parsed.data;
 }
-async function search(c, event, p) {
+// Admit one grants-feed use against the ft_admit daily budget. The
+// shared P0001 mapping in knowledge-base.js says "Knowledge usage or
+// retry limit reached.", which is wrong here: the public feed never
+// reads an org allowance and never touches AI/knowledge quota, so an
+// exhausted grants budget is translated to the grants-specific message
+// naming the real limit and its UTC-midnight reset. The handler in
+// netlify/functions/grants-opportunities.js translates the same text
+// again as defence in depth; this mapping must not move into the
+// shared helper, whose other callers rely on it.
+// admission is the assistant's shared {done:false} token: the first
+// sub-call of a run admits and marks it, later sub-calls skip, so one
+// run costs 1 admission, not up to 12. It is marked only after a
+// successful admit: a failed admit leaves it unset, so a later sub-call
+// retries admission instead of fetching Grants.gov unadmitted (the
+// assistant swallows detail failures, so marking before the call
+// would let a run bypass the budget entirely). Direct search/detail
+// calls pass no token and admit as before.
+async function admitGrants(c, caller, admission) {
+ if (admission && admission.done) return;
+ try {
+  await kb.rpc(c, 'ft_admit', {p_ip: caller, p_kind: 'grants', p_limit: GRANTS_DAILY_LIMIT, p_global: GRANTS_DAILY_GLOBAL_LIMIT});
+ } catch (e) {
+  if (e && e.status === 429) kb.fail(429, GRANTS_LIMIT_MESSAGE);
+  throw e;
+ }
+ if (admission) admission.done = true;
+}
+async function search(c, event, p, admission) {
  const keyword = p.keyword ?? '', page = p.page ?? 0;
  if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
  const key = F.mac('grants:' + JSON.stringify([keyword, page]));
@@ -155,7 +193,7 @@ async function search(c, event, p) {
   // run counts against the grants ft_admit budget instead of bypassing
   // it, and a cache hit admits nothing at all.
   const caller = event && event.grantAlertsScheduled === true ? F.mac(new Date().toISOString().slice(0, 10) + ':grant-alerts-scheduled') : F.ip(event);
-  await kb.rpc(c, 'ft_admit', {p_ip: caller, p_kind: 'grants', p_limit: 10, p_global: 50});
+  await admitGrants(c, caller, admission);
   const body = {oppStatuses: STATUSES, rows: 25, startRecordNum: page * 25};
   if (keyword.trim()) body.keyword = keyword.trim();
   const d = await post(c, event, SEARCH_URL, body, 12000);
@@ -173,10 +211,10 @@ async function search(c, event, p) {
  const deduped = open.filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
  return {...data, items: deduped, notice: SEARCH_NOTICE, guide: GUIDE};
 }
-async function detail(c, event, value) {
+async function detail(c, event, value, admission) {
  const id = grantId(value);
  const data = await cached(c, F.mac('grants:detail:' + id), async () => {
-  await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: 'grants', p_limit: 10, p_global: 50});
+  await admitGrants(c, F.ip(event), admission);
   const d = await post(c, event, DETAIL_URL, {opportunityId: Number(id)}, 10000);
   const block = d.synopsis || d.forecast;
   if (!block || typeof block !== 'object') kb.fail(404, 'This grant is not available through Grants.gov right now. Paste the funding opportunity text instead.');
@@ -420,9 +458,15 @@ async function assistant(c, event, input) {
  let keyword = keywords.join(' ');
  if (keyword.length > 100) { keyword = keyword.slice(0, 100); const cut = keyword.lastIndexOf(' '); keyword = (cut > 0 ? keyword.slice(0, cut) : keyword).trim(); }
  let items = [];
- if (keyword) items = (await search(c, event, {keyword, page: 0})).items;
+ // One admission per assistant run (Dec 9, 2026 fix): the shared token
+ // below is threaded through every internal search/detail call, so a
+ // cold-cache run admits once. Before this, each sub-call admitted on
+ // its own — up to 12 admissions for one run — and a fresh run could
+ // exhaust the whole per-IP daily budget and leave the feed dead.
+ const admission = {done: false};
+ if (keyword) items = (await search(c, event, {keyword, page: 0}, admission)).items;
  if (items.length < 5) {
-  const blank = await search(c, event, {keyword: '', page: 0});
+  const blank = await search(c, event, {keyword: '', page: 0}, admission);
   const seen = new Set(items.map(x => x.id));
   for (const x of blank.items) if (!seen.has(x.id)) { seen.add(x.id); items.push(x); }
  }
@@ -432,7 +476,7 @@ async function assistant(c, event, input) {
  pass1.sort((a, b) => b.kw - a.kw || (a.item.deadline || '9999').localeCompare(b.item.deadline || '9999') || b.item.posted.localeCompare(a.item.posted));
  const detailsById = {};
  for (const {item} of pass1.slice(0, ASSISTANT_MAX_DETAILS)) {
-  try { const d = await detail(c, event, item.id); detailsById[item.id] = d.item; } catch { /* No detail for this grant: it still scores on keywords and deadline. */ }
+  try { const d = await detail(c, event, item.id, admission); detailsById[item.id] = d.item; } catch { /* No detail for this grant: it still scores on keywords and deadline. */ }
  }
  const matches = matchAssistant(items, norm, detailsById, input.today);
  // The project name comes from the best match's opportunity title, not
@@ -443,4 +487,4 @@ async function assistant(c, event, input) {
  const suggestedName = matches.length ? matches[0].item.title.slice(0, 200) : suggestProjectName(norm.description);
  return {matches, suggestedName, keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
 }
-module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, dossier, dossierHistory, DOSSIER_CACHE_HOURS, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};
+module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, dossier, dossierHistory, DOSSIER_CACHE_HOURS, GRANTS_DAILY_LIMIT, GRANTS_DAILY_GLOBAL_LIMIT, GRANTS_LIMIT_MESSAGE, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};

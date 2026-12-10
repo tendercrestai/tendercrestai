@@ -273,7 +273,7 @@ test('feature 2: dossier returns ceiling, floor, eligibility and USAspending his
   // kind, and the history step admits nothing of its own, so a dossier
   // click can no longer burn a second admission from the budget.
   assert.deepEqual(s.admissions.map(p=>p.p_kind),['grants']);
-  assert.ok(s.admissions.every(p=>p.p_limit===10&&p.p_global===50));
+  assert.ok(s.admissions.every(p=>p.p_limit===50&&p.p_global===500));
   // A repeat open serves the cached history and re-queries nothing.
   const again=await G.dossier(h.c,h.e,'1234567',DOSSIER_NOW);
   assert.equal(again.history.cached,true);assert.equal(again.history.totalObligations,600);
