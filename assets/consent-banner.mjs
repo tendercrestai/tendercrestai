@@ -86,12 +86,19 @@ function stateLabel(option) {
 // Keep the footer reachable while the banner is visible: reserve bottom
 // space equal to the banner's rendered height, and release it when the
 // banner hides. A missing offsetHeight (non-browser import) reserves
-// nothing rather than a bogus value.
+// nothing rather than a bogus value. Scroll padding is reserved too, so
+// scrollIntoView (used by browsers and automation to bring a control
+// into view) lands the control above the fixed banner instead of
+// underneath it: the grants search button was repeatedly reported
+// "covered" by the banner at small viewport heights.
 function syncBodyPadding() {
   const d = doc();
   if (!d || !d.body || !banner) return;
   const height = banner.offsetHeight;
-  d.body.style.paddingBottom = (!banner.hidden && height) ? height + 'px' : '';
+  const visible = (!banner.hidden && height) ? height + 'px' : '';
+  d.body.style.paddingBottom = visible;
+  const root = d.documentElement;
+  if (root && root.style) root.style.scrollPaddingBottom = visible;
 }
 function ensureBanner() {
   const d = doc();
