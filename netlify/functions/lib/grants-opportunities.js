@@ -233,7 +233,22 @@ async function dossierHistory(c, event, agency, window) {
  try { await kb.rpc(c, 'ft_cache_put_ttl', {p_key: key, p_body: history, p_hours: DOSSIER_CACHE_HOURS}); } catch { /* Best-effort cache: a fresh result is still returned. */ }
  return {...history, cached: false};
 }
-async function dossier(c, event, value, now) {
+async function dossier(c, event, value, now, agencyHint) {
+ // E2E #8: the dossier used to fetch the Grants.gov detail first and
+ // only then the USAspending history, paying both latencies in series
+ // (about 60 seconds observed cold). When the caller already knows the
+ // agency (feed card or board project), the history starts with the
+ // detail instead of after it; the detail still supplies ceiling, floor
+ // and eligibility, and a history failure still degrades to detail-only.
+ const hint = typeof agencyHint === 'string' && agencyHint.trim() && agencyHint !== 'Agency not supplied' ? agencyHint.trim() : null;
+ if (hint) {
+  const window = D.fiscalWindow(now);
+  const [detailResult, historyResult] = await Promise.allSettled([detail(c, event, value), dossierHistory(c, event, hint, window)]);
+  if (detailResult.status !== 'fulfilled') throw detailResult.reason;
+  const item = detailResult.value.item;
+  const history = historyResult.status === 'fulfilled' ? historyResult.value : {available: false, reason: 'Funder history unavailable right now. Try again later.'};
+  return {agency: item.agency, awardCeiling: item.awardCeiling, awardFloor: item.awardFloor, eligibility: item.eligibility, history};
+ }
  const d = await detail(c, event, value);
  const item = d.item;
  if (!item.agency || item.agency === 'Agency not supplied') {
@@ -273,11 +288,25 @@ const ASSISTANT_ELIGIBILITY = {
  Education: {test: /education|school|university|college|institution of higher education/i, label: 'education applicants'},
 };
 function escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-function daysUntil(dateStr) {
+function validLocalToday(value) {
+ // A caller-supplied local date (YYYY-MM-DD): the browser's local date,
+ // not the server's UTC date. Strictly validated; anything else falls
+ // back to the UTC date, never to an invented one.
+ if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+ return new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value ? value : null;
+}
+function daysUntil(dateStr, today) {
  if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
- const now = new Date(), today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+ // Residual (Dec 9, 2026, agent B): this used the UTC date, so in
+ // evening hours the assistant's "Closes in N days" could differ by one
+ // from the client-side daysLeft(), which uses the local date. The
+ // caller passes its local date; without one, UTC today is the fallback.
+ const base = validLocalToday(today);
+ let todayUtc;
+ if (base) { const [by, bm, bd] = base.split('-').map(Number); todayUtc = Date.UTC(by, bm - 1, bd); }
+ else { const now = new Date(); todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()); }
  const [y, m, d] = dateStr.split('-').map(Number);
- return Math.round((Date.UTC(y, m - 1, d) - today) / 86400000);
+ return Math.round((Date.UTC(y, m - 1, d) - todayUtc) / 86400000);
 }
 function deriveKeywords(description) {
  const words = String(description || '').toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) || [];
@@ -325,7 +354,7 @@ function normalizeAssistantInput(input) {
  }
  return {description: description.trim(), answers: {fundingUse, orgType, size, geography}};
 }
-function scoreAssistantItem(item, norm, detail) {
+function scoreAssistantItem(item, norm, detail, today) {
  const keywords = deriveKeywords(norm.description);
  const title = String(item.title || ''), agency = String(item.agency || '');
  const titleHits = [], agencyHits = [];
@@ -359,17 +388,17 @@ function scoreAssistantItem(item, norm, detail) {
   if (inside) { sizeScore = 1; reasons.push(field + ' $' + amount.toLocaleString('en-US') + ' is inside your ' + ASSISTANT_SIZE_LABELS[size] + ' band'); }
  }
  let deadlineScore = 0;
- const days = daysUntil(item.deadline);
+ const days = daysUntil(item.deadline, today);
  if (days !== null && days >= 0) {
   deadlineScore = 1;
   reasons.push(days === 0 ? 'Closes today' : 'Closes in ' + days + (days === 1 ? ' day' : ' days'));
  }
  return {item, score: keywordScore * 2 + eligibilityScore * 3 + sizeScore * 3 + deadlineScore, reasons, keywordScore, eligibilityScore, sizeScore};
 }
-function matchAssistant(items, input, detailsById) {
+function matchAssistant(items, input, detailsById, today) {
  const norm = normalizeAssistantInput(input);
  const details = detailsById && typeof detailsById === 'object' ? detailsById : {};
- const scored = (Array.isArray(items) ? items : []).map(item => scoreAssistantItem(item, norm, details[item.id] || null)).filter(x => x.keywordScore > 0 || x.eligibilityScore > 0 || x.sizeScore > 0);
+ const scored = (Array.isArray(items) ? items : []).map(item => scoreAssistantItem(item, norm, details[item.id] || null, today)).filter(x => x.keywordScore > 0 || x.eligibilityScore > 0 || x.sizeScore > 0);
  scored.sort((a, b) => b.score - a.score || (a.item.deadline || '9999').localeCompare(b.item.deadline || '9999') || b.item.posted.localeCompare(a.item.posted));
  return scored.slice(0, ASSISTANT_MAX_MATCHES).map(({item, score, reasons}) => {
   // The detail is already fetched for scoring: merge its ceiling and
@@ -399,13 +428,19 @@ async function assistant(c, event, input) {
  }
  // Pass 1 ranks by keyword overlap so the detail fetches stay bounded;
  // detail is cached, so at most ten fetches run per assistant call.
- const pass1 = items.map(item => ({item, kw: scoreAssistantItem(item, norm, null).keywordScore}));
+ const pass1 = items.map(item => ({item, kw: scoreAssistantItem(item, norm, null, input.today).keywordScore}));
  pass1.sort((a, b) => b.kw - a.kw || (a.item.deadline || '9999').localeCompare(b.item.deadline || '9999') || b.item.posted.localeCompare(a.item.posted));
  const detailsById = {};
  for (const {item} of pass1.slice(0, ASSISTANT_MAX_DETAILS)) {
   try { const d = await detail(c, event, item.id); detailsById[item.id] = d.item; } catch { /* No detail for this grant: it still scores on keywords and deadline. */ }
  }
- const matches = matchAssistant(items, norm, detailsById);
- return {matches, suggestedName: suggestProjectName(norm.description), keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
+ const matches = matchAssistant(items, norm, detailsById, input.today);
+ // The project name comes from the best match's opportunity title, not
+ // from the user's description: a description-derived name ("We run a
+ // housing program for low income") is truncated mid-phrase and says
+ // nothing about the grant the project is for (E2E #20). The
+ // description-derived name is only the fallback when nothing matched.
+ const suggestedName = matches.length ? matches[0].item.title.slice(0, 200) : suggestProjectName(norm.description);
+ return {matches, suggestedName, keywords, message: matches.length ? null : 'No grants in the live Grants.gov feed matched your description and answers. Try broader wording or skip more questions.', notice: SEARCH_NOTICE, guide: GUIDE};
 }
 module.exports = {grantId, grantDate, detailDate, money, plain, decodeEntities, truncateWord, normalize, search, detail, dossier, dossierHistory, DOSSIER_CACHE_HOURS, assistant, matchAssistant, normalizeAssistantInput, deriveKeywords, suggestProjectName, daysUntil, ASSISTANT_MAX_DESCRIPTION, ASSISTANT_MAX_MATCHES, ASSISTANT_MAX_DETAILS, ASSISTANT_FUNDING_USES, ASSISTANT_ORG_TYPES, ASSISTANT_SIZE_BANDS, ASSISTANT_GEOGRAPHY_KINDS, SEARCH_URL, DETAIL_URL, DETAIL_PAGE, GUIDE};

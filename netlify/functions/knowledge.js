@@ -65,6 +65,16 @@ function createHandler(adapters={}) {
    if(p.action==='approve') {
     kb.exact(p,['action','orgId','id','revision']);if(!Number.isSafeInteger(p.revision)||p.revision<0)kb.fail(400,'Invalid revision.');return kb.reply(200,{answer:await kb.rpc(config,'kb_approve_answer',{...actor,p_id:kb.uuid(p.id),p_revision:p.revision})});
    }
+   // Dead-citation repair (Dec 9, 2026, E2E #9): an answer whose cited
+   // source is unavailable (archived document, deleted chunk) cannot be
+   // approved, and the draft editor silently re-saves the dead citation
+   // id because its checkbox never renders for a non-Ready source — so
+   // the re-cite path itself was blocked. Repair drops only the dead
+   // citations; live ones stay, and approval unblocks when any remain.
+   // When none remain, the answer must be re-cited from scratch.
+   if(p.action==='answerRepair') {
+    kb.exact(p,['action','orgId','id']);const result=await kb.rpc(config,'kb_answer_repair',{...actor,p_id:kb.uuid(p.id)});return kb.reply(200,{removed:result&&typeof result.removed==='number'?result.removed:0,remaining:result&&typeof result.remaining==='number'?result.remaining:0});
+   }
    if(p.action==='archive') {kb.exact(p,['action','orgId','documentId']);await kb.rpc(config,'kb_archive',{...actor,p_document:kb.uuid(p.documentId)});return kb.reply(200,{archived:true});}
    kb.fail(400,'Unknown knowledge action.');
   }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.'});}

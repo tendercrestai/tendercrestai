@@ -45,8 +45,13 @@ const PIPELINE_STATUSES=['Considering','Planned','LOI In Progress','LOI Submitte
 const PIPELINE_STAGE_MAP={Considering:'Considering',Drafting:'Application In Progress',Submitted:'Application Submitted',Awarded:'Awarded-Active','Not awarded':'Declined'};
 const PIPELINE_LEGACY_DISPLAY_STATUSES=['In review'];
 function pipelineStage(stored){if(PIPELINE_STATUSES.includes(stored))return stored;if(PIPELINE_LEGACY_DISPLAY_STATUSES.includes(stored))return stored;if(Object.hasOwn(PIPELINE_STAGE_MAP,stored))return PIPELINE_STAGE_MAP[stored];return 'Considering';}
-function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:pipelineStage(p.status),deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object').map(t=>({title:String(t.title||''),done:t.done===true,due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type)})):[]};}
-function pipelineDoneCount(tasks){return tasks.filter(t=>t.done).length;}
+function pipelineState(s){const p=s&&s.pipeline&&typeof s.pipeline==='object'&&!Array.isArray(s.pipeline)?s.pipeline:{};return {status:pipelineStage(p.status),deadline:typeof p.deadline==='string'&&p.deadline?p.deadline:null,tasks:Array.isArray(p.tasks)?p.tasks.filter(t=>t&&typeof t==='object').map(t=>({title:String(t.title||''),done:t.done===true,due:typeof t.due==='string'&&t.due?t.due:null,type:pipelineTaskType(t.type),...pipelineTaskExtras(t)})):[]};}
+// Pipeline task extra fields (Dec 9, 2026, E2E #16, phase 2): the server
+// stores assignee and reminderDays on a task, but this client normalizer
+// used to keep only title/done/due/type, so every Pipeline card save
+// stripped them. They are kept here, with the same lenient read rules as
+// the server: a member user id (UUID) or null, and an integer 0-30.
+function pipelineTaskExtras(t){const out={};if(t.assignee!==undefined&&t.assignee!==null&&t.assignee!=='')out.assignee=typeof t.assignee==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.assignee)?t.assignee:null;if(t.reminderDays!==undefined&&t.reminderDays!==null&&t.reminderDays!==''){const n=Number(t.reminderDays);if(Number.isSafeInteger(n)&&n>=0&&n<=30)out.reminderDays=n;}return out;}function pipelineDoneCount(tasks){return tasks.filter(t=>t.done).length;}
 function formatCloseDate(deadline){return new Date(deadline+'T00:00:00').toLocaleDateString();}
 function message(t,error=false){$('message').textContent=t;$('message').className=error?'error':'';}
 // Plain-language reasons for the short error codes the worker stores on a
@@ -370,10 +375,14 @@ function boardMoney(value){return typeof value==='number'?('$'+value.toLocaleStr
 // blip) for the board Funder button, mirroring the feed card. The
 // workspace call() already allows 90 s, so no timeout change is needed
 // here; the dossier path worst case is about 30 s.
-async function boardDossierWithRetry(notice){
- try{return await call('grants-opportunities',{action:'dossier',notice});}
+// The board passes its stored agency (E2E #8, phase 2): with the agency
+// known the server runs the Grants.gov detail and the USAspending
+// history concurrently instead of in series, which is what took ~60 s.
+async function boardDossierWithRetry(notice, agency){
+ const body={action:'dossier',notice,...(agency&&agency!=='Agency not supplied'?{agency}:{})};
+ try{return await call('grants-opportunities',body);}
  catch(e){
-  if(e.status===429||e.status===503){await new Promise(r=>setTimeout(r,1000));return await call('grants-opportunities',{action:'dossier',notice});}
+  if(e.status===429||e.status===503){await new Promise(r=>setTimeout(r,1000));return await call('grants-opportunities',body);}
   throw e;
  }
 }
@@ -398,11 +407,30 @@ function renderBoardDossier(card,d){
  }
  card.append(panel);
 }
-function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.replaceChildren();const rows=boardGrants.filter(p=>!boardStage||p.pipeline?.status===boardStage).sort((a,b)=>{const da=a.pipeline?.deadline||'',db=b.pipeline?.deadline||'';if(!da&&!db)return a.title.localeCompare(b.title);if(!da)return 1;if(!db)return -1;return da.localeCompare(db)||a.title.localeCompare(b.title);});boardFiltered=rows;const empty=$('grants-empty'),emptyFilter=$('grants-empty-filter');if(empty)empty.hidden=boardGrants.length>0;if(emptyFilter)emptyFilter.hidden=!(boardGrants.length>0&&!rows.length);for(const p of rows){const c=card(host,p.title);const pl=p.pipeline||{status:'Considering',deadline:null,done:0,total:0};const stageLine=node('p','Stage: '),stage=node('span',pl.status);stage.className='pill';stageLine.append(stage);c.append(stageLine);if(p.agency)c.append(node('p','Agency: '+p.agency));if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)));else c.append(node('p','Amount: not stated'));if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.type+' · '+pl.nextTask.title+(pl.nextTask.due?' · Due '+formatCloseDate(pl.nextTask.due):'')));else c.append(node('p','Next task: none'));if(p.grantNotice){const gl=node('p','Funding opportunity number: '+p.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+p.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);c.append(gl);const fb=button('Funder',async()=>{fb.disabled=true;fb.textContent='Loading funder history…';try{const d=await boardDossierWithRetry(p.grantNotice);renderBoardDossier(c,d);fb.remove();}catch(e){
-  // Same fallback as the feed card: a failed dossier endpoint falls
-  // back to a detail call so agency, ceiling, floor and eligibility
-  // still render with history marked unavailable.
-  try{const det=await call('grants-opportunities',{action:'detail',notice:p.grantNotice});renderBoardDossier(c,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});fb.remove();}catch(detailError){fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}}
+function renderGrantsBoard(){const host=$('grants-board');if(!host)return;host.replaceChildren();const rows=boardGrants.filter(p=>!boardStage||p.pipeline?.status===boardStage).sort((a,b)=>{const da=a.pipeline?.deadline||'',db=b.pipeline?.deadline||'';if(!da&&!db)return a.title.localeCompare(b.title);if(!da)return 1;if(!db)return -1;return da.localeCompare(db)||a.title.localeCompare(b.title);});boardFiltered=rows;const empty=$('grants-empty'),emptyFilter=$('grants-empty-filter');if(empty)empty.hidden=boardGrants.length>0;if(emptyFilter)emptyFilter.hidden=!(boardGrants.length>0&&!rows.length);
+ // Ten-stage pipeline board (Dec 9, 2026, E2E #7): one column per stage,
+ // headed with the stage name and its count, cards sorted by close date
+ // inside the column. The flat grid is gone; the card content is the
+ // same details the Pipeline card shows (amount, next task, opportunity
+ // number, close date, done count, bid decision).
+ for(const stage of PIPELINE_STATUSES){
+  const col=node('section');col.className='board-column';
+  const inStage=rows.filter(p=>(p.pipeline?.status||'Considering')===stage);
+  col.append(node('h3',stage+' ('+inStage.length+')'));
+  for(const p of inStage){const c=card(col,p.title);const pl=p.pipeline||{status:'Considering',deadline:null,done:0,total:0};if(p.agency)c.append(node('p','Agency: '+p.agency));if(typeof pl.amount==='number')c.append(node('p','Amount: '+boardMoney(pl.amount)));else c.append(node('p','Amount: not stated'));if(pl.nextTask)c.append(node('p','Next task: '+pl.nextTask.type+' · '+pl.nextTask.title+(pl.nextTask.due?' · Due '+formatCloseDate(pl.nextTask.due):'')));else c.append(node('p','Next task: none'));if(p.grantNotice){const gl=node('p','Funding opportunity number: '+p.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+p.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);c.append(gl);const fb=button('Funder',async()=>{fb.disabled=true;fb.textContent='Loading funder history…';
+   // Staged progress (E2E #8): the dossier is one call, so the stages
+   // are time-based and honest — after 10 s the button says so and
+   // names the 30 s bound, instead of sitting on "Loading…" silently.
+   const progressTimer=setTimeout(()=>{fb.textContent='Still loading funder history… this can take up to 30 seconds.';},10000);
+   try{const d=await boardDossierWithRetry(p.grantNotice, p.agency);clearTimeout(progressTimer);renderBoardDossier(c,d);fb.remove();}catch(e){
+   // Same fallback as the feed card: a failed dossier endpoint falls
+   // back to a detail call so agency, ceiling, floor and eligibility
+   // still render with history marked unavailable.
+   try{const det=await call('grants-opportunities',{action:'detail',notice:p.grantNotice});clearTimeout(progressTimer);renderBoardDossier(c,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});fb.remove();}catch(detailError){clearTimeout(progressTimer);fb.disabled=false;fb.textContent='Funder';c.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';c.append(err);}}},true);c.append(fb);}c.append(node('p',pl.deadline?('Close date: '+formatCloseDate(pl.deadline)+' · '+pipelineCountdown(pl.deadline)):pipelineCountdown(null)));c.append(node('p',pl.done+' of '+pl.total+' done'));if(p.bidDecision)c.append(node('p','Bid decision: '+p.bidDecision+(p.fitScore===null||p.fitScore===undefined?'':' · Fit score '+p.fitScore)));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button('Open project',()=>open(p.id)));}
+  host.append(col);
+ }
+}
+
 // "Your next step" checklist on the dashboard (Dec 9, 2026, UX first
 // slice, change 4): the same five saved-state steps as the project
 // Overview checklist, aggregated across the caller's organizations and
@@ -491,6 +519,25 @@ async function loadApprovalInbox(){
   if(status)status.textContent=total?total+' proposal'+(total===1?'':'s')+' awaiting your approval.':'Nothing awaiting your approval.';
  }catch(e){if(status)status.textContent='Approvals could not be loaded: '+e.message;}
 }
+// Dashboard homes (Dec 9, 2026, UX #9): Proposals and My Grants are
+// separate homes. Proposal customers never see the grant sections
+// unless they open My Grants; the choice is remembered for the session
+// and defaults to Proposals.
+function setDashboardHome(which){
+ const grants=which==='grants';
+ const proposalsHome=$('proposals-home'),grantsHome=$('grants-home');
+ if(proposalsHome)proposalsHome.hidden=grants;
+ if(grantsHome)grantsHome.hidden=!grants;
+ const pb=$('home-proposals'),gb=$('home-grants');
+ if(pb){pb.setAttribute('aria-pressed',String(!grants));pb.classList.toggle('secondary',grants);}
+ if(gb){gb.setAttribute('aria-pressed',String(grants));gb.classList.toggle('secondary',!grants);}
+ try{sessionStorage.setItem('tendercrest.dashboardHome',grants?'grants':'proposals');}catch{/* Private mode: the home resets to Proposals. */}
+}
+function dashboardHome(){
+ let saved=null;
+ try{saved=sessionStorage.getItem('tendercrest.dashboardHome');}catch{saved=null;}
+ return saved==='grants'?'grants':'proposals';
+}
 function showProjects(){view=null;$('project').hidden=true;$('dashboard').hidden=false;history.replaceState(null,'',location.pathname);window.scrollTo(0,0);message('Choose a project or open a saved one.');loadDashboardChecklist();loadGrantsBoard().catch(e=>message(e.message,true));loadSavedSearches().catch(e=>message(e.message,true));loadAnswersLibrary().catch(e=>message(e.message,true));loadTemplates().catch(e=>message(e.message,true));loadContentLibrary().catch(e=>message(e.message,true));loadApprovalInbox().catch(e=>message(e.message,true));return projects().catch(e=>message(e.message,true));}
 async function deleteProject(){const id=view.project.id;await api({action:'delete',projectId:id,confirm:'DELETE '+id});await showProjects();message('Project and its private copies deleted.');}
 function checklist(parent){const c=card(parent,'Submission checklist');c.append(node('p',view.readiness.ready?'Checklist resolved. Final authorized sign-off is still required.':'Resolve these items before final sign-off.'));const breakdown=blockerBreakdownLine(view.readiness.blockerCounts);if(breakdown)c.append(node('p',breakdown));const s=view.project.state;const search=field(c,'Search checklist items','search',checklistQuery);const list=node('div');c.append(list);const drawChecklist=()=>{const filtered=searchListItems(view.readiness.blockers,checklistQuery,b=>blockerSearchText(b,s.requirements,s.sections));const page=paginateList(filtered,checklistPage,25);list.replaceChildren();const ul=node('ul');for(const b of page.items)ul.append(node('li',readableBlocker(b,s.requirements,s.sections)));list.append(ul);appendPager(list,page,p=>{checklistPage=p;},drawChecklist);};search.oninput=()=>{checklistQuery=search.value;checklistPage=0;drawChecklist();};drawChecklist();c.append(node('p',checklistCountsLine(view.readiness.wordCount,view.readiness.pageCount)));}
@@ -557,7 +604,14 @@ function overview(parent,s){
  // Grant Mode: the gaps checklist and the never-invents promise, beside the
  // workflow. Missing evidence is counted from requirement traces; the full
  // list lives in the checklist and Requirements tab.
- if(s.grant){const missing=s.requirements.filter(r=>['missing-evidence','not-assessed'].includes((r.trace||{}).coverage)).length,unverified=s.sections.filter(x=>x.unverified).length;const gc=card(parent,'Grant project: funding opportunity (NOFO)');gc.append(node('p','Break the funding opportunity (NOFO) into a requirements checklist, draft each section only from your evidence, and export the compliance matrix. Every claim is traced to your evidence or the NOFO; anything unverified is flagged, never invented.'),node('p',missing+' requirement(s) still need evidence · '+unverified+' section(s) still unverified.'),button('Open Requirements',()=>{tab='Requirements';render();},true));if(s.grantNotice){const gl=node('p','Funding opportunity number: '+s.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+s.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);gc.append(gl);}
+ if(s.grant){const missing=s.requirements.filter(r=>['missing-evidence','not-assessed'].includes((r.trace||{}).coverage)).length,unverified=s.sections.filter(x=>x.unverified).length;const gc=card(parent,'Grant project: funding opportunity (NOFO)');gc.append(node('p','Break the funding opportunity (NOFO) into a requirements checklist, draft each section only from your evidence, and export the compliance matrix. Every claim is traced to your evidence or the NOFO; anything unverified is flagged, never invented.'),node('p',s.requirements.length===0?'No requirements yet. Break the NOFO into requirements first to build the checklist.':missing+' requirement(s) still need evidence · '+unverified+' section(s) still unverified.'),button('Open Requirements',()=>{tab='Requirements';render();},true));if(s.grantNotice){const gl=node('p','Funding opportunity number: '+s.grantNotice+' · ');const ga=node('a','View on Grants.gov');ga.href='https://www.grants.gov/search-results-detail/'+s.grantNotice;ga.target='_blank';ga.rel='noopener noreferrer';gl.append(ga);gc.append(gl);}
+  // The linked opportunity, from stored state (E2E #3/#5, phase 2): the
+  // number alone used to be all the project showed, while agency,
+  // ceiling and close date were invisible here even though the server
+  // stored them. All four now render from the stored project state.
+  if(s.grantAgency)gc.append(node('p','Agency: '+s.grantAgency));
+  if(typeof s.grantAwardCeiling==='number'&&Number.isFinite(s.grantAwardCeiling)&&s.grantAwardCeiling>=0)gc.append(node('p','Award ceiling: '+boardMoney(s.grantAwardCeiling)));
+  const grantDeadline=pipelineState(s).deadline;if(grantDeadline)gc.append(node('p','Close date: '+formatCloseDate(grantDeadline)+' · '+pipelineCountdown(grantDeadline)));
   // Pipeline card: stage, close date, and checklist for this grant, the
   // same details the My Grants board shows. Every edit saves the whole
   // pipeline object at once, so the board and this card can never disagree.
@@ -569,9 +623,13 @@ function overview(parent,s){
    // the ten stages, so the note says so until the user re-stages it.
    if(pl.status==='In review')pc.append(node('p','Stage: In review (legacy stage — pick one of the ten stages below to re-stage this grant).'));
    const stageSel=select(pc,'Stage',PIPELINE_STATUSES,pl.status);
-   stageSel.onchange=()=>run(async()=>{await savePipeline({status:stageSel.value});message('Stage saved.');});
+   // E2E #2 (Dec 9, 2026, phase 2): the select used to keep showing
+   // the new stage while the save ran, and a failed save left it there,
+   // so the UI lied about the stored stage. It is disabled while
+   // saving, and a failed save restores the previous stage.
+   stageSel.onchange=()=>run(async()=>{const previousStage=pipelineState(view.project.state).status;stageSel.disabled=true;try{await savePipeline({status:stageSel.value});message('Stage saved.');}catch(e){stageSel.value=previousStage;throw e;}finally{stageSel.disabled=false;}});
    const deadlineInput=field(pc,'Close date','date',pl.deadline||'');
-   deadlineInput.onchange=()=>run(async()=>{await savePipeline({deadline:deadlineInput.value||null});message('Close date saved.');});
+   deadlineInput.onchange=()=>run(async()=>{const previousDeadline=pipelineState(view.project.state).deadline||'';deadlineInput.disabled=true;try{await savePipeline({deadline:deadlineInput.value||null});message('Close date saved.');}catch(e){deadlineInput.value=previousDeadline;throw e;}finally{deadlineInput.disabled=false;}});
   }else{
    pc.append(node('p','Stage: '+pl.status));
    if(pl.deadline)pc.append(node('p','Close date: '+formatCloseDate(pl.deadline)));
@@ -585,7 +643,7 @@ function overview(parent,s){
   if(canWrite()){
    const ceilingInput=field(pc,'Award ceiling (USD)','number',ceiling===null?'':String(ceiling));
    ceilingInput.min='0';ceilingInput.step='any';ceilingInput.inputMode='decimal';
-   ceilingInput.onchange=()=>run(async()=>{const st=view.project.state,raw=ceilingInput.value.trim();if(raw===''){await mutate('settings',{title:st.title,company:st.company.name,accent:st.company.accent,grantAwardCeiling:null});render();message('Award ceiling cleared.');return;}const value=Number(raw);if(!Number.isFinite(value)||value<0)throw Error('Award ceiling must be a number from 0 up, or empty to clear it.');await mutate('settings',{title:st.title,company:st.company.name,accent:st.company.accent,grantAwardCeiling:value});render();message('Award ceiling saved.');});
+   ceilingInput.onchange=()=>run(async()=>{const previousCeiling=ceiling===null?'':String(ceiling);ceilingInput.disabled=true;try{const st=view.project.state,raw=ceilingInput.value.trim();if(raw===''){await mutate('settings',{title:st.title,company:st.company.name,accent:st.company.accent,grantAwardCeiling:null});render();message('Award ceiling cleared.');return;}const value=Number(raw);if(!Number.isFinite(value)||value<0)throw Error('Award ceiling must be a number from 0 up, or empty to clear it.');await mutate('settings',{title:st.title,company:st.company.name,accent:st.company.accent,grantAwardCeiling:value});render();message('Award ceiling saved.');}catch(e){ceilingInput.value=previousCeiling;throw e;}finally{ceilingInput.disabled=false;}});
   }
   const nextTask=nextPipelineTask(pl.tasks);
   pc.append(node('p',nextTask?('Next task: '+nextTask.type+' · '+nextTask.title+(nextTask.due?' · Due '+formatCloseDate(nextTask.due):'')):'No open tasks'));
@@ -593,8 +651,8 @@ function overview(parent,s){
   pl.tasks.forEach((t,i)=>{
    const li=node('li');
    const box=node('input');box.type='checkbox';box.checked=t.done;box.disabled=!canWrite();
-   if(canWrite())box.onchange=()=>run(async()=>{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,done:box.checked}:x);await savePipeline({tasks});message('Task updated.');});
-   const label=node('span',t.type+' · '+t.title+(t.due?' · Due '+formatCloseDate(t.due):''));if(t.done)label.className='task-done';
+   if(canWrite())box.onchange=()=>run(async()=>{const previousDone=t.done;box.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,done:box.checked}:x);await savePipeline({tasks});message('Task updated.');}catch(e){box.checked=previousDone;throw e;}finally{box.disabled=false;}});
+   const label=node('span',t.type+' · '+t.title+(t.due?' · Due '+formatCloseDate(t.due):'')+(t.assignee?' · '+memberLabel(view.members,t.assignee):'')+(t.reminderDays?' · Remind '+t.reminderDays+(t.reminderDays===1?' day':' days')+' before due':''));if(t.done)label.className='task-done';
    li.append(box,label);
    // Task type (Feature 4): a fixed list, changeable per task. Tasks
    // saved before this feature read back as General, never as blank.
@@ -602,16 +660,79 @@ function overview(parent,s){
     const typeSel=node('select');typeSel.setAttribute('aria-label','Task type for '+t.title);
     for(const ty of PIPELINE_TASK_TYPES)typeSel.append(new Option(ty,ty));
     typeSel.value=t.type;
-    typeSel.onchange=()=>run(async()=>{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,type:typeSel.value}:x);await savePipeline({tasks});message('Task type saved.');});
+    typeSel.onchange=()=>run(async()=>{const previousType=t.type;typeSel.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,type:typeSel.value}:x);await savePipeline({tasks});message('Task type saved.');}catch(e){typeSel.value=previousType;throw e;}finally{typeSel.disabled=false;}});
     li.append(typeSel);
+    // Task due date, assignee and per-task reminder (Dec 9, 2026, E2E
+    // #16, phase 2): each saves on change, with the same disable and
+    // restore-on-error as the other task controls. A reminder fires
+    // only when a due date is set, so its control is disabled until
+    // one exists.
+    const dueInput=node('input');dueInput.type='date';dueInput.value=t.due||'';dueInput.setAttribute('aria-label','Due date for '+t.title);
+    dueInput.onchange=()=>run(async()=>{const previousDue=t.due||'';dueInput.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,due:dueInput.value||null}:x);await savePipeline({tasks});message('Task due date saved.');}catch(e){dueInput.value=previousDue;throw e;}finally{dueInput.disabled=false;}});
+    li.append(dueInput);
+    const assigneeSel=node('select');assigneeSel.setAttribute('aria-label','Assignee for '+t.title);
+    assigneeSel.append(new Option('Unassigned',''));
+    for(const m of view.members)assigneeSel.append(new Option(m.label||m.user_id,m.user_id));
+    assigneeSel.value=t.assignee||'';
+    assigneeSel.onchange=()=>run(async()=>{const previousAssignee=t.assignee||'';assigneeSel.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,assignee:assigneeSel.value||null}:x);await savePipeline({tasks});message('Task assignee saved.');}catch(e){assigneeSel.value=previousAssignee;throw e;}finally{assigneeSel.disabled=false;}});
+    li.append(assigneeSel);
+    const reminderSel=node('select');reminderSel.setAttribute('aria-label','Reminder for '+t.title);
+    for(const [v,l] of [['','No reminder'],['1','1 day before due'],['3','3 days before due'],['7','7 days before due']])reminderSel.append(new Option(l,v));
+    reminderSel.value=t.reminderDays===undefined||t.reminderDays===null?'':String(t.reminderDays);
+    reminderSel.disabled=!t.due;reminderSel.title=t.due?'':'Set a due date first: reminders fire before the due date.';
+    reminderSel.onchange=()=>run(async()=>{const previousReminder=t.reminderDays===undefined||t.reminderDays===null?'':String(t.reminderDays);reminderSel.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.map((x,j)=>j===i?{...x,reminderDays:reminderSel.value===''?null:Number(reminderSel.value)}:x);await savePipeline({tasks});message('Task reminder saved.');}catch(e){reminderSel.value=previousReminder;throw e;}finally{reminderSel.disabled=false;}});
+    li.append(reminderSel);
    }
-   if(canWrite())li.append(button('Delete',()=>run(async()=>{const tasks=pipelineState(view.project.state).tasks.filter((x,j)=>j!==i);await savePipeline({tasks});message('Task deleted.');}),true));
+   if(canWrite()){const delBtn=button('Delete',()=>run(async()=>{delBtn.disabled=true;try{const tasks=pipelineState(view.project.state).tasks.filter((x,j)=>j!==i);await savePipeline({tasks});message('Task deleted.');}finally{delBtn.disabled=false;}}),true);li.append(delBtn);}
    taskList.append(li);
   });
   pc.append(node('p',pipelineDoneCount(pl.tasks)+' of '+pl.tasks.length+' done'));
   if(canWrite()){
-   const addTask=form(pc,'Add a task',async f=>{const input=f.querySelector('input'),title=input.value.trim();if(!title)throw Error('Enter a task title.');const type=f.querySelector('select')?.value||'General';const tasks=[...pipelineState(view.project.state).tasks,{title,type,done:false,due:null}];await savePipeline({tasks});message('Task added.');});
-   field(addTask,'Task','text','');select(addTask,'Task type',PIPELINE_TASK_TYPES,'General');submit(addTask,'Add task');
+   // The Add button is disabled while the save runs (E2E #16, phase 2):
+   // a second click used to queue behind the first in the single-slot
+   // action queue and then run against the rebuilt, empty form, which
+   // surfaced a stale "Enter a task title." error and made the first
+   // click look like it failed. Typing in the title clears a stale
+   // error immediately, so an old failure never stands next to new text.
+   const addTask=form(pc,'Add a task',async f=>{const title=addTitle.value.trim();if(!title)throw Error('Enter a task title.');addButton.disabled=true;try{const tasks=[...pipelineState(view.project.state).tasks,{title,type:addType.value,done:false,due:addDue.value||null,assignee:addAssignee.value||null,reminderDays:addReminder.value===''?null:Number(addReminder.value)}];await savePipeline({tasks});message('Task added.');}finally{addButton.disabled=false;}});
+   const addTitle=field(addTask,'Task','text','');addTitle.oninput=()=>{if($('message').className==='error')message('');};
+   const addType=select(addTask,'Task type',PIPELINE_TASK_TYPES,'General');
+   const addDue=field(addTask,'Due date','date','');
+   const addAssignee=select(addTask,'Assignee',[['','Unassigned'],...view.members.map(m=>[m.user_id,m.label||m.user_id])],'');
+   const addReminder=select(addTask,'Reminder',[['','No reminder'],['1','1 day before due'],['3','3 days before due'],['7','7 days before due']],'');
+   const addButton=submit(addTask,'Add task');
+  }
+  // Reusable answers on the Overview (Dec 9, 2026, E2E #11): the
+  // Evidence tab has an insert control, but the Overview did not, so a
+  // grant writer opening a project saw no way to insert one. The card
+  // below mirrors the Evidence tab picker: pick an approved answer and
+  // a requirement, insert as a suggestion for evidence review, never as
+  // accepted evidence.
+  if(s.grant){
+   const ovLibCard=card(parent,'Reusable answers');
+   ovLibCard.append(node('p','Inserting an answer adds it as a suggestion for evidence review, never as accepted evidence.'));
+   if(!canWrite()){ovLibCard.append(node('p','Sign in as a writer to insert reusable answers.'));}
+   else if(!s.requirements.length){ovLibCard.append(node('p','No requirements yet. Break the NOFO into requirements to create the checklist; reusable answers insert against a requirement.'));}
+   else{
+    const ovLibBox=node('div');ovLibCard.append(ovLibBox);
+    const drawOvLib=async()=>{
+     ovLibBox.replaceChildren(node('p','Loading reusable answers…'));
+     try{
+      const entries=await libraryForOrg(view.project.org_id);
+      ovLibBox.replaceChildren();
+      if(!entries.length){ovLibBox.append(node('p','No reusable answers yet. Save one from an approved answer, or write one in My answers on the dashboard.'));return;}
+      for(const e of entries){
+       const ec=card(ovLibBox,e.question);
+       ec.append(node('p','Category: '+answerCategory(e.category)+' · Revision '+e.revision));
+       ec.append(node('blockquote',e.answer));
+       const reqSel=node('select');reqSel.setAttribute('aria-label','Requirement for '+e.question);
+       for(const r of s.requirements){const o=node('option',(r.stableId||r.id)+' · '+truncate(r.text,80));o.value=r.id;reqSel.append(o);}
+       ec.append(reqSel,button('Insert as suggestion',async()=>{await mutate('insertLibraryAnswer',{requirementId:reqSel.value,answerId:e.id});render();message('Reusable answer inserted as a suggestion. Review it in Evidence before accepting.');},true));
+      }
+     }catch(err){ovLibBox.replaceChildren(node('p','Reusable answers could not be loaded: '+err.message));}
+    };
+    void drawOvLib();
+   }
   }
   if(canWrite()){const bf=form(parent,'Grant budget: table and narrative',async()=>{const rows=[];for(const row of budgetRows.querySelectorAll('[data-budget-row]')){const item=row.querySelector('[data-item]').value.trim(),amountText=row.querySelector('[data-amount]').value.trim(),note=row.querySelector('[data-note]').value.trim();if(!item&&!amountText&&!note)continue;const amount=amountText===''?0:Number(amountText);if(!Number.isFinite(amount)||amount<0)throw Error('Budget amount for '+(item||'this line')+' must be a number from 0 up.');rows.push({item,amount,note});}await mutate('budget',{rows,narrative:budgetNarrative.value});render();message('Budget saved.');});bf.append(node('p','Simple table and narrative only. No indirect-cost rates, modular budgets, multi-year schedules or sub-awards.'));const budgetRows=node('div');bf.append(budgetRows);const addRow=(r)=>{const row=node('div');row.setAttribute('data-budget-row','');const item=node('input');item.setAttribute('data-item','');item.placeholder='Budget item';item.maxLength=200;item.value=r?.item||'';const amount=node('input');amount.setAttribute('data-amount','');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount (USD)';amount.inputMode='decimal';amount.value=r?.amount??'';const note=node('input');note.setAttribute('data-note','');note.placeholder='Note';note.maxLength=500;note.value=r?.note||'';row.append(item,amount,note);budgetRows.append(row);};for(const r of (s.budget?.rows||[]))addRow(r);if(!(s.budget?.rows||[]).length)addRow();bf.append(button('Add budget line',()=>addRow(),true));const budgetNarrative=field(bf,'Budget narrative','textarea',s.budget?.narrative||'');submit(bf,'Save budget');}}
  checklist(parent);if(view.readinessView){const rc=card(parent,'Submission readiness');rc.append(node('p',view.readinessView.scopeNote));for(const l of view.readinessView.summary.lines)rc.append(node('p',l));if(view.readinessView.factorCoverage){const fc=view.readinessView.factorCoverage;rc.append(node('p',fc.coveragePercent===null?'Evaluation-factor coverage: no evaluation factors in '+(s.grant?'this NOFO.':'this RFP.'):'Evaluation-factor coverage: '+fc.covered+' of '+fc.total+' factors have drafted responses ('+fc.coveragePercent+'%).'));if(fc.note)rc.append(node('p',fc.note));}rc.append(node('p',view.readinessView.summary.done+' done · '+view.readinessView.summary.notApplicable+' not applicable · '+view.readinessView.summary.unresolved+' outstanding of '+view.readinessView.summary.total+' items.'),button('Open Review',()=>{tab='Review';render();},true));}if(view.amendments&&view.amendments.length){const ac=card(parent,'Solicitation amendments ('+view.amendments.length+')');for(const a of view.amendments){const counts=amendmentCounts(a);ac.append(node('p','Version '+a.versionNumber+' · '+amendmentKindLabels[a.kind]+' · '+a.status+' · '+counts.unresolved+' of '+counts.total+' proposed changes unresolved.'));}ac.append(button('Open Amendments',()=>{tab='RFP';render();},true));}unresolvedCard(parent);const approved=s.sections.filter(x=>x.status==='approved').length,sc=card(parent,'Proposal sections');sc.append(node('p',s.sections.length+' sections · '+approved+' approved · '+(s.sections.length-approved)+' need review.'),button('Open in Draft',()=>{tab='Draft';render();},true));
@@ -963,6 +1084,17 @@ function bid(parent,s){parent.append(node('p','Weighted fit is not a probability
  for(const x of a.factors)c.append(node('p',`${x.key}: ${x.value} · weight ${x.weight} · ${x.reason==='Insufficient information; verify company evidence.'?('Next step: add evidence for '+bidFactorLabel(x.key)+' in Evidence, or record a human assessment here.'):x.reason} · references ${x.sources.join(', ')||'explicit input / unknown'}`));for(const n of a.nextActions)c.append(node('p',n));if(canWrite()){const f=form(c,'Record human bid decision',async()=>{await mutate('bidDecision',{decision:decision.value,reason:reason.value});render();});const decision=select(f,'Final human decision',['pursue','review','pass'],s.decision?.value||a.recommendation),reason=field(f,'Decision / override rationale','textarea',s.decision?.reason||'');reason.required=true;submit(f,'Record decision');}}
  const c=card(parent,'Assessment history');for(const a of view.assessments)c.append(node('p',`Revision ${a.revision} · ${a.result.recommendation} · ${a.result.fitScore}/100 · input hash ${a.input_hash}`));}
 function draftTab(parent,s){if(featureFlags.intelligence)enhancement.studio(parent,s);recoverableJobs(parent,s);parent.append(node('p','Edit one section at a time. Autosave uses revision checks. A conflicting edit is kept on screen for copying; it never silently overwrites a teammate. Manual edits require evidence review.'));
+ // Letter of intent (Dec 9, 2026, E2E #10): a grant project with an LOI
+ // task had no sections, so there was nowhere to draft an LOI. The LOI
+ // is drafted as an ordinary section here in the Draft tab, so autosave,
+ // review and approval all apply. Starting one creates the section;
+ // opening it selects it in the section picker below.
+ if(s.grant){
+  const loiCard=card(parent,'Letter of intent (LOI)');
+  const loi=s.sections.find(x=>x.title==='Letter of intent');
+  if(loi){loiCard.append(node('p','Your LOI draft lives in the section picker below.'),button('Open the LOI draft',()=>{picker.value=loi.id;show();area.scrollIntoView();},true));}
+  else{loiCard.append(node('p','No LOI draft yet. Start one to draft it here in the Draft tab.'),button('Start an LOI draft',async()=>{await mutate('addSection',{title:'Letter of intent'});render();message('LOI draft started. Write it in the section below.');},true));}
+ }
  // PR2 UX #5 (Dec 9, 2026): the Draft tab is the studio, the library, and
  // pricing. Review, the checker and sending moved to Review / Send & Track.
  pricingCard(parent,s);
@@ -1307,7 +1439,7 @@ $('reload').onclick=async()=>{if(dirty&&!await askConfirm('Your unsaved text wil
 $('back').onclick=async()=>{if(dirty&&!await askConfirm('Your unsaved text will be discarded. Copy it first if needed. Go back to projects anyway?'))return;clearTimeout(saveTimer);dirty=false;showProjects();};
 $('close-preview').onclick=()=>$('preview').close();$('accept').onclick=()=>run(async()=>{await mutate('acceptDraft',{sectionId:previewJob.result.sectionId,jobId:previewJob.id,confirmReplace:true});$('preview').close();render();message('Suggested section accepted and saved. Review is still required.');});
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
-async function init(){const response=await fetch('/.netlify/functions/proposal-config',{signal:AbortSignal.timeout(15000)});let config;try{config=await response.json();}catch{throw Error('The service did not return usable data. Reload the page to retry.');}if(!response.ok||!config.enabled)throw Error(config.error||'Proposal workspace is not enabled for this deployment.');featureFlags=config.features||{};const {createClient}=await withTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm'),20000,'The sign-in service could not load. Check your connection and reload.');client=createClient(config.url,config.key);const sessionResult=await withTimeout(client.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');user=sessionResult.data.session?.user;if(!user){const id=location.hash.slice(1);$('login').querySelector('a').href='/auth.html?next=workspace'+(/^[a-f0-9-]{36}$/i.test(id)?'&project='+encodeURIComponent(id):'');$('login').hidden=false;message('Sign in to access your private projects.');return;}client.auth.onAuthStateChange(async(event,s)=>{const current=user;if(!current)return;const outcome=await resolveAuthChange(event,s,current,()=>client.auth.getSession());if(outcome.kind==='ignore'||user!==current)return;void identifyUsage(null);accountEpoch++;sessionEndReason=outcome.kind;user=null;view=null;dirty=false;clearTimeout(saveTimer);$('app').hidden=true;$('login').hidden=false;$('panel').replaceChildren();message(outcome.kind==='account-changed'?('You are now signed in as '+(outcome.user&&outcome.user.email?outcome.user.email:'a different account')+'. Sign in again to continue with that account.'):'Your session ended. Sign in again to continue.');});await session();$('app').hidden=false;const orgs=await knowledge({action:'organizations'});myOrgs=orgs.organizations||[];renderOrgControls();$('project-settings').onclick=()=>{settingsOpen=true;render();};$('org-filter').onchange=()=>{orgFilter=$('org-filter').value;run(async()=>{await showProjects();await loadClientUsage();await loadProposalGaps();await loadProposalUsage();});};$('grants-stage-filter').onchange=()=>{boardStage=$('grants-stage-filter').value;renderGrantsBoard();};
+async function init(){const response=await fetch('/.netlify/functions/proposal-config',{signal:AbortSignal.timeout(15000)});let config;try{config=await response.json();}catch{throw Error('The service did not return usable data. Reload the page to retry.');}if(!response.ok||!config.enabled)throw Error(config.error||'Proposal workspace is not enabled for this deployment.');featureFlags=config.features||{};const {createClient}=await withTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm'),20000,'The sign-in service could not load. Check your connection and reload.');client=createClient(config.url,config.key);const sessionResult=await withTimeout(client.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');user=sessionResult.data.session?.user;if(!user){const id=location.hash.slice(1);$('login').querySelector('a').href='/auth.html?next=workspace'+(/^[a-f0-9-]{36}$/i.test(id)?'&project='+encodeURIComponent(id):'');$('login').hidden=false;message('Sign in to access your private projects.');return;}client.auth.onAuthStateChange(async(event,s)=>{const current=user;if(!current)return;const outcome=await resolveAuthChange(event,s,current,()=>client.auth.getSession());if(outcome.kind==='ignore'||user!==current)return;void identifyUsage(null);accountEpoch++;sessionEndReason=outcome.kind;user=null;view=null;dirty=false;clearTimeout(saveTimer);$('app').hidden=true;$('login').hidden=false;$('panel').replaceChildren();message(outcome.kind==='account-changed'?('You are now signed in as '+(outcome.user&&outcome.user.email?outcome.user.email:'a different account')+'. Sign in again to continue with that account.'):'Your session ended. Sign in again to continue.');});await session();$('app').hidden=false;const orgs=await knowledge({action:'organizations'});myOrgs=orgs.organizations||[];renderOrgControls();$('project-settings').onclick=()=>{settingsOpen=true;render();};$('org-filter').onchange=()=>{orgFilter=$('org-filter').value;run(async()=>{await showProjects();await loadClientUsage();await loadProposalGaps();await loadProposalUsage();});};$('grants-stage-filter').onchange=()=>{boardStage=$('grants-stage-filter').value;renderGrantsBoard();};$('home-proposals').onclick=()=>setDashboardHome('proposals');$('home-grants').onclick=()=>setDashboardHome('grants');setDashboardHome(dashboardHome());
 // CSV export (Feature 3): exactly the currently filtered board rows, as
 // a plain client-side download, never an emailed file.
 $('grants-csv').onclick=()=>{const csv=buildGrantsCsv(boardFiltered);const blob=new Blob([csv],{type:'text/csv'});const a=node('a');a.href=URL.createObjectURL(blob);a.download='my-grants.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);message(boardFiltered.length+' grant'+(boardFiltered.length===1?'':'s')+' exported to CSV.');};const creatable=myOrgs.filter(o=>['owner','editor'].includes(o.role));if(!myOrgs.length)message('No organization yet — create one in the "Start a proposal" form above.');$('create').onsubmit=e=>{e.preventDefault();run(async()=>{message('Creating your project…');const f=new FormData(e.target);let orgId=$('organization').value;if(!orgId){const name=($('new-organization').value||'').trim();if(!name)throw Error('Enter an organization name first.');const created=await knowledge({action:'bootstrap',name,website:($('new-organization-website').value||'').trim()||undefined,capabilityStatement:($('new-organization-capability').value||'').trim()||undefined});orgId=created.id;const fresh=await knowledge({action:'organizations'});myOrgs=fresh.organizations||[];renderOrgControls(orgId);message('Organization "'+(created.name||name)+'" created.');}if(f.get('grant')!=='on')tab='RFP';const r=await api({action:'create',orgId,title:f.get('title'),company:f.get('company'),grant:f.get('grant')==='on'});await projects();await open(r.id);const params=new URLSearchParams(location.search),notice=params.get('notice'),deadline=params.get('deadline'),agency=params.get('agency'),ceiling=params.get('ceiling'),notes=[];if(view.project.state.grant){const st=view.project.state,settingsFields={title:st.title,company:st.company.name,accent:st.company.accent};let linked=false;if(/^\d{1,12}$/.test(notice||'')){settingsFields.grantNotice=notice;if(agency&&agency!=='Agency not supplied')settingsFields.grantAgency=agency.slice(0,200);linked=true;notes.push('Funding opportunity '+notice+' linked to this grant project.');}

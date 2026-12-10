@@ -18,7 +18,7 @@ beforeEach(()=>{env={...process.env};originalFetch=global.fetch;calls=[];setting
  if(u.pathname.startsWith('/rest/v1/rpc/')){
   const name=u.pathname.split('/').pop();if(settings.staleApproval&&name==='kb_approve_answer')return json({code:'PT409'},409);if(settings.rateDenied&&name==='kb_search_admit')return json({code:'P0001'},400);
   if(settings.deniedApproval&&name==='kb_approve_answer')return json({code:'42501'},403);
-  if(name==='kb_register')return json(document);if(name==='kb_enqueue')return json({job_id:JOB,done:false});if(name==='kb_claim_job')return json(settings.noClaim?null:document);if(name==='kb_finish_job'){if(settings.finishError)return json({code:'22023',message:'Invalid extraction'},400);return json(!settings.staleFinish);}if(name==='kb_fail_job')return json(true);if(name==='kb_search')return json({chunks:[],answers:[]});return json(null);
+  if(name==='kb_register')return json(document);if(name==='kb_enqueue')return json({job_id:JOB,done:false});if(name==='kb_answer_repair')return json({removed:1,remaining:1});if(name==='kb_claim_job')return json(settings.noClaim?null:document);if(name==='kb_finish_job'){if(settings.finishError)return json({code:'22023',message:'Invalid extraction'},400);return json(!settings.staleFinish);}if(name==='kb_fail_job')return json(true);if(name==='kb_search')return json({chunks:[],answers:[]});return json(null);
  }
  if(u.pathname==='/rest/v1/kb_documents')return json([{id:DOC,file_name:'source.txt',storage_path:ORG+'/'+DOC+'/source.txt',warnings:[]}]);
  if(u.pathname==='/rest/v1/kb_chunks'){const total=settings.totalChunks??3;if(u.searchParams.get('select')==='id')return json(Array.from({length:total},(_,i)=>({id:'chunk-'+i})));return json(Array.from({length:Math.min(total,80)},(_,i)=>({id:'chunk-'+i,content:'excerpt '+i,page:1,section:null,segment_id:null,start_offset:0})));}
@@ -37,6 +37,17 @@ test('search budget admission precedes paid embedding and uses verified org/acto
 test('processing requires consent and preserves queue after ambiguous dispatch',async()=>{assert.equal((await run({action:'process',orgId:ORG,documentId:DOC,consent:false})).statusCode,400);assert.equal(rpcCalls().length,0);settings.dispatchFailure=true;const r=await run({action:'process',orgId:ORG,documentId:DOC,consent:true});assert.equal(r.statusCode,202);assert.equal(JSON.parse(r.body).dispatchPending,true);assert.ok(rpcCalls().some(c=>c.url.endsWith('kb_enqueue')));});
 test('unsupported deployments cannot send worker secrets to arbitrary hosts',async()=>{process.env.DEPLOY_PRIME_URL='https://attacker.invalid';assert.equal((await run({action:'process',orgId:ORG,documentId:DOC,consent:true})).statusCode,503);assert.equal(rpcCalls().length,0);});
 test('review privileges and optimistic conflicts are enforced by authoritative RPC',async()=>{settings.deniedApproval=true;assert.equal((await run({action:'approve',orgId:ORG,id:JOB,revision:0})).statusCode,403);assert.equal((await run({action:'saveAnswer',orgId:ORG,id:null,revision:0,question:'Q',answer:'A',chunkIds:[]})).statusCode,400);assert.equal((await run({action:'saveAnswer',orgId:ORG,id:null,revision:0,question:'Q',answer:'A',chunkIds:[DOC,DOC]})).statusCode,400);});
+test('dead-citation repair drops only the unavailable citations and reports the counts',async()=>{
+ // E2E #9 (Dec 9, 2026): an answer with an unavailable source cannot be
+ // approved, and the editor re-saves the dead citation id, so the re-cite
+ // path itself was blocked. Repair is the way out.
+ const r=await run({action:'answerRepair',orgId:ORG,id:JOB});
+ assert.equal(r.statusCode,200,r.body);
+ assert.deepEqual(JSON.parse(r.body),{removed:1,remaining:1});
+ const call=rpcCalls().find(c=>c.url.endsWith('kb_answer_repair'));
+ assert.equal(JSON.parse(call.options.body).p_id,JOB);
+ assert.equal((await run({action:'answerRepair',orgId:ORG,id:JOB,revision:0})).statusCode,400);
+});
 test('malformed, oversized and base64 inputs fail before any session lookup',async()=>{for(const e of [{httpMethod:'GET',body:'{}'},{httpMethod:'POST',body:'['},{httpMethod:'POST',body:'x'.repeat(40001)},{httpMethod:'POST',body:'{}',isBase64Encoded:true}]){const r=await createHandler()(e);assert.ok([400,405,413].includes(r.statusCode));}assert.equal(calls.length,0);});
 test('background worker rejects forged invocation before database or provider work',async()=>{const r=await worker.createHandler()({httpMethod:'POST',headers:{'x-kb-worker-secret':'bad'},body:JSON.stringify({jobId:JOB})});assert.equal(r.statusCode,401);assert.equal(calls.length,0);});
 test('duplicate background claim makes no additional embedding request',async()=>{settings.noClaim=true;let embeds=0;const r=await worker.createHandler({embed:async()=>{embeds++;return [vec()];}})(event({jobId:JOB},{'x-kb-worker-secret':'x'.repeat(48)}));assert.equal(r.statusCode,200);assert.equal(embeds,0);assert.equal(calls.filter(c=>c.url.includes('/storage/')).length,0);});

@@ -75,6 +75,25 @@ function normalizeSearchName(name) {
  if (typeof name !== 'string' || !name.trim() || name.trim().length > 200) kb.fail(400, 'Saved search names are 1 to 200 characters.');
  return name.trim();
 }
+// Alert settings per saved search (Dec 9, 2026, E2E #14): a search can
+// be paused (no alert emails until resumed; the alert history is kept,
+// so resuming does not re-email old matches) and its frequency can be
+// daily or weekly. Weekly alerts go out on one weekday (0 Sunday to 6
+// Saturday), chosen when weekly is picked. Daily ignores the weekday.
+function normalizeSavedSearchSettings(input) {
+ if (!input || typeof input !== 'object' || Array.isArray(input)) kb.fail(400, 'Save alert settings with a pause state and a frequency.');
+ const paused = input.paused;
+ if (typeof paused !== 'boolean') kb.fail(400, 'Pause must be true or false.');
+ const frequency = input.frequency;
+ if (frequency !== 'daily' && frequency !== 'weekly') kb.fail(400, 'Choose daily or weekly alerts.');
+ const weekday = input.weekday;
+ if (frequency === 'weekly') {
+  if (!Number.isSafeInteger(weekday) || weekday < 0 || weekday > 6) kb.fail(400, 'Choose a weekday for weekly alerts.');
+  return {paused, frequency, weekday};
+ }
+ if (weekday !== undefined && weekday !== null) kb.fail(400, 'Daily alerts have no weekday.');
+ return {paused, frequency, weekday: null};
+}
 function newMatches(items, lastSeen) {
  const seen = new Set(Array.isArray(lastSeen) ? lastSeen.filter(x => typeof x === 'string') : []);
  return (Array.isArray(items) ? items : []).filter(x => x && typeof x.number === 'string' && x.number && !seen.has(x.number));
@@ -92,7 +111,7 @@ function buildAlertEmail(search, matches, origin) {
  for (const item of listed) lines.push('- ' + item.title + ' (' + item.agency + ') - Close date: ' + formatCloseDate(item) + ' - ' + item.url);
  if (total > listed.length) lines.push('And ' + (total - listed.length) + ' more new matches. See the full results: ' + feedUrl(origin, search.keyword));
  else lines.push('See the full results: ' + feedUrl(origin, search.keyword));
- lines.push('You can turn off grant email alerts for this organization in the project Overview: ' + origin + '/workspace.html');
+ lines.push('Pause this search or change its frequency on the Grants.gov feed. You can also turn off grant email alerts for this organization in the project Overview: ' + origin + '/workspace.html');
  return {subject: 'TenderCrest AI: ' + total + (total === 1 ? ' new grant for ' : ' new grants for ') + '"' + search.name + '"', text: lines.join('\n')};
 }
 async function run(config, deps = {}) {
@@ -110,6 +129,10 @@ async function run(config, deps = {}) {
  let searched = 0, sent = 0, skipped = 0, failed = 0;
  for (const search of Array.isArray(searches) ? searches : []) {
   if (orgEnabled.get(search.org_id) === false) { skipped++; continue; }
+  if (search.paused === true) { skipped++; continue; }
+  // Weekly searches send only on their weekday (UTC day); other days
+  // skip without touching last_run_at, so nothing is consumed.
+  if (search.frequency === 'weekly' && Number.isSafeInteger(search.alert_weekday) && search.alert_weekday !== now.getUTCDay()) { skipped++; continue; }
   if (search.last_run_at && dayKey(search.last_run_at) === today) { skipped++; continue; }
   if ((sentByOrg.get(search.org_id) || 0) >= MAX_ALERT_EMAILS_PER_ORG_PER_DAY) { skipped++; continue; }
   let result;
@@ -144,4 +167,4 @@ async function run(config, deps = {}) {
  }
  return {disabled: false, searched, sent, skipped, failed};
 }
-module.exports = {MAX_SAVED_SEARCHES, MAX_ALERT_EMAILS_PER_ORG_PER_DAY, MAX_LISTED_MATCHES, ALERT_SENDER, dayKey, normalizeSavedSearchFilters, normalizeSavedSearch, normalizeSearchName, newMatches, feedUrl, buildAlertEmail, run};
+module.exports = {MAX_SAVED_SEARCHES, MAX_ALERT_EMAILS_PER_ORG_PER_DAY, MAX_LISTED_MATCHES, ALERT_SENDER, dayKey, normalizeSavedSearchFilters, normalizeSavedSearch, normalizeSearchName, normalizeSavedSearchSettings, newMatches, feedUrl, buildAlertEmail, run};
