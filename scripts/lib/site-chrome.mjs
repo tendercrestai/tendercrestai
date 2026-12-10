@@ -82,10 +82,20 @@ function columns() {
   }).join('');
 }
 export function siteHeader(page) {
+  // Mobile audit Dec 9, 2026, public #1 (BLOCKER): at phone widths the nav
+  // was a horizontally scrolling strip with no cue, so the last links
+  // ("Free Shredder" cut to "Fre", "Opportunities" to "O") were
+  // undiscoverable — on some pages a sideways swipe did not reveal them at
+  // all. The nav is now a disclosure on phones: a Menu button toggles the
+  // full link list as a vertical panel (wired in assets/site-session.mjs,
+  // which already loads in every header). No horizontal scrolling, every
+  // link reachable, and the closed header is one slim row. Desktop is
+  // unchanged: the button is display:none above 720px.
+  const toggle = `<button type="button" class="site-nav-toggle" aria-expanded="false" aria-controls="site-nav-panel">Menu</button>`;
   if (page === 'index.html') {
-    return `<header><div class="nav-container"><a href="#overview" class="brand" onclick="switchTab('overview'); return false;"><div class="brand-icon">⚡</div><span>TenderCrest AI</span></a><div class="nav-right"><nav class="nav-tabs" aria-label="Main navigation"><button class="nav-tab-btn active" id="tab-btn-overview" aria-controls="tab-overview" aria-pressed="true" onclick="switchTab('overview')">Platform Overview</button><button class="nav-tab-btn" id="tab-btn-pricing" aria-controls="tab-pricing" aria-pressed="false" onclick="switchTab('pricing')">Pricing &amp; Plans</button><button class="nav-tab-btn" id="tab-btn-portal" aria-controls="tab-portal" aria-pressed="false" onclick="switchTab('portal')">Email a draft</button></nav><nav class="site-nav" aria-label="Site">${navLinks()}${actions()}</nav></div></div><script type="module" src="/assets/site-session.mjs"></script></header>`;
+    return `<header><div class="nav-container"><a href="#overview" class="brand" onclick="switchTab('overview'); return false;"><div class="brand-icon">⚡</div><span>TenderCrest AI</span></a>${toggle}<div class="nav-right"><nav class="nav-tabs" aria-label="Main navigation"><button class="nav-tab-btn active" id="tab-btn-overview" aria-controls="tab-overview" aria-pressed="true" onclick="switchTab('overview')">Platform Overview</button><button class="nav-tab-btn" id="tab-btn-pricing" aria-controls="tab-pricing" aria-pressed="false" onclick="switchTab('pricing')">Pricing &amp; Plans</button><button class="nav-tab-btn" id="tab-btn-portal" aria-controls="tab-portal" aria-pressed="false" onclick="switchTab('portal')">Email a draft</button></nav><nav class="site-nav" id="site-nav-panel" aria-label="Site">${navLinks()}${actions()}</nav></div></div><script type="module" src="/assets/site-session.mjs"></script></header>`;
   }
-  return `<header class="site-header"><a class="brand" href="/">TenderCrest AI</a><nav aria-label="Site" class="site-nav">${navLinks()}${actions()}</nav><script type="module" src="/assets/site-session.mjs"></script></header>`;
+  return `<header class="site-header"><a class="brand" href="/">TenderCrest AI</a>${toggle}<nav aria-label="Site" class="site-nav" id="site-nav-panel">${navLinks()}${actions()}</nav><script type="module" src="/assets/site-session.mjs"></script></header>`;
 }
 export function siteFooter(page) {
   let extra = '';

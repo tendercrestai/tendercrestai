@@ -2,7 +2,16 @@
    Kept separate from public-pages.css so the homepage (which must not
    load public-pages.css) gets the same chrome. */
 .site-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1rem 1.5rem;background:#fff;border-bottom:1px solid #e2e8f0}
-.site-header .brand{font-weight:800;font-size:1.25rem;color:#0f172a;text-decoration:none;padding:.5rem .25rem}
+.site-header .brand{font-weight:800;font-size:1.25rem;color:#0f172a;text-decoration:none;padding:.5rem .25rem;white-space:nowrap;flex:0 0 auto}
+.site-nav-toggle{display:none}
+/* Mobile audit Dec 9, 2026, public #5 (MAJOR): the "TenderCrest AI" logo
+   wrapped onto two lines on inner pages ("TenderCrest" / "AI"), making the
+   sticky header taller. The brand is a flex item that could shrink below
+   its content width; it must never shrink or wrap, on either header. The
+   homepage brand keeps its icon + span; white-space is inherited, so the
+   span cannot wrap either. Specificity beats the homepage's own .brand
+   rule, and this sheet loads after its inline style. */
+header .brand{white-space:nowrap;flex-shrink:0}
 .site-nav{display:flex;align-items:center;gap:.25rem;flex-wrap:wrap}
 .site-nav a{padding:.75rem .65rem;font-size:.875rem;font-weight:600;color:#334155;text-decoration:none;border-radius:8px;white-space:nowrap}
 .site-nav a:hover{background:#f1f5f9;color:#0f172a}
@@ -21,17 +30,30 @@
 #privacy-choices{max-width:1280px;margin:0 auto 1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 /* E2E audit Dec 9, logged-out #10: at phone widths the header wrapped
    into 3-4 rows (eight nav links plus two actions, all wrapping), pushing
-   the hero far down the page. The nav links never wrap now: the standard
-   header stays one row (brand plus a horizontally scrolling nav), and the
-   homepage header stays two rows (brand, then tabs beside a scrolling
-   nav). Specificity beats the homepage's own <=720px rules (header
-   prefix), and this sheet loads after its inline style. */
+   the hero far down the page. The first fix made the nav a single
+   horizontally scrolling row — but the mobile audit Dec 9, public #1
+   (BLOCKER) showed that strip hides its last links with no scroll cue
+   ("Free Shredder" cut to "Fre", "Opportunities" to "O"), and on some
+   pages a sideways swipe did not reveal them at all. So the nav is now a
+   disclosure on phones instead: a Menu button toggles the full link list
+   as a vertical panel (see the .nav-open rules below and the wiring in
+   assets/site-session.mjs). The closed header is one slim row (brand +
+   Menu; homepage adds its tab row), every link is reachable, and nothing
+   scrolls sideways. */
 @media (max-width:720px){
-  .site-header{flex-wrap:nowrap;padding:.75rem 1rem;gap:.75rem}
-  .site-header .site-nav{flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto}
+  .site-header{flex-wrap:wrap;padding:.6rem 1rem;gap:.5rem .75rem}
+  .site-header .brand{font-size:1.15rem}
+  .site-nav-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin-left:auto;padding:.5rem .85rem;font:inherit;font-size:.875rem;font-weight:700;color:#334155;background:#fff;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer}
+  /* Closed: the nav is out of the flow entirely — there is no strip. */
+  .site-header .site-nav,header .site-nav{display:none}
+  /* Open: a full-width vertical panel under the brand row (inner pages)
+     or under the tab row (homepage, where the nav lives in .nav-right). */
+  .site-header.nav-open .site-nav,header.nav-open .site-nav{display:flex;flex-direction:column;align-items:stretch;flex:1 1 100%;overflow:visible;border-top:1px solid #e2e8f0;padding-top:.25rem}
+  .site-header.nav-open .site-nav a,header.nav-open .site-nav a{padding:.75rem .5rem}
+  header .nav-container{padding:.6rem 1rem;gap:.5rem 1rem}
   header .nav-right{width:100%;flex-wrap:nowrap;gap:.5rem}
-  header .nav-tabs{width:auto;flex:0 0 auto;flex-wrap:nowrap}
-  header .nav-tab-btn{flex:0 0 auto}
-  header .site-nav{flex:1 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto}
+  header.nav-open .nav-right{flex-wrap:wrap}
+  header .nav-tabs{width:100%;flex:0 0 auto;flex-wrap:nowrap}
+  header .nav-tab-btn{flex:1 1 0;min-width:0}
   .site-nav a{padding:.6rem .5rem}
 }

@@ -310,6 +310,26 @@
     .workflow ol { padding-left: 1.5rem; margin: 1rem 0; }
     .workflow li { margin: .75rem 0; color: var(--slate-600); }
 
+    /* Comparison tables (mobile audit Dec 9, 2026, public #4, MAJOR):
+       "A generic chatbot vs Grant Mode" clipped its third column with no
+       scroll cue and lost the row headers while scrolling sideways. The
+       wrap is a real scroll container with a fade cue at any edge that
+       still has content (pure CSS scroll shadows), the first column
+       sticks so row headers stay visible, and the table keeps a minimum
+       width so columns stay readable instead of crushing. The same rules
+       live in assets/public-pages.css for the pricing/product tables. */
+    .table-wrap { overflow: auto; }
+    .table-wrap table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+    .table-wrap th, .table-wrap td { border: 1px solid var(--slate-200); padding: .75rem; text-align: left; vertical-align: top; }
+    .table-wrap th { background: var(--slate-100); }
+    @media(max-width:720px) {
+      .table-wrap { background-image: linear-gradient(to right, #fff, #fff), linear-gradient(to right, #fff, #fff), linear-gradient(to right, rgba(15,23,42,.18), rgba(15,23,42,0)), linear-gradient(to left, rgba(15,23,42,.18), rgba(15,23,42,0)); background-position: left center, right center, left center, right center; background-repeat: no-repeat; background-size: 32px 100%, 32px 100%, 12px 100%, 12px 100%; background-attachment: local, local, scroll, scroll; }
+      .table-wrap table { min-width: 560px; }
+      .table-wrap th:first-child, .table-wrap td:first-child { position: sticky; left: 0; z-index: 1; }
+      .table-wrap td:first-child { background: #fff; }
+      .table-wrap th:first-child { background: var(--slate-100); }
+    }
+
     details {
       padding-top: 1rem;
       border-top: 1px solid var(--slate-200);
@@ -566,8 +586,19 @@
       .modal-close-btn { width: 44px; height: 44px; }
       main { padding: 1.5rem 1rem; }
       h1,.page-title { font-size: 1.8rem; }
-      .hero-actions { display: grid; grid-template-columns: 1fr 1fr; }
-      .hero-actions .btn { width: 100%; flex: none; min-height: 3rem; padding: .75rem .75rem; font-size: .9rem; }
+      /* Mobile audit Dec 9, 2026, public #2 (BLOCKER): "Watch the
+         30-second overview" and "See pricing & allowances" were cut to
+         "Watch the 30-" / "See pricing &", running off the viewport.
+         Root cause is the grid, not the text: 1fr tracks with the default
+         min-width:auto are forced wider than the viewport by the buttons'
+         min-content width (long labels), so the grid blows out; and the
+         button labels are anonymous flex items that refuse to shrink.
+         minmax(0,1fr) lets the tracks shrink, min-width:0 lets the
+         buttons shrink, and normal wrapping lets the labels take two
+         lines inside their cell instead of running off-screen. Below
+         480px one column keeps long labels to two lines at most. */
+      .hero-actions { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+      .hero-actions .btn { width: 100%; flex: none; min-width: 0; min-height: 3rem; padding: .75rem .75rem; font-size: .9rem; white-space: normal; text-align: center; line-height: 1.35; }
       .hero-actions .btn:last-child { grid-column: 1 / -1; }
       .grant-search { flex-direction: column; align-items: stretch; }
       .grant-search label { text-align: left; }
@@ -640,9 +671,28 @@
        demo bar never appeared at all (Dec 4, 2026). */
     @media(max-width:720px) {
       .stats-strip { grid-template-columns: 1fr; }
-      .mobile-sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); }
-      .mobile-sticky-cta .btn { width: 100%; min-height: 44px; }
-      body { padding-bottom: 4.5rem; }
+      /* Mobile audit Dec 9, 2026, public #3 (BLOCKER) + #7 (MAJOR): the
+         fixed demo bar covered content while scrolling — the lower half
+         of the hero buttons, the video controls/caption, part of a Free
+         shredder card. body padding-bottom only clears the footer at
+         page end; it cannot keep a fixed bar off content mid-scroll.
+         So the bar now earns its place instead of always overlaying:
+         it starts hidden, appears only once the hero CTAs have scrolled
+         out of view, hides again while the user scrolls down, and comes
+         back on scroll up; a dismiss button removes it for the session
+         (see the script after the bar markup). It is also slimmer, so
+         the combined sticky chrome while scrolling down is the slim
+         header alone. */
+      .mobile-sticky-cta { display: flex; align-items: center; gap: .5rem; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .6rem .75rem calc(.6rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); transition: transform .25s ease; }
+      .mobile-sticky-cta.cta-hidden { transform: translateY(110%); pointer-events: none; }
+      .mobile-sticky-cta .btn { flex: 1 1 auto; min-width: 0; min-height: 44px; white-space: normal; text-align: center; line-height: 1.35; }
+      .sticky-cta-dismiss { flex: 0 0 auto; width: 44px; height: 44px; border: 1px solid var(--slate-200); background: #fff; border-radius: 8px; font-size: 1.25rem; line-height: 1; color: var(--slate-600); cursor: pointer; }
+      body { padding-bottom: 4rem; }
+    }
+    /* Below 480px the two-column hero grid squeezes long labels to three
+       or four lines; one column keeps every label to two lines at most. */
+    @media(max-width:480px) {
+      .hero-actions { grid-template-columns: minmax(0,1fr); }
     }
   </style>
 </head>
@@ -1141,8 +1191,9 @@
       </div>
     </section>
 
-    <div class="mobile-sticky-cta" aria-label="Try the demo">
+    <div class="mobile-sticky-cta cta-hidden" aria-label="Try the demo">
       <a class="btn btn-primary" href="/demo.html#interactive-demo">Try the interactive demo — no signup</a>
+      <button type="button" class="sticky-cta-dismiss" data-dismiss-sticky-cta aria-label="Dismiss demo banner">×</button>
     </div>
   </main>
 
@@ -1214,6 +1265,56 @@
 
   <!-- EXISTING SITE FUNCTIONS -->
   <script>
+    // Sticky demo bar (mobile audit Dec 9, 2026, public #3 BLOCKER): the
+    // fixed bar covered content while scrolling. It now earns its place:
+    // hidden while the hero CTAs are on screen, hidden while scrolling
+    // down, shown on scroll up once the hero is out of view, and
+    // dismissible for the session. The bar starts with .cta-hidden in
+    // the markup, so no-JS (or a script failure) never covers content —
+    // the demo CTA is still in the hero and in-page.
+    (function () {
+      var bar = document.querySelector('.mobile-sticky-cta');
+      if (!bar) return;
+      var dismissed = false;
+      try { dismissed = sessionStorage.getItem('tendercrest.hide-sticky-demo') === '1'; } catch (e) {}
+      if (dismissed) { bar.remove(); return; }
+      var dismiss = bar.querySelector('[data-dismiss-sticky-cta]');
+      if (dismiss) dismiss.addEventListener('click', function () {
+        try { sessionStorage.setItem('tendercrest.hide-sticky-demo', '1'); } catch (e) {}
+        bar.remove();
+      });
+      var hero = document.querySelector('.hero-actions');
+      var heroVisible = true;
+      var scrollingDown = false;
+      var lastY = window.scrollY || 0;
+      var ticking = false;
+      function apply() {
+        var show = !heroVisible && !scrollingDown;
+        bar.classList.toggle('cta-hidden', !show);
+        bar.inert = !show;
+      }
+      if (hero && 'IntersectionObserver' in window) {
+        new IntersectionObserver(function (entries) {
+          heroVisible = entries[0].isIntersecting;
+          apply();
+        }).observe(hero);
+      } else {
+        heroVisible = false;
+      }
+      window.addEventListener('scroll', function () {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(function () {
+          var y = window.scrollY || 0;
+          scrollingDown = y > lastY + 4;
+          lastY = y;
+          ticking = false;
+          apply();
+        });
+      }, { passive: true });
+      apply();
+    })();
+
     let isSubmitting = false;
 let submissionId = crypto.randomUUID();
     
@@ -1524,6 +1625,7 @@ SECURITY CREDENTIALS: HITRUST validated, SOC 2 Type II certified, BAA signed for
 
     import {identifyGooglePurchase} from "/assets/google-ads.mjs";
     import {loadAuthConfig,showAuthUnavailable} from "/assets/auth-journey.mjs";
+    import {syncSiteHeaderSession} from "/assets/site-session.mjs";
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
 if(!authConfig){const route=location.hash.slice(1);displayTab(['pricing','workspace-access'].includes(route)?'pricing':'overview',false);}
 if(authConfig){
@@ -1559,7 +1661,7 @@ if(authConfig){
       void supabase.auth.getSession().then(({data})=>identifyGooglePurchase(data.session?.access_token||null)).catch(()=>{});
 
       if (authenticatedUser) {
-        authLink.textContent = 'My Account';
+        authLink.textContent = 'My account';
         document.getElementById('signed-in-email').textContent =
           'Signed in as: ' + authenticatedUser.email;
         document.getElementById('submitter-email').value =
@@ -1571,9 +1673,20 @@ if(authConfig){
       } else {
         statusTracker.stop();
         document.getElementById('status-alert').textContent = '';
-        authLink.textContent = 'My Account';
+        authLink.textContent = 'My account';
         workspace.hidden = true;
       }
+
+      // Mobile audit Dec 9, 2026, public #6: the header is the only
+      // auth state that trusted a one-shot stored-token scan, while this
+      // live check and /shredder and /auth.html read the settled session.
+      // Re-sync the header once the live check has resolved, so a token
+      // the client wrote after the header's first scan still flips the
+      // header to "My account" on this page view. (The footer link above
+      // is "My account" in both branches by design: it leads to /auth,
+      // which shows the account or the sign-in form; the casing now
+      // matches the header and the built footer.)
+      syncSiteHeaderSession();
 
       return authenticatedUser;
     }

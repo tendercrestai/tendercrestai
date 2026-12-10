@@ -65,9 +65,13 @@ test('word-boundary truncation never cuts a word in half', () => {
 });
 
 test('opportunity count line states page size, page, and total', () => {
-  assert.equal(opportunityCountLine(8, 200, 0), '8 open opportunities on this page · 200 matching notices in total · page 1 (25 per page)');
-  assert.equal(opportunityCountLine(8, null, 0), '8 open opportunities on this page · page 1 (25 per page)');
-  assert.equal(opportunityCountLine(23, 6152, 0), '23 open opportunities on this page · 6,152 matching notices in total · page 1 (25 per page)');
+  assert.equal(opportunityCountLine(8, 200, 0), 'Page 1: 8 open opportunities · 200 matching notices in total (25 per page)');
+  assert.equal(opportunityCountLine(8, null, 0), 'Page 1: 8 open opportunities (25 per page)');
+  assert.equal(opportunityCountLine(23, 6152, 0), 'Page 1: 23 open opportunities · 6,152 matching notices in total (25 per page)');
+  // Mobile audit Dec 9, 2026, public #9: a short page must not read as a
+  // contradiction — page 1 holds 24 of a 25-per-page feed.
+  assert.equal(opportunityCountLine(24, null, 0), 'Page 1: 24 open opportunities (25 per page)');
+  assert.equal(opportunityCountLine(25, 100, 1), 'Page 2: 25 open opportunities · 100 matching notices in total (25 per page)');
 });
 
 test('readiness classifies blockers so the checklist total explains itself', () => {

@@ -80,10 +80,15 @@ export function formatAgencyName(value) {
 // exist in total, and the page size. The old "8 of 200 open opportunities"
 // wording was read as "8 open opportunities exist" when the handler had
 // filtered the 25-record page down to 8, so the total is now labelled as
-// the matching-notice total, not the page count.
+// the matching-notice total, not the page count. Mobile audit Dec 9,
+// 2026, public #9 (MINOR): the old "24 open opportunities on this page
+// · page 1 (25 per page)" read as a contradiction (24 items on a
+// 25-per-page page 1), so the count now leads with the page number:
+// "Page 1: 24 open opportunities (25 per page)" states plainly that
+// this page holds 24 of a 25-per-page feed.
 export function opportunityCountLine(shown, total, page, pageSize = 25) {
   const totalText = Number.isSafeInteger(total) ? " · " + total.toLocaleString("en-US") + " matching notices in total" : "";
-  return shown + " open opportunities on this page" + totalText + " · page " + (page + 1) + " (" + pageSize + " per page)";
+  return "Page " + (page + 1) + ": " + shown + " open opportunities" + totalText + " (" + pageSize + " per page)";
 }
 
 // --- Draft preview with no draftable evidence (sweep finding #4) ---------
