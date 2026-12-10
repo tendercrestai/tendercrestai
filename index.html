@@ -317,12 +317,18 @@
        still has content (pure CSS scroll shadows), the first column
        sticks so row headers stay visible, and the table keeps a minimum
        width so columns stay readable instead of crushing. The same rules
-       live in assets/public-pages.css for the pricing/product tables. */
+       live in assets/public-pages.css for the pricing/product tables.
+       E2E follow-up Dec 10, 2026, item 1: the fade proved too subtle,
+       so the table also carries a plain-text "Scroll →" hint below
+       720px, where the 560px minimum width always overflows a phone.
+       The hint is a normal block element, never positioned. */
     .table-wrap { overflow: auto; }
+    .table-scroll-hint { display: none; }
     .table-wrap table { width: 100%; border-collapse: collapse; font-size: .95rem; }
     .table-wrap th, .table-wrap td { border: 1px solid var(--slate-200); padding: .75rem; text-align: left; vertical-align: top; }
     .table-wrap th { background: var(--slate-100); }
     @media(max-width:720px) {
+      .table-scroll-hint { display: block; margin: .5rem 0 .25rem; font-weight: 700; color: #1d4ed8; }
       .table-wrap { background-image: linear-gradient(to right, #fff, #fff), linear-gradient(to right, #fff, #fff), linear-gradient(to right, rgba(15,23,42,.18), rgba(15,23,42,0)), linear-gradient(to left, rgba(15,23,42,.18), rgba(15,23,42,0)); background-position: left center, right center, left center, right center; background-repeat: no-repeat; background-size: 32px 100%, 32px 100%, 12px 100%, 12px 100%; background-attachment: local, local, scroll, scroll; }
       .table-wrap table { min-width: 560px; }
       .table-wrap th:first-child, .table-wrap td:first-child { position: sticky; left: 0; z-index: 1; }
@@ -889,6 +895,7 @@
       <div class="workflow" aria-labelledby="chatbot-grant-title">
         <h2 id="chatbot-grant-title">A generic chatbot vs Grant Mode</h2>
         <p>A chatbot can rewrite text. Grant Mode is built for a funding opportunity: it shreds the NOFO, checks every claim against your evidence, and exports a package you can submit.</p>
+        <p class="table-scroll-hint">Scroll → to see all columns</p>
         <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>Generic AI chatbot</th><th>TenderCrest Grant Mode</th></tr></thead>

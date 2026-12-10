@@ -22,6 +22,30 @@ const COVERAGES=['not-assessed','supported','partially-supported','missing-evide
 const TRACE_HISTORY_LIMIT=50,TRACE_EXCERPT_LIMIT=1000;
 const contentFingerprint=text=>createHash('sha256').update(String(text||'').replace(/\s+/g,' ').trim().toLowerCase()).digest('hex');
 function stableRequirementId(r){const fp=(r&&r.fingerprint)||contentFingerprint((r&&(r.originalText||r.text||r.requirement))||'');return 'REQ-'+String(fp).slice(0,12).toUpperCase();}
+// Word-boundary truncation (E2E follow-up Dec 10, 2026, item 7): section
+// titles were cut with .slice(0,100), splitting words mid-word in both
+// exports ("…first-contact r", "…annual pene"). Truncate at the last
+// space before the limit and append an ellipsis; text already within the
+// limit is returned unchanged. A single over-long word with no space
+// falls back to a hard cut at the limit.
+function truncateAtWord(value,limit){const s=String(value||'');if(s.length<=limit)return s;const cut=s.slice(0,limit);const at=cut.lastIndexOf(' ');const head=(at>0?cut.slice(0,at):cut).replace(/\s+$/,'');return head+'…';}
+// The one placeholder helper for every rendering of an unwritten section
+// (E2E follow-up Dec 10, 2026, item 8): the in-app preview, the DOCX
+// renderer and the PDF renderer each invented their own wording, so an
+// empty section read three different ways — and the DOCX showed nothing
+// at all. Both meanings come from this one helper: 'empty' for a section
+// with no saved text at all, 'no-evidence' / 'procedural' for a preview
+// assembled from approved evidence that found nothing to assemble, and
+// 'partial' when the assembled evidence only partly supports the
+// requirement. Placeholders name the stable REQ- code, never the
+// internal requirement UUID (item 6). 'partial' takes {support,stableId}.
+function sectionPlaceholder(kind,detail){
+ if(kind==='empty')return '[NEEDS INPUT: this section is empty.]';
+ if(kind==='no-evidence')return '[NEEDS INPUT: approved, current evidence for requirement '+detail+']';
+ if(kind==='procedural')return '[NEEDS INPUT: describe how this submission instruction is satisfied: '+detail+']';
+ if(kind==='partial')return '[NEEDS REVIEW: evidence only '+(detail&&detail.support)+' for requirement '+(detail&&detail.stableId)+']';
+ kb.fail(400,'Unknown section placeholder kind.');
+}
 function defaultTrace(){return {coverage:'not-assessed',coverageSource:null,explanation:'',reviewedBy:null,reviewedAt:null,reviewedRequirementRevision:null,reviewedEvidenceEpoch:null,reviewedResponseRevision:null,needsReconfirmation:false,responseApproval:{status:'not-approved',reviewedBy:null,reviewedAt:null,reviewedRequirementRevision:null,reviewedEvidenceEpoch:null,reviewedResponseRevision:null,responseHash:null},history:[]};}
 function ensureTrace(r){if(!r)return defaultTrace();if(!r.trace||typeof r.trace!=='object')r.trace=defaultTrace();if(!r.trace.responseApproval||typeof r.trace.responseApproval!=='object')r.trace.responseApproval=defaultTrace().responseApproval;if(!Array.isArray(r.trace.history))r.trace.history=[];if(!r.stableId)r.stableId=stableRequirementId(r);return r.trace;}
 function traceHistoryPush(trace,entry){trace.history=[...trace.history.slice(-(TRACE_HISTORY_LIMIT-1)),{...entry,at:new Date().toISOString()}];}
@@ -366,7 +390,13 @@ function checkDocument(s,actor){
  const weCount=countWord(/\bwe\b|\bour\b|\bours\b|\bus\b/gi);
  const iCount=countWord(/\bI\b/gi);
  const items=[];
- items.push({id:'readability',label:'Readability',status:avgWords<=20?'GOOD':'NEEDS WORK',detail:'Average sentence length '+avgWords.toFixed(1)+' words.',fix:avgWords<=20?'':'Split long sentences so the average is 20 words or fewer.'});
+ // An empty draft has no sentences and no voice at all (E2E follow-up
+ // Dec 10, 2026, item 10): "average sentence length 0.0 words" and
+ // "no first-person voice used" used to grade GOOD on a draft with zero
+ // response words. With nothing written there is nothing to check, so
+ // both grade NEEDS WORK with a fix that points at writing content.
+ const hasText=words(textAll)>0;
+ items.push({id:'readability',label:'Readability',status:hasText&&avgWords<=20?'GOOD':'NEEDS WORK',detail:hasText?'Average sentence length '+avgWords.toFixed(1)+' words.':'No drafted text to check.',fix:!hasText?'Write the draft content first; readability is checked once text exists.':avgWords<=20?'':'Split long sentences so the average is 20 words or fewer.'});
  items.push({id:'you-we',label:'"You" vs "we" balance',status:youCount>0&&youCount>=weCount?'GOOD':'NEEDS WORK',detail:'"You" appears '+youCount+' times, "we" '+weCount+' times.',fix:youCount>0&&youCount>=weCount?'':'Address the reader directly ("you") at least as often as "we".'});
  const hasImage=/!\[[^\]]*\]\(|<img\b|\bFigure\s+\d|\bExhibit\s+\d/i.test(textAll)||(s.attachments||[]).some(a=>/\.(png|jpe?g|gif|webp|svg)$/i.test(a.name||'')||/^image\//.test(a.mime||''));
  items.push({id:'images',label:'Images present',status:hasImage?'GOOD':'NEEDS WORK',detail:hasImage?'At least one image or figure is referenced.':'No image or figure is referenced in the draft.',fix:hasImage?'':'Add at least one figure, chart, or diagram that supports a key claim.'});
@@ -374,15 +404,25 @@ function checkDocument(s,actor){
  items.push({id:'numbers',label:'Numbers present',status:hasNumbers?'GOOD':'NEEDS WORK',detail:hasNumbers?'The draft contains figures.':'The draft contains no numbers.',fix:hasNumbers?'':'Add concrete numbers (dates, quantities, results) where the claims are made.'});
  const pricing=pricingState(s);
  items.push({id:'pricing-table',label:'Pricing table present',status:pricing.rows.length?'GOOD':'NEEDS WORK',detail:pricing.rows.length?pricing.rows.length+' priced line(s) in the table.':'No pricing table lines.',fix:pricing.rows.length?'':'Add the pricing table before sending, or confirm the proposal has no priced items.'});
- items.push({id:'first-person',label:'First-person consistency',status:iCount===0||weCount===0?'GOOD':'NEEDS WORK',detail:iCount===0&&weCount===0?'No first-person voice used.':iCount===0?'"We" throughout.':'"I" and "we" are both used.',fix:iCount===0||weCount===0?'':'Pick one voice: "we" throughout, or "I" throughout.'});
+ items.push({id:'first-person',label:'First-person consistency',status:!hasText?'NEEDS WORK':iCount===0||weCount===0?'GOOD':'NEEDS WORK',detail:!hasText?'No drafted text to check.':iCount===0&&weCount===0?'No first-person voice used.':iCount===0?'"We" throughout.':'"I" and "we" are both used.',fix:!hasText?'Write the draft content first; voice consistency is checked once text exists.':iCount===0||weCount===0?'':'Pick one voice: "we" throughout, or "I" throughout.'});
  const limits=explicitLimits(s);
  const wordLimits=limits.filter(l=>l.kind==='words'),pageLimits=limits.filter(l=>l.kind==='pages');
+ // Two different per-section limits are not one limit (E2E follow-up
+ // Dec 10, 2026, item 23): the fictional NOFO states "a statement of
+ // need, maximum 5 pages" AND "a work plan, maximum 10 pages" — the 10
+ // is a genuine second limit, not a parsing error — but the checker
+ // joined them as "a page limit of 5, 10", which reads as one garbled
+ // limit. A single limit keeps its exact old wording; several limits
+ // are each named with the requirement they belong to.
+ const limitLabel=l=>{const req=(s.requirements||[]).find(r=>r.id===l.requirementId);return l.limit+' '+l.kind+' ('+(l.documentScope?'whole proposal':req?truncateAtWord(req.text,48):'this section')+')';};
  if(wordLimits.length){
   const total=words(textAll);
   const worst=wordLimits.reduce((a,l)=>total>l.limit?l:a,null);
-  items.push({id:'length',label:'Length vs RFP limit',status:worst?'NEEDS WORK':'GOOD',detail:'Draft is '+total+' words; RFP word limit'+(wordLimits.length>1?'s':'')+' '+wordLimits.map(l=>l.limit).join(', ')+'.',fix:worst?'Shorten the draft to at most '+worst.limit+' words.':''});
+  const wordDetail=wordLimits.length===1?'Draft is '+total+' words; RFP word limit '+wordLimits[0].limit+'.':'Draft is '+total+' words; RFP word limits: '+wordLimits.map(limitLabel).join(', ')+'.';
+  items.push({id:'length',label:'Length vs RFP limit',status:worst?'NEEDS WORK':'GOOD',detail:wordDetail,fix:worst?'Shorten the draft to at most '+worst.limit+' words.':''});
  }else if(pageLimits.length){
-  items.push({id:'length',label:'Length vs RFP limit',status:'NEEDS WORK',detail:'RFP states a page limit of '+pageLimits.map(l=>l.limit).join(', ')+'; pages cannot be measured from draft text.',fix:'Render the saved proposal to measure PDF pages.'});
+  const pageDetail=pageLimits.length===1?'RFP states a page limit of '+pageLimits[0].limit+'; pages cannot be measured from draft text.':'RFP states '+(pageLimits.every(l=>!l.documentScope)?'per-section ':'')+'page limits: '+pageLimits.map(limitLabel).join(', ')+'; pages cannot be measured from draft text.';
+  items.push({id:'length',label:'Length vs RFP limit',status:'NEEDS WORK',detail:pageDetail,fix:'Render the saved proposal to measure PDF pages.'});
  }else items.push({id:'length',label:'Length vs RFP limit',status:'GOOD',detail:'The RFP states no page or word limit.',fix:''});
  const trace=traceSummary(s);
  const missing=trace.filter(l=>['missing-evidence','not-assessed'].includes(l.coverage)).length;
@@ -683,7 +723,7 @@ function applyAmendmentChange(s,amendment,change,actor){
   if((s.requirements||[]).some(r=>r.id===change.newRequirementId))kb.fail(409,'This requirement is already in the project.');
   const n={id:change.newRequirementId,stableId:change.stableId,analysisRequirementId:change.newRequirementId,fingerprint:null,originalText:change.newText,revision:0,text:change.newText,mandatory:change.newMandatory,category:change.newCategory,evaluationWeight:null,sources:change.newSources.map(src=>({document_id:null,document:src.document,segment_id:null,page:src.page,section:src.section,quote:src.quote})),status:'Needs Review',reviewReason:'',support:'needs review',trace:defaultTrace(),authorId:null,reviewerId:null,dueAt:null};
   s.requirements=[...(s.requirements||[]),n];
-  s.sections=[...(s.sections||[]),{id:randomUUID(),title:`${s.requirements.length}. ${change.newText.slice(0,100)}`,requirementIds:[n.id],text:'',revision:0,status:'draft',claims:[],unverified:true,authorId:null,reviewerId:null,dueAt:null,reviewReason:'Added by confirmed amendment version '+version+'.'}];
+  s.sections=[...(s.sections||[]),{id:randomUUID(),title:`${s.requirements.length}. ${truncateAtWord(change.newText,100)}`,requirementIds:[n.id],text:'',revision:0,status:'draft',claims:[],unverified:true,authorId:null,reviewerId:null,dueAt:null,reviewReason:'Added by confirmed amendment version '+version+'.'}];
  }else if(['changed','deadline-changed','instruction-changed','uncertain-match'].includes(change.type)){
   // A project-level deadline change has no requirement to rewrite: the
   // decision is recorded by the caller, and the stored deadline fact only
@@ -696,7 +736,7 @@ function applyAmendmentChange(s,amendment,change,actor){
   r.sources=change.newSources.map(src=>({document_id:null,document:src.document,segment_id:null,page:src.page,section:src.section,quote:src.quote}));
   r.mandatory=change.newMandatory;r.category=change.newCategory;
   const idx=s.requirements.indexOf(r);
-  for(const section of (s.sections||[]).filter(x=>x.requirementIds.includes(r.id)))section.title=`${idx+1}. ${newText.slice(0,100)}`;
+  for(const section of (s.sections||[]).filter(x=>x.requirementIds.includes(r.id)))section.title=`${idx+1}. ${truncateAtWord(newText,100)}`;
   const t=ensureTrace(r);traceHistoryPush(t,{action:'amendment-change-confirmed',actor,reason:'Confirmed '+change.type+' change from amendment version '+version+'. Prior approval stays needs-reconfirmation until re-approved.',requirementRevision:r.revision});
  }else if(change.type==='potentially-removed'){
   const r=(s.requirements||[]).find(x=>x.id===change.oldRequirementId);if(!r)kb.fail(404,'Requirement not found.');
@@ -808,7 +848,7 @@ function sourceEvidence(v){
 // passages name the file instead of printing "null rev null".
 function evidenceLabel(e){
  if(!e)return '';
- if(e.kind==='source'){const file=(e.citations&&e.citations[0]&&e.citations[0].fileName)||e.fileName||'';return 'Unapproved source passage'+(file?(' ('+file+')'):'');}
+ if(e.kind==='source'){const file=(e.citations&&e.citations[0]&&e.citations[0].fileName)||e.fileName||'';return (e.decision==='accepted'?'Accepted source passage':'Unapproved source passage')+(file?(' ('+file+')'):'');}
  return e.answerId+' rev '+e.revision;
 }
 function imported(s,workspace,amendment=false){
@@ -818,7 +858,7 @@ function imported(s,workspace,amendment=false){
  s.requirements=workspace.requirements.map(r=>({id:prior(r)?.id||r.id,stableId:prior(r)?.stableId||stableRequirementId(r),analysisRequirementId:r.id,fingerprint:r.fingerprint,originalText:r.original_requirement||r.requirement,revision:prior(r)&&amendment?(prior(r).revision??0)+1:(r.revision??0),text:r.requirement,mandatory:r.mandatory,category:r.category,evaluationWeight:r.evaluation_weight||null,sources:r.sources,status:'Needs Review',reviewReason:'',support:'needs review',trace:prior(r)&&amendment?ensureTrace(prior(r)):defaultTrace(),authorId:prior(r)?.authorId||null,reviewerId:prior(r)?.reviewerId||null,dueAt:prior(r)?.dueAt||null}));
  if(amendment)for(const r of s.requirements){const prev=previousRequirements.find(x=>x.id===r.id);if(prev&&prev.text!==r.text){const t=ensureTrace(r);t.needsReconfirmation=true;if(t.responseApproval.status==='approved')t.responseApproval.status='needs-reconfirmation';traceHistoryPush(t,{action:'requirement-amended',actor:null,reason:'Requirement wording changed in an amendment; prior review needs reconfirmation.',requirementRevision:r.revision});}}
  s.analysis={id:workspace.analysis.id,fingerprint:workspace.analysis.fingerprint,status:workspace.analysis.status,documents:workspace.analysis.documents.map(({segments,...d})=>d),facts:workspace.analysis.facts,processed:Number.isSafeInteger(workspace.analysis.processed)?workspace.analysis.processed:null,total_chunks:Number.isSafeInteger(workspace.analysis.total_chunks)?workspace.analysis.total_chunks:null};s.sourceWarnings=[...workspace.analysis.warnings,...(workspace.analysis.status==='Partial'?['RFP analysis has extraction gaps; review the originals.']:[])];
- s.sections=s.requirements.map((r,i)=>({id:old.has(r.id)&&s.sections.find(x=>x.requirementIds.includes(r.id))?.id||randomUUID(),title:`${i+1}. ${r.text.slice(0,100)}`,requirementIds:[r.id],text:s.sections.find(x=>x.requirementIds.includes(r.id))?.text||'',revision:(s.sections.find(x=>x.requirementIds.includes(r.id))?.revision??-1)+1,status:'draft',claims:[],unverified:true,authorId:r.authorId,reviewerId:r.reviewerId,dueAt:r.dueAt,reviewReason:'Source requirements imported or amended.'}));
+ s.sections=s.requirements.map((r,i)=>({id:old.has(r.id)&&s.sections.find(x=>x.requirementIds.includes(r.id))?.id||randomUUID(),title:`${i+1}. ${truncateAtWord(r.text,100)}`,requirementIds:[r.id],text:s.sections.find(x=>x.requirementIds.includes(r.id))?.text||'',revision:(s.sections.find(x=>x.requirementIds.includes(r.id))?.revision??-1)+1,status:'draft',claims:[],unverified:true,authorId:r.authorId,reviewerId:r.reviewerId,dueAt:r.dueAt,reviewReason:'Source requirements imported or amended.'}));
  const retained=previousSections.filter(section=>!section.requirementIds.some(id=>s.requirements.some(r=>r.id===id)));if(amendment&&retained.length)s.archivedResponses=[...(s.archivedResponses||[]).slice(-4),{analysisId:previousAnalysisId,archivedAt:new Date().toISOString(),sections:retained,requirements:previousRequirements.filter(r=>retained.some(x=>x.requirementIds.includes(r.id)))}];
  if(amendment){
   // A direct import replaces the live snapshot without per-change review.
@@ -837,9 +877,21 @@ function imported(s,workspace,amendment=false){
 }
 function draftSection(s,sectionId){
  const section=s.sections.find(x=>x.id===sectionId);if(!section)kb.fail(404,'Section not found.');const claims=[],parts=[],gaps=[],gapKinds=[];
- for(const id of section.requirementIds){const r=s.requirements.find(x=>x.id===id);if(excluded(r)){parts.push('Requirement '+id+' was explicitly excluded from scope by an authorized reviewer.');continue;}const evidence=activeEvidence(s,id);if(procedural(r)){parts.push('[NEEDS INPUT: describe how this submission instruction is satisfied: '+r.text+']');gaps.push(id);gapKinds.push('procedural');continue;}if(!evidence.length){const gap=`[NEEDS INPUT: approved, current evidence for requirement ${id}]`;parts.push(gap);gaps.push(id);gapKinds.push('no-evidence');continue;}
-  for(const e of evidence){parts.push(e.text);claims.push({text:e.text,answerId:e.answerId,answerRevision:e.revision,chunkId:e.chunkId||null,requirementId:id,citations:e.citations});}
-  if(r.support!=='supported'){parts.push(`[NEEDS REVIEW: evidence only ${r.support} for requirement ${id}]`);gaps.push(id);gapKinds.push('other');}
+ for(const id of section.requirementIds){const r=s.requirements.find(x=>x.id===id);const stable=r?(r.stableId||stableRequirementId(r)):stableRequirementId({id});if(excluded(r)){parts.push('Requirement '+stable+' was explicitly excluded from scope by an authorized reviewer.');continue;}if(!r){parts.push(sectionPlaceholder('no-evidence',stable));gaps.push(id);gapKinds.push('no-evidence');continue;}const evidence=activeEvidence(s,id);
+  // Accepted evidence is assembled first, even for a procedural
+  // requirement (E2E follow-up Dec 10, 2026, item 16): the old order
+  // checked procedural() before evidence, so an evaluation criterion
+  // such as "Need and service area, 20 points" — category Evaluation,
+  // which procedural() treats as a submission instruction — previewed
+  // as [NEEDS INPUT] despite accepted partially-supported evidence.
+  // Only a requirement with no accepted evidence falls through to the
+  // procedural placeholder. The AI drafting gate is untouched: this is
+  // the no-model assembly path only, which by design assembles approved
+  // evidence.
+  if(evidence.length){for(const e of evidence){parts.push(e.text);claims.push({text:e.text,answerId:e.answerId,answerRevision:e.revision,chunkId:e.chunkId||null,requirementId:id,citations:e.citations});}
+   if(r.support!=='supported'){parts.push(sectionPlaceholder('partial',{support:r.support,stableId:stable}));gaps.push(id);gapKinds.push('other');}
+   continue;}
+  if(procedural(r)){parts.push(sectionPlaceholder('procedural',r.text));gaps.push(id);gapKinds.push('procedural');continue;}parts.push(sectionPlaceholder('no-evidence',stable));gaps.push(id);gapKinds.push('no-evidence');continue;
  }
  const gapReason=!gaps.length?null:gapKinds.every(k=>k==='procedural')?'procedural':gapKinds.every(k=>k==='no-evidence')?'no-evidence':gapKinds.every(k=>k==='procedural'||k==='no-evidence')?'mixed':null;
  if(parts.join('\n\n').length>60000)return {sectionId,baseRevision:section.revision,text:'[NEEDS INPUT: selected evidence exceeds the section length limit. Select fewer accepted answers.]',claims:[],gaps:section.requirementIds,method:'approved-evidence assembly',gapReason};
@@ -1236,7 +1288,7 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
   ordered.forEach((section,i)=>{
    const oldIndex=s.sections.indexOf(section);
    const requirement=s.requirements.find(r=>section.requirementIds.includes(r.id));
-   section.title=`${i+1}. ${(requirement?requirement.text:section.title.replace(/^\d+\.\s*/,'')).slice(0,100)}`;
+   section.title=`${i+1}. ${truncateAtWord(requirement?requirement.text:section.title.replace(/^\d+\.\s*/,''),100)}`;
    if(oldIndex!==i){section.revision=(section.revision??0)+1;section.reviewReason='Section order changed by an accepted structure suggestion.';}
   });
   s.sections=ordered;
@@ -1355,4 +1407,4 @@ function apply(s,action,p,user,{reviewer=false,members=[],evidenceEpoch=null}={}
  if(action==='saveSection'||action==='acceptDraft'){const section=s.sections.find(x=>x.id===p.sectionId);if(section&&beforeSectionText.get(section.id)!==section.text)for(const reqId of section.requirementIds)invalidateResponseApproval(s,reqId,user,'Response text changed after approval; previous approval is preserved in history.');}
  s.finalApproval=null;if(!['bidDecision','comment','dismissStructureSuggestion','reviewRun','checkDocument'].includes(action)){if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}return s;
 }
-module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,draftedResponseText,reviewDraft,reviewRuns,REVIEW_MAX_RUNS,checkDocument,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
+module.exports={invalidateRequirement,expired,excluded,procedural,restoreRequirementSentence,initial,imported,apply,refresh,candidateFlags,sourceEvidence,evidenceLabel,truncateAtWord,sectionPlaceholder,draftSection,readiness,assessment,activeEvidence,explicitLimits,contentHash,hash,text,date,words,stableRequirementId,contentFingerprint,defaultTrace,ensureTrace,suggestCoverage,aggregateEvidenceSupport,evidenceSuggested,mergeSuggestedEvidence,invalidateResponseApproval,markCoverageReconfirmation,traceSummary,unresolvedItems,responseHash,responseRevision,COVERAGES,READINESS_STATUSES,READINESS_KINDS,READINESS_MANUAL_LIMIT,READINESS_SCOPE_NOTE,readinessState,readinessItems,readinessSummary,readinessView,readinessItemUnresolved,factorCoverage,strippedResponseText,draftedResponseText,reviewDraft,reviewRuns,REVIEW_MAX_RUNS,checkDocument,PRICING_BILLINGS,pricingState,normalizePricing,defaultPricingSelections,pricingTotals,validatePricingSelections,structureSuggestion,AMENDMENT_KINDS,AMENDMENT_CHANGE_TYPES,AMENDMENT_CHANGE_STATUSES,AMENDMENT_MAX_PER_PROJECT,AMENDMENT_MAX_REQUIREMENTS,AMENDMENT_MATCH_THRESHOLD,AMENDMENT_UNCERTAIN_THRESHOLD,AMENDMENT_SCOPE_NOTE,amendmentsState,amendmentRemoved,amendmentNormalize,amendmentSimilarity,extractAmendmentDates,normalizeAnalysisRequirements,amendmentSourceRefs,compareRequirements,amendmentSummary,amendmentAffectedWork,amendmentView,proposeAmendment,amendmentDeadlineFromTimetable,DRAFT_LANGUAGES,normalizeDraftLanguage,PIPELINE_STATUSES,PIPELINE_STAGE_MAP,PIPELINE_LEGACY_DISPLAY_STATUSES,PIPELINE_TASK_TYPES,pipelineTaskType,defaultPipeline,pipelineState,pipelineSummary,nextPipelineTask,grantAwardCeiling,ASSISTANT_FUNDING_USES,ASSISTANT_ORG_TYPES,ASSISTANT_SIZE_BANDS,ASSISTANT_GEOGRAPHY_KINDS,ASSISTANT_MAX_MATCHES,normalizeAssistantRun};
