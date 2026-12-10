@@ -57,12 +57,19 @@ function createHandler(adapters={}){return async event=>{
    kb.exact(data,['action','page','query','orgId']);const page=data.page??0;if(!Number.isSafeInteger(page)||page<0||page>1000||data.query!==undefined&&(typeof data.query!=='string'||data.query.length>200))kb.fail(400,'Invalid project search.');const query=new URLSearchParams({select:'id,org_id,title,revision,evidence_epoch,created_by,updated_at,state',order:'updated_at.desc,id.desc',limit:'51',offset:String(page*50)});if(data.query?.trim())query.set('title','ilike.*'+data.query.trim().replace(/[\*%]/g,'')+'*');if(data.orgId!==undefined)query.set('org_id','eq.'+kb.uuid(data.orgId));const rows=await kb.database(config,'pw_projects?'+query,{token});return kb.reply(200,{projects:rows.slice(0,50).map(({state,...p})=>{const grant=state?.grant===true;const decision=state?.decision?.value||state?.intelligenceDecision?.value||null;return {...p,grant,...(grant?{pipeline:core.pipelineSummary(state),grantNotice:state?.grantNotice||null,agency:state?.grantAgency||null,bidDecision:decision,fitScore:typeof state?.assessment?.fitScore==='number'?state.assessment.fitScore:null}:{})};}),page,hasMore:rows.length>50});
   }
   if(action==='create'){
-   kb.exact(data,['action','orgId','title','company','grant','grantNotice','grantAgency','grantAwardCeiling','grantDeadline']);const state=core.initial(data.title,data.company,data.grant===true,{grantNotice:data.grantNotice,grantAgency:data.grantAgency,grantAwardCeiling:data.grantAwardCeiling,pipelineDeadline:data.grantDeadline});
-   // A linked opportunity without a ceiling gets one from the Grants.gov
-   // detail record, best effort: a failed lookup never blocks creation,
-   // and the board then shows the stored ceiling instead of "not stated".
-   if(state.grant===true&&state.grantNotice&&state.grantAwardCeiling===null){
-    try{const det=await (adapters.grantDetail||G.detail)(config,event,state.grantNotice);const value=det&&det.item&&det.item.awardCeiling;if(typeof value==='number'&&Number.isFinite(value)&&value>=0)state.grantAwardCeiling=value;}catch{/* Ceiling stays blank; the project is still created linked. */}
+   kb.exact(data,['action','orgId','title','company','grant','grantNotice','grantAgency','grantAwardCeiling','grantDeadline']);
+   // A project created with a linked funding opportunity is a grant
+   // project from the start, even when the caller did not set the grant
+   // flag (the feed's assistant fallback used to drop the flag): the
+   // opportunity number alone proves the grant link.
+   const isGrant=data.grant===true||(typeof data.grantNotice==='string'&&/^\d{1,12}$/.test(data.grantNotice));
+   const state=core.initial(data.title,data.company,isGrant,{grantNotice:data.grantNotice,grantAgency:data.grantAgency,grantAwardCeiling:data.grantAwardCeiling,pipelineDeadline:data.grantDeadline});
+   // A linked opportunity without a ceiling, or with a search-stated
+   // close date, gets the current values from the Grants.gov detail
+   // record, best effort: a failed lookup never blocks creation, and
+   // the board then shows the stored ceiling instead of "not stated".
+   if(state.grant===true&&state.grantNotice){
+    try{const det=await (adapters.grantDetail||G.detail)(config,event,state.grantNotice);const value=det&&det.item&&det.item.awardCeiling;if(state.grantAwardCeiling===null&&typeof value==='number'&&Number.isFinite(value)&&value>=0)state.grantAwardCeiling=value;const deadline=det&&det.item&&det.item.deadline;if(typeof deadline==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(deadline)&&state.pipeline)state.pipeline.deadline=deadline;}catch{/* Ceiling and deadline stay as passed; the project is still created linked. */}
    }
    const id=await S.rpc(config,'create',{p_org:kb.uuid(data.orgId),p_user:user.id,p_title:state.title,p_state:state});return kb.reply(200,{id});
   }
@@ -297,7 +304,12 @@ function createHandler(adapters={}){return async event=>{
    kb.exact(data,['action','projectId','revision','evidenceEpoch','analysisId','confirmShare','amendment']);S.enabled('evidence');if(data.confirmShare!==true)kb.fail(400,'Confirm sharing this owned RFP snapshot and sources with project members.');if(!['owner','editor'].includes(me.orgRole))kb.fail(403,'Only an organization owner/editor may share source documents.');
    const legacy=await (adapters.compliance||require('./compliance').handler)({...event,body:JSON.stringify({action:'get',analysisId:kb.uuid(data.analysisId)})});if(legacy.statusCode!==200)kb.fail(legacy.statusCode,'The owned RFP analysis could not be imported.');const w=JSON.parse(legacy.body);S.verifyAnalysis(w);const state=core.imported(p.state,w,data.amendment===true);state.reviewedEpoch=p.evidence_epoch;
    state.structureSuggestion=structureSuggestionFor(state,adapters);
-   const originalFiles=[];for(const doc of w.analysis.documents){const src=await kb.verifyDocument(config,token,user,doc.id,true);const file=await S.putFile(config,p,{name:doc.name,mime:src.mime_type||src.mime||kb.MIME[src.extension],bytes:src.bytes,kind:'source',sourceDocumentId:doc.id});originalFiles.push({id:file.id,documentId:doc.id});}
+   // A free-shredder analysis saved to the workspace (engine_version
+   // free-shred-v1) has no Knowledge Library source files: its documents
+   // are pasted or uploaded text, not kb_documents. The requirements
+   // still import with their quoted sources; the analysis documents
+   // remain the source of truth, so no file copy runs for it.
+   const originalFiles=[];if(w.analysis.engine_version!=='free-shred-v1'){for(const doc of w.analysis.documents){const src=await kb.verifyDocument(config,token,user,doc.id,true);const file=await S.putFile(config,p,{name:doc.name,mime:src.mime_type||src.mime||kb.MIME[src.extension],bytes:src.bytes,kind:'source',sourceDocumentId:doc.id});originalFiles.push({id:file.id,documentId:doc.id});}}
    state.inputFiles=originalFiles;const saved=await S.commit(config,user,p,state,data.amendment?'amendment':'import');return kb.reply(200,await S.workspace(config,user,saved));
   }
   if(action==='amendmentPropose'){

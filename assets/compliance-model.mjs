@@ -53,10 +53,26 @@ export function sourceReference(r) {
 // Trace columns for the compliance matrix export. Rows without a trace (legacy
 // analyses, free-tool exports) degrade honestly: coverage is "Not assessed",
 // never invented from the presence of evidence text.
+// Evidence references list ACCEPTED evidence only (E2E follow-up Dec 10,
+// 2026, item 12): unaccepted suggestions used to persist into the exported
+// matrix, so an irrelevant KB passage the matcher had surfaced — a consent
+// / OCR test-document excerpt — showed up under the cybersecurity
+// requirement it had nothing to do with, labelled "null rev null
+// (suggested)". A suggestion is not evidence until a person accepts it,
+// so suggested and rejected mappings never reach the export. The label is
+// built defensively too: a source passage has no answerId/revision, so
+// the old `answerId + " rev " + revision` fallback printed "null rev
+// null" for it; it now names the passage instead.
+function evidenceReferenceLabel(e) {
+  if (e.label) return e.label;
+  if (e.answerId) return e.answerId + " rev " + e.revision;
+  return "Source passage";
+}
 export function traceRow(r) {
   const t = r.trace || {};
-  const evidenceRefs = (r.traceEvidence || []).length
-    ? r.traceEvidence.map(e => (e.label || e.answerId + " rev " + e.revision) + " (" + e.decision + "): " + (e.excerpt || "")).join("\n")
+  const accepted = (r.traceEvidence || []).filter(e => e.decision === "accepted");
+  const evidenceRefs = accepted.length
+    ? accepted.map(e => evidenceReferenceLabel(e) + " (" + e.decision + "): " + (e.excerpt || "")).join("\n")
     : (r.evidence_reference || "");
   return {
     stableId: stableRequirementId(r),

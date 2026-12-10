@@ -45,7 +45,11 @@ async function workspace(config, token, user, id) {
   return { analysis: { id: a.id, fingerprint: a.fingerprint, status: a.status,
     documents: a.documents, facts: a.facts, warnings: a.warnings,
     processed: a.cursor, total_chunks: a.chunks.length, attempts: a.attempts,
-    error_code: a.error_code, processing_until: a.lease_until, created_at: a.created_at },
+    error_code: a.error_code, processing_until: a.lease_until, created_at: a.created_at,
+    // Marks a free-shredder analysis saved to the workspace, so import
+    // skips the Knowledge Library source-file copy (there are no
+    // kb_documents for it). Paid analyses carry no marker.
+    engine_version: a.engine_version || null },
     requirements, similar_pairs: similarPairs(requirements) };
 }
 function validateReview(changes) {
@@ -98,6 +102,18 @@ function createHandler(adapters = {}) {
           p_user: user.id, p_fingerprint: hash, p_documents: documents, p_chunks: chunks, p_warnings: warnings
         });
         return reply(200, await workspace(config, token, user, id));
+      }
+      if (payload.action === "delete") {
+        // Dec 10, 2026 (E2E follow-up item 14): project deletion offers
+        // to delete the analyses it shared, never purges them
+        // automatically. Only the caller's own analysis can be deleted
+        // (getAnalysis enforces user ownership); its requirements go
+        // with it. Uploaded source documents and knowledge documents
+        // are untouched — only the analysis rows are removed.
+        const doomed = await getAnalysis(config, token, user, payload.analysisId);
+        await db(config, token, "rfp_compliance_requirements?analysis_id=eq." + doomed.id, { method: "DELETE" });
+        await db(config, token, "rfp_compliance_analyses?id=eq." + doomed.id, { method: "DELETE" });
+        return reply(200, { deleted: true });
       }
       const a = await getAnalysis(config, token, user, payload.analysisId);
       if (payload.action === "get") return reply(200, await workspace(config, token, user, a.id));

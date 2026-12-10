@@ -37,6 +37,65 @@ function resumable(j) {
   return !!j && (j.status === 'Pending' || j.status === 'Failed' ||
     (j.status === 'Processing' && Date.parse(j.lease_until) < Date.now()));
 }
+// Save a completed free shred to the workspace (Dec 10, 2026): free
+// shredder jobs live in ft_jobs (anonymous, keyed by IP hash + signed
+// token) while the workspace "Saved analysis" list reads
+// rfp_compliance_analyses, so a free shred never appeared there and the
+// feed's "Break into requirements" was a dead end. Saving copies the job
+// into the paid tables, org-owned by the caller, with the engine_version
+// marker free-shred-v1. No migration: the copy is a normal user-owned
+// analysis row, so the existing list action returns it. No AI cost on
+// save: the rows are copied, not re-extracted.
+const FREE_SHRED_ENGINE_VERSION = 'free-shred-v1';
+function workspaceCopyFingerprint(jobId) {
+  return crypto.createHash('sha256').update('free-shred:' + jobId).digest('hex');
+}
+function buildWorkspaceCopy(job, userId) {
+  if (!job || job.status !== 'Completed') kb.fail(409, 'Complete the shred first.');
+  if (!Array.isArray(job.chunks) || !job.chunks.length || job.chunks.length > 32) kb.fail(400, 'This shred has no stored chunks to save.');
+  const fingerprint = workspaceCopyFingerprint(job.id);
+  const analysis = { id: crypto.randomUUID(), user_id: userId, fingerprint, engine_version: FREE_SHRED_ENGINE_VERSION,
+    status: 'Completed', documents: job.documents || [], chunks: job.chunks, facts: [], warnings: job.warnings || [],
+    cursor: job.chunks.length, attempts: 0 };
+  const requirements = [], skipped = [], seen = new Set();
+  for (const r of Array.isArray(job.requirements) ? job.requirements : []) {
+    const requirement = typeof r.requirement === 'string' ? r.requirement.trim() : '';
+    const category = ai.CATEGORIES.includes(r.category) ? r.category : null;
+    const mandatory = ['Yes', 'No', 'Unclear'].includes(r.mandatory) ? r.mandatory : null;
+    const sources = Array.isArray(r.sources) ? r.sources.filter(s => s && typeof s.quote === 'string' && s.quote.trim()) : [];
+    const fp = requirement ? ai.fingerprint(requirement) : null;
+    if (!requirement || requirement.length > 3000 || !category || !mandatory || !sources.length || seen.has(fp)) { skipped.push(requirement || '(empty)'); continue; }
+    seen.add(fp);
+    requirements.push({ analysis_id: analysis.id, user_id: userId, fingerprint: fp,
+      original_requirement: requirement, requirement, category, mandatory,
+      evaluation_weight: category === 'Evaluation' && typeof r.evaluation_weight === 'string' ? r.evaluation_weight : null,
+      sources, uncertain: r.uncertain === true, duplicate_count: 0,
+      recommendation: typeof r.recommendation === 'string' ? r.recommendation : 'Provide source-backed company evidence and have a reviewer assess this requirement.' });
+  }
+  return { analysis, requirements, skipped };
+}
+async function saveToWorkspace(config, job, user, write) {
+  const copy = buildWorkspaceCopy(job, user.id);
+  const writer = write || db;
+  const where = 'rfp_compliance_analyses?user_id=eq.' + user.id + '&fingerprint=eq.' + copy.analysis.fingerprint + '&select=id';
+  // Idempotent on the (user_id, fingerprint) unique key: a second save of
+  // the same job returns the existing analysis instead of a duplicate.
+  const existing = await writer(config, where);
+  if (Array.isArray(existing) && existing[0] && existing[0].id) return { analysisId: existing[0].id, requirements: 0, skipped: copy.skipped.length };
+  let rows;
+  try { rows = await writer(config, 'rfp_compliance_analyses?select=id', { method: 'POST', body: copy.analysis }); }
+  catch (e) {
+    if (e && (e.status === 409 || /duplicate|conflict/i.test(e.message || ''))) {
+      const again = await writer(config, where);
+      if (Array.isArray(again) && again[0] && again[0].id) return { analysisId: again[0].id, requirements: 0, skipped: copy.skipped.length };
+    }
+    throw e;
+  }
+  const analysisId = rows && rows[0] && rows[0].id;
+  if (!analysisId) kb.fail(502, 'The analysis could not be saved. Try again later.');
+  if (copy.requirements.length) await writer(config, 'rfp_compliance_requirements?select=id', { method: 'POST', body: copy.requirements });
+  return { analysisId, requirements: copy.requirements.length, skipped: copy.skipped.length };
+}
 async function processJob(config,id){let j=await kb.rpc(config,'ft_claim',{p_id:kb.uuid(id)});if(!j)return;let providerStatus=null,outputSummary='';try{
  for(let n=0;n<3&&j.processed<j.chunks.length;n++){
   let result;for(let attempt=0;attempt<3;attempt++){providerStatus=null;await kb.rpc(config,'ft_admit',{p_ip:j.ip_hash,p_kind:'ai',p_limit:16,p_global:24});try{result=await ai.analyzeChunk(j.chunks[j.processed],j.documents,async(...args)=>{const response=await fetch(...args);providerStatus=response.status;if(response.ok){try{const choice=(await response.clone().json()).choices?.[0];let parsed;try{parsed=JSON.parse(choice?.message?.content);}catch{}outputSummary=' Finish '+String(choice?.finish_reason||'unknown').replace(/[^a-z_]/g,'').slice(0,20)+', requirements '+(Array.isArray(parsed?.requirements)?parsed.requirements.length:'unreadable')+', facts '+(Array.isArray(parsed?.facts)?parsed.facts.length:'unreadable')+'.';}catch{}}return response;},
@@ -65,4 +124,4 @@ async function mail(config,j,lead,report=null){if(!process.env.RESEND_API_KEY)re
  }
  return results;
 }
-module.exports={enabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError};
+module.exports={enabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError,buildWorkspaceCopy,saveToWorkspace,FREE_SHRED_ENGINE_VERSION};

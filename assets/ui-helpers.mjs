@@ -198,6 +198,77 @@ export function matchOutcomeSurvivesTabChange(newTab) {
   return newTab === "Evidence";
 }
 
+// --- E2E follow-up, Dec 10, 2026 -----------------------------------------
+// Item 9/21: suggested evidence mappings are stored as ordinary evidence
+// mappings with decision 'suggested' — there is no separate list — so the
+// inline match summary reads the same mappings the Evidence tab groups
+// under "Suggested evidence". The summary is what the requirement details
+// render directly under the match outcome, in both the Requirements and
+// Evidence tabs, so a match result is visible where the button is.
+export function suggestedEvidenceSummary(state, requirementId) {
+  return (state?.evidence || [])
+    .filter((e) => e.requirementId === requirementId && e.decision === "suggested")
+    .map((e) => ({
+      id: e.id,
+      question: e.question || "",
+      kind: e.kind === "source" ? "source passage" : "approved answer",
+      excerpt: String(e.text || "").slice(0, 300),
+    }));
+}
+
+// Item 13: the send wizard used to reach Send on a "Not ready for
+// submission" draft with only advisory warnings. A draft is not ready
+// when the submission checklist is unresolved or the latest evaluator
+// review verdict says so; sending then needs an explicit acknowledgement,
+// never a silent pass-through. The emailed-draft workflow itself is
+// unchanged — this only gates the Send button.
+export function sendReadinessGate(readiness, reviewRuns) {
+  const latest = Array.isArray(reviewRuns) && reviewRuns.length ? reviewRuns[reviewRuns.length - 1] : null;
+  const reviewNotReady = !!latest && latest.verdict === "Not ready for submission";
+  const checklistNotReady = !readiness || readiness.ready !== true;
+  const blockers = Array.isArray(readiness?.blockers) ? readiness.blockers : [];
+  return {notReady: checklistNotReady || reviewNotReady, checklistNotReady, reviewNotReady, blockers, verdict: latest ? latest.verdict || null : null};
+}
+
+// Item 14: saved analyses are org-owned, not project-owned, so the only
+// project linkage the workspace knows is the analysis id a project
+// shared (state.analysis.id) plus the analysis ids its amendments and
+// archived responses recorded. projectLinkedAnalyses lists exactly
+// those, with the document name where one is recorded, never claiming a
+// linkage to another project.
+export function projectLinkedAnalyses(state) {
+  const out = [];
+  const add = (id, name) => {
+    if (typeof id !== "string" || !id) return;
+    if (out.some((x) => x.id === id)) return;
+    out.push({id, name: name || "Earlier shared snapshot"});
+  };
+  const shared = state?.analysis;
+  if (shared) add(shared.id, (shared.documents || [])[0]?.name || "Shared RFP analysis");
+  for (const a of state?.amendments || []) add(a.analysisId, (a.documentsCompared || [])[0]?.name || "Amendment analysis");
+  for (const a of state?.archivedResponses || []) add(a.analysisId, "Earlier shared snapshot");
+  return out;
+}
+
+// Item 14 (list label): the saved-analysis dropdown labels the analysis
+// this project shared, and only that one — any other entry may belong to
+// another project, and the workspace must not claim otherwise.
+export function savedAnalysisLabel(analysis, projectAnalysisId) {
+  const base = new Date(analysis.created_at).toLocaleString() + " · " + analysis.status + " · " + (((analysis.documents || [])[0] || {}).name || "Untitled RFP");
+  return analysis.id === projectAnalysisId ? base + " · Shared with this project" : base;
+}
+
+// Item 2: a wrapped share URL spans ~5 lines in a rows=3 textarea,
+// clipping the top line at first view and the final segment below the
+// bottom edge. Size from scrollHeight so the full URL is visible; the
+// rows=3 attribute stays as the no-JS fallback.
+export function autoSizeTextarea(el) {
+  if (!el || !el.style) return;
+  el.style.height = "auto";
+  const h = el.scrollHeight;
+  if (Number.isFinite(h) && h > 0) el.style.height = h + "px";
+}
+
 // --- Source review record (sweep finding #13) ----------------------------
 export function formatWarningReview(warningReview) {
   if (!warningReview) return null;
@@ -717,4 +788,41 @@ export function auditSummary(findings, requirements, sections) {
     byType[f.type] = (byType[f.type] || 0) + 1;
   }
   return {total: list.length, distinct: groups.length, bySeverity, byType};
+}
+// Format a date-only value (YYYY-MM-DD) as a local calendar date. A
+// date-only ISO string parses as UTC midnight, so toLocaleDateString()
+// renders it one day earlier in US timezones (2027-01-01 becomes
+// 12/31/2026 in America/Los_Angeles). Parsing the parts as a local date
+// keeps the displayed day the stored day. Other values fall back to the
+// previous Date-parse behaviour.
+export function formatLocalDate(value) {
+  if (typeof value !== "string") return String(value ?? "Not supplied");
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
+}
+// Sentence-shred re-run message: report what changed between the shred
+// before the re-run and the shred after it, so "Break into requirements
+// again" visibly reports its result instead of a bare "saved".
+export function shredRerunMessage(before, after) {
+  const describe = (c) => c ? (c.total + " sentences, " + c.requirements + " requirements, " + (c.linked ?? 0) + " linked") : "no previous shred";
+  if (!after) return "Sentence shred saved: " + describe(before) + ".";
+  if (!before) return "Sentence shred saved: " + describe(after) + ".";
+  const changed = before.total !== after.total || before.requirements !== after.requirements || (before.linked ?? 0) !== (after.linked ?? 0);
+  if (!changed) return "Sentence shred re-run: no changes (" + describe(after) + ").";
+  return "Sentence shred re-run: " + describe(after) + " (was " + describe(before) + ").";
+}
+// My Grants board progress line: prefer the readiness summary (evidence
+// accepted + sections drafted move it) over the pipeline-task count,
+// which stays 0 until the user manually adds pipeline tasks.
+export function boardProgressLine(progress, pipeline) {
+  if (progress && Number.isSafeInteger(progress.done) && Number.isSafeInteger(progress.total)) {
+    return progress.done + " of " + progress.total + " readiness items done";
+  }
+  const pl = pipeline || {done: 0, total: 0};
+  return pl.done + " of " + pl.total + " done";
 }
