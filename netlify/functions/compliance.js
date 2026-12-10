@@ -99,6 +99,18 @@ function createHandler(adapters = {}) {
         });
         return reply(200, await workspace(config, token, user, id));
       }
+      if (payload.action === "delete") {
+        // Dec 10, 2026 (E2E follow-up item 14): project deletion offers
+        // to delete the analyses it shared, never purges them
+        // automatically. Only the caller's own analysis can be deleted
+        // (getAnalysis enforces user ownership); its requirements go
+        // with it. Uploaded source documents and knowledge documents
+        // are untouched — only the analysis rows are removed.
+        const doomed = await getAnalysis(config, token, user, payload.analysisId);
+        await db(config, token, "rfp_compliance_requirements?analysis_id=eq." + doomed.id, { method: "DELETE" });
+        await db(config, token, "rfp_compliance_analyses?id=eq." + doomed.id, { method: "DELETE" });
+        return reply(200, { deleted: true });
+      }
       const a = await getAnalysis(config, token, user, payload.analysisId);
       if (payload.action === "get") return reply(200, await workspace(config, token, user, a.id));
       if (payload.action === "update") {

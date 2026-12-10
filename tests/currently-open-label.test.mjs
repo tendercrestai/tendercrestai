@@ -33,6 +33,26 @@ function makeEl(tag, text) {
 const ALPHA = {id: "aaaaaaaa-1111-1111-1111-111111111111", title: "Alpha project", updated_at: "2026-11-18T10:00:00.000Z"};
 const BETA = {id: "bbbbbbbb-2222-2222-2222-222222222222", title: "Beta project", updated_at: "2026-11-17T10:00:00.000Z"};
 
+// Balanced-brace extraction for a function that spans several lines
+// (same shape as the amendment-panel test's extractFunction).
+function extractFunction(source, startPrefix) {
+  const lines = source.split("\n");
+  const start = lines.findIndex((l) => l.startsWith(startPrefix));
+  assert.ok(start >= 0, startPrefix + " must exist in assets/workspace.mjs");
+  if (lines[start].includes("{") && lines[start].trimEnd().endsWith("}")) return lines[start];
+  let depth = 0;
+  let end = start;
+  for (; end < lines.length; end++) {
+    for (const ch of lines[end]) {
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+    }
+    if (end > start && depth === 0) break;
+  }
+  assert.ok(depth === 0, startPrefix + " braces must balance");
+  return lines.slice(start, end + 1).join("\n");
+}
+
 async function loadHarness() {
   const source = await readFile(new URL("assets/workspace.mjs", root), "utf8");
   const lines = source.split("\n");
@@ -44,7 +64,13 @@ async function loadHarness() {
   const projectsLine = find("async function projects(page=0){");
   const openLine = find("async function open(id){");
   const showProjectsLine = find("function showProjects(){");
-  const deleteLine = find("async function deleteProject(){");
+  // Dec 10, 2026 (E2E follow-up item 14): deleteProject now takes an
+  // optional deleteAnalyses flag and spans several lines, so it is
+  // extracted by balanced braces instead of a single line. The
+  // analysis-deletion branch only runs when the flag is true, so the
+  // default call below never evaluates projectLinkedAnalyses or
+  // compliance, which this harness does not provide.
+  const deleteLine = extractFunction(source, "async function deleteProject(deleteAnalyses=false){");
 
   let serverProjects = [ALPHA, BETA];
   let failList = false;

@@ -34,4 +34,4 @@ input[type=checkbox],input[type=radio]{width:auto;display:inline-block;flex:none
 read-only <input> truncates to one line. Share links render in a
 read-only textarea now, which wraps the full URL; this keeps it
 compact instead of the 110px default textarea height. */
-textarea.share-url{min-height:0;resize:none}
+textarea.share-url{min-height:0;resize:none;overflow:hidden}
