@@ -134,7 +134,11 @@ test("website redesign: affiliates and about pages, shared chrome, pricing table
   // includes (KB on all plans), with the two missing rows added, and
   // each plan section carries an anchor for the homepage deep links.
   assert.match(pricing, /<td>Matrix extraction<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
-  assert.match(pricing, /<td>Knowledge base<\/td><td>Included<\/td><td>Full past performance knowledge base<\/td><td>Dedicated Knowledge Base Digest<\/td>/);
+  // E2E audit Dec 9, 2026 #5: the knowledge base is the same on every RFP
+  // plan (no plan gating exists in code); the old tiered copy ("Full past
+  // performance knowledge base" / "Dedicated Knowledge Base Digest")
+  // invented tiers the product does not enforce.
+  assert.match(pricing, /<td>Knowledge base<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
   assert.match(pricing, /<td>Email delivery of generated drafts<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
   assert.match(pricing, /<td>AI-assisted draft generation<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
   assert.match(pricing, /<td>Company qualifications in each proposal<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
@@ -181,8 +185,9 @@ test("website redesign: affiliates and about pages, shared chrome, pricing table
   assert.match(homepage, /up to 1,000 requirements/);
   assert.match(homepage, /<link rel="icon" href="\/favicon\.ico">/);
   // Grants copy: the hero subtitle carries the grants parallel to the RFP
-  // sentence, and the workflow grid has a grants card.
-  assert.match(homepage, /Grant Mode brings the same workflow to funding/);
+  // sentence (E2E audit Dec 9, 2026 #17: rewritten in plain words), and
+  // the workflow grid has a grants card.
+  assert.match(homepage, /Grant Mode does the same for grants: find funding on Grants\.gov/);
   assert.match(homepage, /Grants, the same workflow/);
   const product = await readFile(new URL("dist/product.html", root), "utf8");
   assert.match(product, /The same workflow applies to grants/);

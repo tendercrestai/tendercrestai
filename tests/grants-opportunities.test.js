@@ -146,3 +146,21 @@ test('handler routes search and detail and rejects unknown actions',async()=>{
   const bad=await handler({httpMethod:'POST',headers:{},body:JSON.stringify({action:'explode'})});assert.equal(bad.statusCode,400);
  }finally{F.enabled=saved.enabled;kb.configuration=saved.configuration;h.restore();}
 });
+
+// E2E audit Dec 9, 2026, findings #8 and #9: duplicate grant notices
+// must collapse by id, and control characters stored by the source must
+// not surface as replacement glyphs in titles or agency names.
+test('normalization replaces source control characters with a space',()=>{
+ const n=G.normalize(hit({title:'Fair Housing \u001a Education Initiative',agencyName:'Housing \u001a Urban Development'}));
+ assert.equal(n.title,'Fair Housing Education Initiative');
+ assert.equal(n.agency,'Housing Urban Development');
+});
+test('search deduplicates identical grant ids',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ s.hits=[hit(),hit()];s.hitCount=2;
+ try{
+  const first=await G.search(h.c,h.e,{keyword:'',page:0});
+  assert.equal(first.items.length,1);
+  assert.equal(first.total,2);
+ }finally{h.restore();}
+});

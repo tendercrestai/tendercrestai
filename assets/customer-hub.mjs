@@ -1,12 +1,26 @@
 import {PROGRESS} from './proposal-status.mjs';
 import {customerFetch,withTimeout} from './customer-request.mjs';
+import {resolveAuthChange} from './auth-journey.mjs';
 import {shouldShowTrialCheckout,shortId} from './ui-helpers.mjs';
 import {askConfirm,askText} from './in-page-confirm.mjs';
 export function createCustomerHub(container,getSession){
  let epoch=0,user=null;
  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
  function clear(){epoch++;user=null;status.textContent='';container.replaceChildren();container.hidden=true;}
- async function api(body){const run=epoch,{data}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(!data.session||data.session.user.id!==user?.id)throw Error('Sign in again.');const r=await customerFetch('/.netlify/functions/customer-care',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+data.session.access_token},body:JSON.stringify(body)});const d=await r.json();if(run!==epoch)throw Error('Account changed.');if(!r.ok)throw Error(d.error||'Request unavailable.');return d;}
+ async function api(body){const run=epoch,owner=user,{data}=await withTimeout(getSession(),15000,'Sign-in check timed out. Reload to retry.');if(!data.session||data.session.user.id!==user?.id)throw Error('Sign in again.');const r=await customerFetch('/.netlify/functions/customer-care',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+data.session.access_token},body:JSON.stringify(body)});const d=await r.json();if(run!==epoch){ // E2E audit Dec 9, finding B1: the epoch bump fires on clear(),
+  // which auth.html calls on sign-out, so the old bare throw blamed
+  // every interrupted request on an account change. Same root cause as
+  // the workspace mislabel: classify against the live session first,
+  // exactly as workspace.mjs does with resolveAuthChange(). Only a
+  // live session for a different user is an account change; a session
+  // end says the session ended. A still-live session for the same
+  // user means the view was replaced, not the account. The acting
+  // user is captured up front because clear() nulls it.
+  const outcome=await resolveAuthChange('SIGNED_OUT',null,owner,getSession).catch(()=>({kind:'session-ended'}));
+  if(outcome.kind==='account-changed')throw Error('Account changed. Sign in again.');
+  if(outcome.kind==='ignore')throw Error('This request was replaced by a newer view. Try again.');
+  throw Error('Your session ended. Sign in again.');}
+ if(!r.ok)throw Error(d.error||'Request unavailable.');return d;}
  function button(label,fn){const b=node('button',label);b.type='button';b.className='secondary';b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{b.disabled=false;}};return b;}
  const status=node('p');status.setAttribute('role','status');
  async function show(current){clear();user=current;const run=epoch;const r=await fetch('/.netlify/functions/auth-config',{cache:'no-store'});const config=await r.json();if(run!==epoch||!config.customerCare)return;

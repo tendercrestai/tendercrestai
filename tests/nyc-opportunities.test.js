@@ -101,3 +101,31 @@ test('internal refresh service failures retain and serve the bounded good snapsh
   const result=await NYC.search(h.c,h.e,{});assert.equal(result.stale,true);assert.equal(result.checkedAt,checkedAt);assert.equal(s.body.checkedAt,checkedAt);assert.equal(s.calls.length,0);
  }finally{kb.rpc=rpc;h.restore();}
 });
+
+// E2E audit Dec 9, 2026, findings #8 and #9: the same bid was published
+// twice as two distinct City Record requests (same PIN, same title, same
+// due date), and the source dataset stores U+001A where punctuation
+// belongs ("CUNY Central Office \u001a Office Renovation").
+test('normalization carries a real PIN, drops placeholder PINs, and replaces source control characters with a space',()=>{
+ const n=NYC.normalize({...notice('20261127008'),title:'CUNY Central Office \u001a Office Renovation',pin:'85727B0034'});
+ assert.equal(n.pin,'85727B0034');
+ assert.equal(n.title,'CUNY Central Office Office Renovation');
+ assert.equal(NYC.normalize({...notice(),title:'Brooklyn Bridge Park \u001a 334 Furman'}).title,'Brooklyn Bridge Park 334 Furman');
+ assert.equal(NYC.normalize({...notice(),pin:'NoPINFound'}).pin,null);
+ assert.equal(NYC.normalize({...notice(),pin:'SEE BELOW'}).pin,null);
+});
+test('search collapses the same bid published twice under different request IDs, but not distinct bids sharing a placeholder PIN',async()=>{
+ const h=fixtureHarness(),s=h.state;
+ const pair=(id)=>({...notice(id),title:'85727B0034-Bid 2700021 Various Open Top Containers and Dolly',pin:'85727B0034',posted:'2026-12-07T00:00:00.000',deadline:'2027-01-11T10:30:00.000'});
+ try{
+  s.rows=[pair('20261127011'),pair('20261127008')];
+  const first=await NYC.search(h.c,h.e,{});
+  assert.equal(first.items.length,1);
+  assert.equal(first.total,1);
+  assert.equal(first.items[0].id,'20261127011');
+  s.cache={};s.body=null;
+  s.rows=[{...notice('20261127020'),title:'First NoPINFound bid',pin:'NoPINFound',posted:'2026-12-07T00:00:00.000',deadline:'2027-01-11T10:30:00.000'},{...notice('20261127021'),title:'Second NoPINFound bid',pin:'NoPINFound',posted:'2026-12-07T00:00:00.000',deadline:'2027-01-11T10:30:00.000'}];
+  const second=await NYC.search(h.c,h.e,{});
+  assert.equal(second.items.length,2);
+ }finally{h.restore();}
+});

@@ -5,6 +5,7 @@ const DETAILS = 'https://pr-webs-vendor.des.wa.gov/Search_BidDetails.aspx?ID=';
 const MAX_RESPONSE = 4 * 1024 * 1024;
 const ID = /^\d{1,12}$/;
 const SEARCH_NOTICE = 'Washington solicitation notices from WEBS, the State of Washington\'s procurement portal, listing the public bid calendar\'s first page (soonest-closing first). The calendar states the close date only, with no closing time; a notice that states no readable close date is shown as close date not stated instead of guessing. No estimated value is published by this feed. Results are cached for up to one hour. Full solicitation documents need a free WEBS login. Verify the closing time, amendments, eligibility and documents on the original notice before you act.';
+const SEARCH_NOTICE_MULTI = 'Washington solicitation notices from WEBS, the State of Washington\'s procurement portal, listing the public bid calendar\'s soonest-closing notices across {pages} calendar pages. The calendar states the close date only, with no closing time; a notice that states no readable close date is shown as close date not stated instead of guessing. No estimated value is published by this feed. Results are cached for up to one hour. Full solicitation documents need a free WEBS login. Verify the closing time, amendments, eligibility and documents on the original notice before you act.';
 const DETAIL_NOTICE = 'This is the public bid calendar summary only, not the full solicitation package. Full solicitation documents need a free WEBS login. Paste or upload the full solicitation and verify the deadline, eligibility and all amendments.';
 function websId(value) {
  if (typeof value !== 'string') kb.fail(400, 'Enter a WEBS bid calendar URL or solicitation ID.');
@@ -52,7 +53,30 @@ function parseRow(block) {
  const close = block.match(/(\d{1,2})\/(\d{1,2})\/(\d{2})/);
  const desc = block.match(/Ref#:[^<]*<br\s*\/?>([\s\S]*?)(?:<div[^>]*SolicitationsUpdatePanel|<\/td>)/i);
  const contact = block.match(/<\/div>\s*<\/td><td[^>]*>\s*<span[^>]*>([^<]*)<\/span>/);
- return {id: link[1], title: link[2].replace(/\s+/g, ' ').trim(), reference: ref[1].replace(/\s+/g, ' ').trim(), closeText: close ? close[0] : null, description: desc ? plain(desc[1]).slice(0, 2000) : '', contact: contact ? contact[1].trim() : null, url: DETAILS + link[1]};
+ // Source titles carry literal "**" markup (e.g. "**LEGAL NOTICE**") and
+ // control characters; strip the markup at the source, not in the UI.
+ return {id: link[1], title: link[2].replace(/\*\*/g, '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim(), reference: ref[1].replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim(), closeText: close ? close[0] : null, description: desc ? plain(desc[1]).slice(0, 2000) : '', contact: contact ? contact[1].trim() : null, url: DETAILS + link[1]};
+}
+// ASP.NET postback state for the calendar pager: the grid posts
+// __EVENTTARGET=<grid> with __EVENTARGUMENT=Page$N and the viewstate
+// chained from the previous response.
+function hiddenValue(html, name) {
+ const tag = html.match(new RegExp('<input[^>]*name="' + name + '"[^>]*>', 'i'));
+ if (!tag) return null;
+ const v = tag[0].match(/value="([^"]*)"/i);
+ return v ? v[1] : null;
+}
+function formState(html) {
+ return {viewstate: hiddenValue(html, '__VIEWSTATE'), eventvalidation: hiddenValue(html, '__EVENTVALIDATION'), generator: hiddenValue(html, '__VIEWSTATEGENERATOR')};
+}
+function parsePager(html) {
+ const found = {};
+ const re = /__doPostBack\('([^']+)','Page\$(\d+)'\)/g;
+ let m; while ((m = re.exec(html))) { const n = Number(m[2]); if (Number.isSafeInteger(n)) found[m[1]] = Math.max(found[m[1]] || 1, n); }
+ if (found.DataGrid1) return {target: 'DataGrid1', pages: found.DataGrid1};
+ const targets = Object.keys(found);
+ if (!targets.length) return {target: null, pages: 1};
+ return {target: targets[0], pages: found[targets[0]]};
 }
 function parseCalendar(html) {
  if (typeof html !== 'string' || !/id="DataGrid1"/.test(html)) kb.fail(503, 'The WEBS bid calendar returned an unsupported response. No notices are implied.');
@@ -74,23 +98,60 @@ async function cached(c, key, fetcher) {
  await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body});
  return {...body, cached: false};
 }
+async function fetchCalendarHtml(options, fatal) {
+ let response;
+ try { response = await fetch(CALENDAR, {...options, redirect: 'error', signal: AbortSignal.timeout(30000)}); } catch { if (fatal) kb.fail(503, 'The WEBS bid calendar could not be reached. Please retry later or visit WEBS.'); return null; }
+ if (!response.ok) { if (fatal) kb.fail(response.status === 429 ? 429 : 503, 'The WEBS bid calendar could not return notices right now (HTTP ' + response.status + '). Please retry later or visit WEBS.'); return null; }
+ if (Number(response.headers.get('content-length')) > MAX_RESPONSE) { if (fatal) kb.fail(503, 'The WEBS bid calendar exceeded the supported size. Visit the original source.'); return null; }
+ let text;
+ try { text = await response.text(); } catch { if (fatal) kb.fail(503, 'The WEBS bid calendar response was interrupted. Please retry later.'); return null; }
+ if (Buffer.byteLength(text) > MAX_RESPONSE) { if (fatal) kb.fail(503, 'The WEBS bid calendar exceeded the supported size. Visit the original source.'); return null; }
+ return text;
+}
+const MAX_CALENDAR_PAGES = 5;
 async function fetchCalendar(c, event) {
  await kb.rpc(c, 'ft_admit', {p_ip: F.ip(event), p_kind: 'webs', p_limit: 10, p_global: 50});
- let response;
- try {
-  response = await fetch(CALENDAR, {headers: {Accept: 'text/html,application/xhtml+xml'}, redirect: 'error', signal: AbortSignal.timeout(30000)});
- } catch { kb.fail(503, 'The WEBS bid calendar could not be reached. Please retry later or visit WEBS.'); }
- if (!response.ok) kb.fail(response.status === 429 ? 429 : 503, 'The WEBS bid calendar could not return notices right now (HTTP ' + response.status + '). Please retry later or visit WEBS.');
- if (Number(response.headers.get('content-length')) > MAX_RESPONSE) kb.fail(503, 'The WEBS bid calendar exceeded the supported size. Visit the original source.');
- let text;
- try { text = await response.text(); } catch { kb.fail(503, 'The WEBS bid calendar response was interrupted. Please retry later.'); }
- if (Buffer.byteLength(text) > MAX_RESPONSE) kb.fail(503, 'The WEBS bid calendar exceeded the supported size. Visit the original source.');
- return parseCalendar(text);
+ const first = await fetchCalendarHtml({headers: {Accept: 'text/html,application/xhtml+xml'}}, true);
+ const rows = parseCalendar(first);
+ // E2E audit Dec 9, 2026, finding #7: the lane showed only the first
+ // calendar page (25 notices) because the snapshot fetched the calendar
+ // once. The calendar is an ASP.NET DataGrid with a numeric pager, so
+ // follow it with chained __doPostBack page requests. A page that adds
+ // no new rows (a failed postback returns page 1 again) or fails to
+ // load ends the walk, so a wrong postback format degrades to the old
+ // first-page-only snapshot instead of an error; only page 1 failing
+ // is fatal. Capped at 5 calendar pages to bound latency.
+ const pager = parsePager(first);
+ let calendarPages = 1;
+ let state = formState(first);
+ const seen = new Set(rows.map(r => r.id));
+ if (pager.target && pager.pages > 1 && state.viewstate) {
+  for (let page = 2; page <= Math.min(pager.pages, MAX_CALENDAR_PAGES); page++) {
+   const body = new URLSearchParams({__EVENTTARGET: pager.target, __EVENTARGUMENT: 'Page$' + page, __VIEWSTATE: state.viewstate});
+   if (state.eventvalidation) body.set('__EVENTVALIDATION', state.eventvalidation);
+   if (state.generator) body.set('__VIEWSTATEGENERATOR', state.generator);
+   const text = await fetchCalendarHtml({method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html,application/xhtml+xml'}, body}, false);
+   if (text === null) break;
+   let pageRows;
+   try { pageRows = parseCalendar(text); } catch { break; }
+   const fresh = pageRows.filter(r => !seen.has(r.id));
+   if (!fresh.length) break;
+   for (const r of fresh) seen.add(r.id);
+   rows.push(...fresh);
+   calendarPages = page;
+   const next = formState(text);
+   if (!next.viewstate) break;
+   state = next;
+  }
+ }
+ return {rows, calendarPages};
 }
 async function snapshot(c, event) {
- return cached(c, F.mac('webs:snapshot:v1'), async () => {
-  const records = (await fetchCalendar(c, event)).map(normalize).filter(Boolean);
-  return {records, checkedAt: new Date().toISOString()};
+ return cached(c, F.mac('webs:snapshot:v2'), async () => {
+  const fetched = await fetchCalendar(c, event);
+  const seen = new Set();
+  const records = fetched.rows.map(normalize).filter(Boolean).filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
+  return {records, checkedAt: new Date().toISOString(), calendarPages: fetched.calendarPages};
  });
 }
 async function search(c, event, p) {
@@ -101,7 +162,7 @@ async function search(c, event, p) {
  const needle = keyword.trim().toLocaleLowerCase('en-US');
  const matched = open.filter(x => !needle || [x.title, x.agency, x.reference || '', x.description || ''].join(' ').toLocaleLowerCase('en-US').includes(needle));
  matched.sort((a, b) => (a.deadline || '9999').localeCompare(b.deadline || '9999') || a.id.localeCompare(b.id));
- return {items: matched.slice(page * 25, page * 25 + 25), page, hasMore: matched.length > (page + 1) * 25, total: matched.length, checkedAt: data.checkedAt, cached: data.cached, notice: SEARCH_NOTICE};
+ return {items: matched.slice(page * 25, page * 25 + 25), page, hasMore: matched.length > (page + 1) * 25, total: matched.length, checkedAt: data.checkedAt, cached: data.cached, notice: data.calendarPages > 1 ? SEARCH_NOTICE_MULTI.replace('{pages}', String(data.calendarPages)) : SEARCH_NOTICE};
 }
 async function detail(c, event, value) {
  const id = websId(value);
@@ -116,4 +177,4 @@ async function detail(c, event, value) {
  });
  return data;
 }
-module.exports = {websId, parseCloseDate, parseRow, parseCalendar, plain, normalize, search, detail, CALENDAR, DETAILS};
+module.exports = {websId, parseCloseDate, parseRow, parseCalendar, parsePager, formState, plain, normalize, search, detail, CALENDAR, DETAILS};
