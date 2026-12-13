@@ -118,3 +118,17 @@ test("seo-full: homepage preloads poster; video stays metadata-only", async () =
   assert.ok(home.includes('<link rel="preload" as="image" href="/assets/product-film/poster.webp"'));
   assert.match(home, /<video[^>]*preload="metadata"[^>]*poster="\/assets\/product-film\/poster\.webp"/);
 });
+
+test("seo-full: shredder matrix export is ungated, copy and schema agree", async () => {
+  const shredder = await read("shredder.html");
+  assert.match(shredder, /download the full compliance matrix as CSV or XLSX free\. No signup, no email/);
+  assert.match(shredder, /Does the full compliance matrix download require an email\?/);
+  assert.match(shredder, /downloads as CSV or XLSX with no signup and no email/);
+  assert.doesNotMatch(shredder, /requested by email|available by email|emailed full compliance matrix/);
+  const client = await read("assets/free-tools.mjs");
+  assert.match(client, /requestMatrix\(false\)/);
+  assert.match(client, /matrix-download-xlsx/);
+  const server = await read("netlify/functions/free-tools.js");
+  assert.match(server, /leadStored:false/);
+  assert.match(server, /matrixXlsx/);
+});
