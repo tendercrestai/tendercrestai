@@ -1,6 +1,6 @@
 const kb=require('./lib/knowledge-base'),F=require('./lib/free-tools'),B=require('./lib/bid-check'),crypto=require('node:crypto');
 exports.handler=async event=>{let action='shred';try{const p=kb.parse(event,2900000);action=p.action||'shred';if(!F.enabled())kb.fail(503,'Free tools are not available on this deployment yet.');const c=kb.configuration();
- if(p.action==='event'){kb.exact(p,['action','name','consent','id']);if(p.consent!==true||!['shred_started','shred_completed','shred_email_gate','bidcheck_completed'].includes(p.name))kb.fail(400,'Usage consent is required.');kb.uuid(p.id);await kb.rpc(c,'ft_admit',{p_ip:F.ip(event),p_kind:'event',p_limit:50,p_global:1000});await F.db(c,'ft_events',{method:'POST',body:{id:p.id,name:p.name}});return kb.reply(200,{saved:true});}
+ if(p.action==='event'){kb.exact(p,['action','name','consent','id']);if(p.consent!==true||!['shred_started','shred_completed','shred_email_gate','shred_matrix_download','bidcheck_completed'].includes(p.name))kb.fail(400,'Usage consent is required.');kb.uuid(p.id);await kb.rpc(c,'ft_admit',{p_ip:F.ip(event),p_kind:'event',p_limit:50,p_global:1000});await F.db(c,'ft_events',{method:'POST',body:{id:p.id,name:p.name}});return kb.reply(200,{saved:true});}
  if(p.action==='quota'){kb.exact(p,['action']);
   // Advance warning for the shared free-tool budget: the shredder and the
   // bid checker share one 'shred' bucket (5 uses per IP per UTC day, 25
@@ -45,5 +45,23 @@ exports.handler=async event=>{let action='shred';try{const p=kb.parse(event,2900
   const j=await F.job(c,p.token);
   const saved=await F.saveToWorkspace(c,j,user);
   return kb.reply(200,{saved:true,...saved});}
- if(p.action==='matrix'){kb.exact(p,['action','token','email','website','marketing','teardown']);if(p.teardown!==undefined&&typeof p.teardown!=='boolean')kb.fail(400,'Choose whether to request a teardown.');if(p.website||typeof p.email!=='string'||p.email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(p.email))kb.fail(400,'Enter a valid email address.');const j=await F.job(c,p.token);if(j.status!=='Completed')kb.fail(409,'Complete the shred first.');if(await B.find(c,j.id))kb.fail(400,'Use the bid-check breakdown form for this result.');const lead=await kb.rpc(c,'ft_lead',{p_id:j.id,p_email:p.email.trim().toLowerCase(),p_marketing:p.marketing===true,p_teardown:p.teardown===true});const delivery=await F.mail(c,j,lead);const {csv}=await import('../../assets/compliance-export.mjs');const matrix=csv({analysis:{id:j.id,status:'Completed',warnings:j.warnings,facts:[]},requirements:j.requirements.map((r,i)=>({...r,id:String(i+1),original_requirement:r.requirement,duplicate_count:r.duplicate_count||0}))});return kb.reply(200,{leadStored:true,delivery,matrix,notice:delivery.customer==='Accepted'?'Email accepted for sending; this is not delivery confirmation.':'Email is not confirmed. Your full matrix is available here; retry this same request later.',adminNotice:delivery.admin==='Accepted'?'Owner notification accepted.':'Owner notification is pending; no notification is claimed.'});}
+ if(p.action==='matrix'){
+  // Ungated export (Archit, Dec 12, 2026): the full compliance matrix
+  // CSV/XLSX downloads with no email. Email is optional and only stores a
+  // lead + sends a copy/notification when supplied. Token, completed-job
+  // and bid-check checks are unchanged; no new document storage.
+  kb.exact(p,['action','token','email','website','marketing','teardown']);
+  if(p.teardown!==undefined&&typeof p.teardown!=='boolean')kb.fail(400,'Choose whether to request a teardown.');
+  const email=typeof p.email==='string'?p.email.trim().toLowerCase():'';
+  if(p.website||(email&&(email.length>254||!/^\S+@[^\s@]+\.[^\s@]+$/.test(email))))kb.fail(400,'Enter a valid email address, or leave it blank to just download.');
+  const j=await F.job(c,p.token);if(j.status!=='Completed')kb.fail(409,'Complete the shred first.');
+  if(await B.find(c,j.id))kb.fail(400,'Use the bid-check breakdown form for this result.');
+  const {csv,xlsx}=await import('../../assets/compliance-export.mjs');
+  const workspace={analysis:{id:j.id,status:'Completed',processed:j.processed||0,total_chunks:j.total||j.processed||0,warnings:j.warnings||[],facts:[]},requirements:j.requirements.map((r,i)=>({...r,id:String(i+1),original_requirement:r.requirement,duplicate_count:r.duplicate_count||0}))};
+  const matrix=csv(workspace),matrixXlsx=Buffer.from(xlsx(workspace)).toString('base64');
+  if(!email)return kb.reply(200,{leadStored:false,delivery:null,matrix,matrixXlsx,notice:'Your full compliance matrix is ready to download. No email was stored.',adminNotice:''});
+  const lead=await kb.rpc(c,'ft_lead',{p_id:j.id,p_email:email,p_marketing:p.marketing===true,p_teardown:p.teardown===true});
+  const delivery=await F.mail(c,j,lead);
+  return kb.reply(200,{leadStored:true,delivery,matrix,matrixXlsx,notice:delivery.customer==='Accepted'?'Email accepted for sending; this is not delivery confirmation. Your matrix is also ready to download here.':'Email is not confirmed. Your full matrix is available to download here.',adminNotice:delivery.admin==='Accepted'?'Owner notification accepted.':'Owner notification is pending; no notification is claimed.'});
+ }
  kb.fail(400,'Unknown tool action.');}catch(e){return kb.reply(e.status||503,{error:e.status===429?(String(action).startsWith('bid')?'Free bid-check daily capacity reached. You can check up to five bids per IP per UTC day, subject to shared pilot limits. Try after the daily reset or explore a trial.':'Free tool daily capacity reached. You can shred up to five times per IP per UTC day, subject to shared pilot limits. Try after the daily reset or explore a trial.'):e.status?e.message:'The free tool is temporarily unavailable. No result is implied.'});}};

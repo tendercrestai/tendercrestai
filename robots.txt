@@ -1,3 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /share.html
+Disallow: /share
 Sitemap: https://www.tendercrestai.com/sitemap.xml

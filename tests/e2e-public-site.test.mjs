@@ -28,8 +28,8 @@ test("#3 branded 404 is published and obvious URLs redirect to real destinations
     ["/sign-in", "/auth.html"],
     ["/signup", "/auth.html?mode=signup"],
     ["/faq", "/#workspace-access"],
-    ["/grants", "/opportunities/grants"],
-    ["/grant", "/opportunities/grants"],
+    ["/grants", "/grants.html"],
+    ["/grant", "/grants"],
     ["/knowledge-base", "/knowledge-base.html"],
     ["/consultant", "/consultant.html"],
   ]) {
@@ -53,7 +53,7 @@ test("#4 free shredder keeps its on-screen output and shows remaining uses first
   assert.match(bidCheck, /id="quota-status"[^>]*>Checking your remaining free uses/);
   const client = await read("assets/free-tools.mjs");
   // Download/copy are built from the result already in memory: no new API
-  // call, no email gate. The emailed full matrix is untouched.
+  // call, no email gate. The full matrix download is ungated too (Dec 12).
   assert.match(client, /function resultText\(d\)/);
   assert.match(client, /result-download/);
   assert.match(client, /result-copy/);
@@ -180,9 +180,13 @@ test("#15 shredder explains chunks and the authorization checkbox", async () => 
   assert.match(shredder, /Only shred documents you are allowed to share/);
   const bidCheck = await read("bid-check.html");
   assert.match(bidCheck, /Only check documents you are allowed to share/);
-  // The email gate for the full matrix stays: lead capture by design.
-  assert.match(shredder, /Enter your email to request the full matrix/);
-  assert.match(shredder, /id="matrix-form"/);
+  // Ungated export (Archit, Dec 12, 2026): CSV/XLSX download, no email.
+  assert.match(shredder, /Download the full compliance matrix/);
+  assert.match(shredder, /id="matrix-csv-button"/);
+  assert.match(shredder, /id="matrix-xlsx-button"/);
+  assert.match(shredder, /Email address \(optional\)/);
+  assert.doesNotMatch(shredder, /Enter your email to request the full matrix/);
+  assert.doesNotMatch(shredder, /id="matrix-email"[^>]*required/);
 });
 
 test("#16 copy nits: honeypot hidden, teardown counts explained, terms/security verified", async () => {
