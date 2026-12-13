@@ -36,6 +36,7 @@ const COLUMNS = [
     ['Teardowns', '/teardowns'],
     ['Interactive demo', '/demo.html'],
     ['Compare', '/compare'],
+    ['Consultant workspace', '/consultant'],
     ['Pricing', '/pricing'],
   ] },
   { title: 'Company', links: [

@@ -53,8 +53,13 @@ for (const page of pages) {
   }
 }
 const generatedRoutes = await generateTeardowns(root, destination, decorateHTML,{includeDrafts:process.env.TEARDOWN_REVIEW_PREVIEW==='true'});
+// SEO audit Dec 12, 2026: hand-maintained lastmod dates went stale
+// (Nov 9-25 despite Dec deploys). Stamp every sitemap entry with the
+// build date so crawlers see a fresh, honest freshness signal on
+// each production deploy instead of a frozen November date.
+const buildDate = new Date().toISOString().slice(0, 10);
 const sitemap = await readFile(resolve(destination, 'sitemap.xml'), 'utf8');
-await writeFile(resolve(destination, 'sitemap.xml'), addSitemapRoutes(sitemap, generatedRoutes));
+await writeFile(resolve(destination, 'sitemap.xml'), addSitemapRoutes(sitemap, generatedRoutes).replace(/<lastmod>[^<]*<\/lastmod>/g, `<lastmod>${buildDate}</lastmod>`));
 for (const asset of assets) {
   await cp(resolve(root, "assets", asset), resolve(destination, "assets", asset));
 }

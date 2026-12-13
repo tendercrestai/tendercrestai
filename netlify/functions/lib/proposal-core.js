@@ -834,7 +834,28 @@ function invalidateRequirement(r,reason){if(!r||excluded(r))return;if(r.status!=
 function expired(e){return e.expired||e.metadataUnavailable||(e.citations||[]).some(c=>c.metadata&&Object.keys(c.metadata).length&&(['archived','expired'].includes(c.metadata.status)||c.metadata.expiresAt&&c.metadata.expiresAt<new Date().toISOString().slice(0,10)))||(e.facts||[]).some(f=>f.key==='explicit.expiry'&&f.value<new Date().toISOString().slice(0,10));}
 function activeEvidence(s,requirementId){return s.evidence.filter(e=>e.requirementId===requirementId&&e.decision==='accepted'&&!e.stale&&!expired(e)&&(!e.conflicts?.length||!!e.conflictResolution));}
 function refresh(s,epoch){
- s=clone(s);for(const e of s.evidence){if(expired(e)&&!e.expired){e.expired=true;invalidateRequirement(s.requirements.find(r=>r.id===e.requirementId),'Evidence has an explicitly expired date. Review current support.');invalidateResponseApproval(s,e.requirementId,null,'Linked evidence expired after response approval.',true);markCoverageReconfirmation(s,e.requirementId,null,'Linked evidence expired after human coverage confirmation.');s.finalApproval=null;for(const section of s.sections.filter(x=>x.requirementIds.includes(e.requirementId)))section.status='changes requested';if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}}if(s.reviewedEpoch!==epoch){s.finalApproval=null;for(const e of s.evidence)e.stale=true;for(const r of s.requirements){invalidateRequirement(r,'Relevant company evidence changed; review the prior compliance decision.');markCoverageReconfirmation(s,r.id,null,'Company evidence changed after human coverage confirmation.');invalidateResponseApproval(s,r.id,null,'Company evidence changed after response approval.',true);}for(const section of s.sections){section.status='changes requested';section.reviewReason='Evidence changed; rematch sources and review this revision.';}if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}
+ s=clone(s);
+ // Sample-library removal (kb_sample_remove) rejects sample mappings
+ // in SQL, outside reviewEvidence, so it never recomputed the
+ // requirement's coverage: the Evidence header kept reading
+ // "supported (human-confirmed)" over a rejected/STALE mapping
+ // (Dec 10, 2026 live check). Reconcile here, on read: a requirement
+ // whose sample mapping was swept gets coverage/support recomputed
+ // from its current accepted mappings, flagged for reconfirmation
+ // when a human-confirmed verdict changes. A manual assessCoverage
+ // judgement with no swept sample mapping is untouched.
+ for(const r of s.requirements||[]){
+  const swept=(s.evidence||[]).some(e=>e.requirementId===r.id&&e.decision==='rejected'&&e.stale&&typeof e.reason==='string'&&e.reason.startsWith('Sample library removed:'));
+  if(!swept)continue;
+  const agg=aggregateEvidenceSupport(s,r.id);r.support=agg.support;
+  const t=ensureTrace(r);
+  if(t.coverage!==agg.coverage){
+   markCoverageReconfirmation(s,r.id,null,'Sample evidence was removed after human coverage confirmation.');
+   traceHistoryPush(t,{action:'coverage-reconciled',actor:null,coverage:agg.coverage,priorCoverage:t.coverage,reason:'Sample library removed; coverage recomputed from current accepted mappings.',requirementRevision:r.revision});
+   t.coverage=agg.coverage;
+   invalidateResponseApproval(s,r.id,null,'Sample evidence was removed after response approval.',true);
+  }
+ }for(const e of s.evidence){if(expired(e)&&!e.expired){e.expired=true;invalidateRequirement(s.requirements.find(r=>r.id===e.requirementId),'Evidence has an explicitly expired date. Review current support.');invalidateResponseApproval(s,e.requirementId,null,'Linked evidence expired after response approval.',true);markCoverageReconfirmation(s,e.requirementId,null,'Linked evidence expired after human coverage confirmation.');s.finalApproval=null;for(const section of s.sections.filter(x=>x.requirementIds.includes(e.requirementId)))section.status='changes requested';if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}}if(s.reviewedEpoch!==epoch){s.finalApproval=null;for(const e of s.evidence)e.stale=true;for(const r of s.requirements){invalidateRequirement(r,'Relevant company evidence changed; review the prior compliance decision.');markCoverageReconfirmation(s,r.id,null,'Company evidence changed after human coverage confirmation.');invalidateResponseApproval(s,r.id,null,'Company evidence changed after response approval.',true);}for(const section of s.sections){section.status='changes requested';section.reviewReason='Evidence changed; rematch sources and review this revision.';}if(s.assessment)s.assessment.stale=true;if(s.decision)s.decision.stale=true;}
  return s;
 }
 function candidateFlags(e,all,today=new Date().toISOString().slice(0,10)){

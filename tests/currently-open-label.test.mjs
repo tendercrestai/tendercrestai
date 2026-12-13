@@ -116,18 +116,23 @@ async function loadHarness() {
     // showProjects refreshes it alongside the board, and the loader
     // itself is not under test.
     loadDashboardChecklist: async () => { calls.push({action: 'dashboardChecklist'}); },
+    // Same for proposal gaps/usage (Dec 12, 2026 clubbed fix):
+    // showProjects refreshes them so a deleted project's gap links
+    // do not survive the return to the dashboard.
+    loadProposalGaps: async () => { calls.push({action: 'proposalGaps'}); },
+    loadProposalUsage: async () => { calls.push({action: 'proposalUsage'}); },
     message: (t) => { messages.push(t); },
     render: () => {},
     history: {replaceState() {}},
     location: {pathname: "/workspace.html"},
     window: {scrollTo() {}},
   };
-  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "loadTemplates", "loadContentLibrary", "loadApprovalInbox", "loadDashboardChecklist", "message",
+  const fn = new Function("$", "node", "card", "button", "api", "loadGrantsBoard", "loadSavedSearches", "loadAnswersLibrary", "loadTemplates", "loadContentLibrary", "loadApprovalInbox", "loadDashboardChecklist", "loadProposalGaps", "loadProposalUsage", "message",
     "render", "history", "location", "window",
     "let view=null,lastOpenedId=null,projectQuery='',orgFilter='',myOrgs=[],analysis=null;\n"
     + projectsLine + "\n" + openLine + "\n" + showProjectsLine + "\n" + deleteLine + "\n"
     + "return {projects,open,showProjects,deleteProject,getView:()=>view,getLastOpenedId:()=>lastOpenedId};")(
-    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.loadTemplates, stubs.loadContentLibrary, stubs.loadApprovalInbox, stubs.loadDashboardChecklist, stubs.message,
+    $, stubs.node, stubs.card, stubs.button, stubs.api, stubs.loadGrantsBoard, stubs.loadSavedSearches, stubs.loadAnswersLibrary, stubs.loadTemplates, stubs.loadContentLibrary, stubs.loadApprovalInbox, stubs.loadDashboardChecklist, stubs.loadProposalGaps, stubs.loadProposalUsage, stubs.message,
     stubs.render, stubs.history, stubs.location, stubs.window);
   return {
     ...fn, byId, calls, messages,
