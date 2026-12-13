@@ -28,8 +28,8 @@ test("#3 branded 404 is published and obvious URLs redirect to real destinations
     ["/sign-in", "/auth.html"],
     ["/signup", "/auth.html?mode=signup"],
     ["/faq", "/#workspace-access"],
-    ["/grants", "/opportunities/grants"],
-    ["/grant", "/opportunities/grants"],
+    ["/grants", "/grants.html"],
+    ["/grant", "/grants"],
     ["/knowledge-base", "/knowledge-base.html"],
     ["/consultant", "/consultant.html"],
   ]) {

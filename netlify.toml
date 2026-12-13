@@ -148,6 +148,102 @@
   force = true
 
 [[redirects]]
+  from = "/compare/deeprfp"
+  to = "/compare-deeprfp.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/compare/1up"
+  to = "/compare-1up.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/compare/instrumentl"
+  to = "/compare-instrumentl.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/compare/autorfp"
+  to = "/compare-autorfp.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/compare/pandadoc"
+  to = "/compare-pandadoc.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/compare/proposify"
+  to = "/compare-proposify.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides"
+  to = "/guides.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/compliance-matrix"
+  to = "/guide-compliance-matrix.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/bid-no-bid-checklist"
+  to = "/guide-bid-no-bid-checklist.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/how-to-shred-an-rfp"
+  to = "/guide-how-to-shred-an-rfp.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/nofo-requirements-checklist"
+  to = "/guide-nofo-requirements-checklist.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/section-l-and-m-explained"
+  to = "/guide-section-l-and-m-explained.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/guides/ai-grant-writing-funder-rules"
+  to = "/guide-ai-grant-writing-funder-rules.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/for/govcon-small-business"
+  to = "/usecase-govcon-small-business.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/for/nonprofits"
+  to = "/usecase-nonprofits.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/for/spanish-grant-writing"
+  to = "/usecase-spanish-grant-writing.html"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/compare"
   to = "/compare.html"
   status = 200
@@ -259,28 +355,30 @@
   status = 301
   force = true
 
-# /grants is the Grants.gov feed lane; /grant is its common typo.
+# /grants is the Grant Mode landing page (Dec 12, 2026 SEO build); the
+# Grants.gov feed lives at /opportunities/grants and is linked from it.
+# /grant is the common typo and 301s to the landing page.
 [[redirects]]
   from = "/grants"
-  to = "/opportunities/grants"
-  status = 301
+  to = "/grants.html"
+  status = 200
   force = true
 
 [[redirects]]
   from = "/grants/"
-  to = "/opportunities/grants"
-  status = 301
+  to = "/grants.html"
+  status = 200
   force = true
 
 [[redirects]]
   from = "/grant"
-  to = "/opportunities/grants"
+  to = "/grants"
   status = 301
   force = true
 
 [[redirects]]
   from = "/grant/"
-  to = "/opportunities/grants"
+  to = "/grants"
   status = 301
   force = true
 
