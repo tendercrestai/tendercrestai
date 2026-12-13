@@ -442,3 +442,97 @@
   to = "/.netlify/functions/mcp-auth"
   status = 200
   force = true
+
+# SEO audit Dec 12, 2026: a duplicate Netlify host copy of this site was
+# indexed and competing with www in Google results. Deploy previews and
+# branch deploys must never be indexable; production (www) is untouched.
+# Deleting the separate duplicate site
+# (tendercrestai-pr6-isolated-20261021.netlify.app) is an account action
+# in the Netlify dashboard, not something this repo can do.
+[[context.deploy-preview.headers]]
+  for = "/*"
+  [context.deploy-preview.headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+[[context.branch-deploy.headers]]
+  for = "/*"
+  [context.branch-deploy.headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
+# SEO audit Dec 12, 2026 + Search Console: /security and /security.html
+# were both indexed (13 + 10 impressions), splitting signals. These
+# pages canonicalize to their .html URLs, so 301 the clean variants to
+# the canonical form. Pages with clean canonicals (/pricing, /terms,
+# /compare, ...) keep their existing rewrites and are not listed here.
+
+[[redirects]]
+  from = "/security"
+  to = "/security.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/security/"
+  to = "/security.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/product"
+  to = "/product.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/product/"
+  to = "/product.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/samples"
+  to = "/samples.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/samples/"
+  to = "/samples.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/demo"
+  to = "/demo.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/demo/"
+  to = "/demo.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/privacy"
+  to = "/privacy.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/privacy/"
+  to = "/privacy.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/contact"
+  to = "/contact.html"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/contact/"
+  to = "/contact.html"
+  status = 301
+  force = true

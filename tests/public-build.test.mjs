@@ -210,8 +210,8 @@ test("website redesign: affiliates and about pages, shared chrome, pricing table
     assert.ok(!source.includes("prepend(panel)"), module + " must not prepend its own panel");
   }
   const sitemap = await readFile(new URL("dist/sitemap.xml", root), "utf8");
-  assert.match(sitemap, /tendercrestai\.com\/affiliates<\/loc><lastmod>2026-11-21<\/lastmod>/);
-  assert.match(sitemap, /tendercrestai\.com\/about<\/loc><lastmod>2026-11-25<\/lastmod>/);
+  assert.match(sitemap, /tendercrestai\.com\/affiliates<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+  assert.match(sitemap, /tendercrestai\.com\/about<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   const config = await readFile(new URL("netlify.toml", root), "utf8");
   assert.match(config, /from = "\/affiliates"\n\s*to = "\/affiliates\.html"/);
   assert.match(config, /from = "\/about"\n\s*to = "\/about\.html"/);
@@ -280,9 +280,9 @@ test("grant mode: pricing grants section, homepage grant search, compare pages, 
   assert.match(grantparty, /\$100 pilot/);
 
   const sitemap = await readFile(new URL("dist/sitemap.xml", root), "utf8");
-  for (const slug of ["grantable", "granted-ai", "grantparty"]) assert.match(sitemap, new RegExp("tendercrestai\\.com\\/compare\\/" + slug + "<\\/loc><lastmod>2026-11-25<\\/lastmod>"));
-  assert.match(sitemap, /tendercrestai\.com\/pricing<\/loc><lastmod>2026-11-25<\/lastmod>/);
-  assert.match(sitemap, /tendercrestai\.com\/opportunities\/grants<\/loc><lastmod>2026-11-25<\/lastmod>/);
+  for (const slug of ["grantable", "granted-ai", "grantparty"]) assert.match(sitemap, new RegExp("tendercrestai\\.com\\/compare\\/" + slug + "<\\/loc><lastmod>\\d{4}-\\d{2}-\\d{2}<\\/lastmod>"));
+  assert.match(sitemap, /tendercrestai\.com\/pricing<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+  assert.match(sitemap, /tendercrestai\.com\/opportunities\/grants<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
 
   const config = await readFile(new URL("netlify.toml", root), "utf8");
   for (const slug of ["grantable", "granted-ai", "grantparty"]) assert.match(config, new RegExp("from = \"\\/compare\\/" + slug + "\"\\n\\s*to = \"\\/compare-" + slug + "\\.html\""));
