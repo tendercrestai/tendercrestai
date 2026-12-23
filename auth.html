@@ -380,7 +380,7 @@ if(authConfig&&supabaseModule){
       };
       let orgs;
       try{orgs=(await call("knowledge",{action:"organizations"})).organizations||[];}
-      catch(error){box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3><p>Notification settings could not be loaded: "+error.message+"</p>";return;}
+      catch(error){box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3>";const p=document.createElement("p");p.textContent="Notification settings could not be loaded: "+(error.message||"Request failed.");box.append(p);return;}
       box.innerHTML="<h3 style=\"margin-top:0\">Notification preferences</h3>";
       if(!orgs.length){box.insertAdjacentHTML("beforeend","<p>No organizations yet. Create one in the Knowledge Base to manage notifications.</p>");return;}
       const status=document.createElement("p");status.setAttribute("role","status");box.append(status);
