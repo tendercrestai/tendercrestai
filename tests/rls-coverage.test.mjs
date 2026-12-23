@@ -42,3 +42,18 @@ test('RLS guard migration closes pre-migration public tables', () => {
   assert.match(body, /revoke\s+all\s+on\s+public\.%I\s+from\s+public,\s*anon,\s*authenticated/i);
   assert.match(body, /alter\s+default\s+privileges\s+in\s+schema\s+public\s+revoke\s+all\s+on\s+tables\s+from\s+public,\s*anon,\s*authenticated/i);
 });
+
+test('guard hardening covers views, partitioned tables, defaults, rfp bucket', () => {
+  const guard = files.find(f => f.endsWith('_security_guard_hardening.sql'));
+  assert.ok(guard, 'hardening migration missing');
+  const body = readFileSync(join(MIGRATIONS_DIR, guard), 'utf8');
+  assert.match(body, /relkind = 'p'/);
+  assert.match(body, /security_invoker = true/);
+  assert.match(body, /revoke all on public\.%I from public, anon, authenticated/);
+  assert.match(body, /alter default privileges in schema public revoke all on functions from public, anon, authenticated/);
+  assert.match(body, /alter default privileges in schema public revoke all on sequences from public, anon, authenticated/);
+  for (const p of ['rfp_storage_read_boundary','rfp_storage_insert_boundary','rfp_storage_no_update','rfp_storage_no_delete']) {
+    assert.match(body, new RegExp(`create policy ${p} on storage\\.objects as restrictive`));
+  }
+  assert.match(body, /bucket_id <> 'rfp-documents'/);
+});
