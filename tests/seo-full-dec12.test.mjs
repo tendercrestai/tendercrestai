@@ -98,7 +98,7 @@ test("seo-full: lane pages have query titles and visible FAQs matching schema", 
   ]) {
     const html = await read(file);
     assert.match(html, new RegExp(`<title>[^<]*${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^<]*</title>`), file);
-    assert.ok(html.includes('id="lane-faq-title"'), file);
+    assert.ok(!html.includes('id="lane-faq-title"'), file + ' duplicate FAQ removed Dec 24');
     assert.ok(html.includes("<details>"), file);
   }
 });

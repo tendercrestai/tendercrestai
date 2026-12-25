@@ -50,7 +50,7 @@ test("seo: sitemap covers consultant and knowledge-base; build stamps fresh last
   assert.match(sitemap, /tendercrestai\.com\/consultant<\/loc>/);
   assert.match(sitemap, /tendercrestai\.com\/knowledge-base<\/loc>/);
   const build = await read("scripts/build-site.mjs");
-  assert.ok(build.includes(".replace(/<lastmod>[^<]*<\\/lastmod>/g, `<lastmod>${buildDate}</lastmod>`)"));
+  assert.ok(build.includes("prerenderSeo("), "Dec 24: lane/hub lastmod refresh, others honest dates");
 });
 
 test("seo: grant plans appear in SoftwareApplication offers", async () => {

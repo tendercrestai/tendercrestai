@@ -3,13 +3,14 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import {generateTeardowns,addSitemapRoutes} from "./lib/teardowns.mjs";
 import {siteHeader,siteFooter} from "./lib/site-chrome.mjs";
+import {prerenderSeo} from "./lib/seo-prerender.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const destination = resolve(root, "dist");
 // Explicit public files only. Never publish the repository root, server source,
 // internal runbooks, SQL fixtures, credentials, or future unreviewed files.
 const pages = [
-  "nyc-opportunities.html", "grants-opportunities.html", "la-opportunities.html", "delaware-opportunities.html", "montgomery-opportunities.html", "dc-opportunities.html", "webs-opportunities.html", "bid-check.html", "shredder.html", "opportunities.html", "compare-responsive.html", "compare-loopio.html", "compare-qvidian.html", "compare-xait.html", "compare-chatgpt.html", "compare-grantable.html", "compare-granted-ai.html", "compare-grantparty.html", "compare.html", "partners.html", "affiliates.html", "about.html", "ocr.html", "index.html", "auth.html", "contact.html", "rfp-upload.html", "compliance.html",
+  "opportunities-all.html", "nyc-opportunities.html", "grants-opportunities.html", "la-opportunities.html", "delaware-opportunities.html", "montgomery-opportunities.html", "dc-opportunities.html", "webs-opportunities.html", "bid-check.html", "shredder.html", "opportunities.html", "compare-responsive.html", "compare-loopio.html", "compare-qvidian.html", "compare-xait.html", "compare-chatgpt.html", "compare-grantable.html", "compare-granted-ai.html", "compare-grantparty.html", "compare.html", "partners.html", "affiliates.html", "about.html", "ocr.html", "index.html", "auth.html", "contact.html", "rfp-upload.html", "compliance.html",
   "workspace.html", "knowledge.html", "security.html", "privacy.html", "terms.html", "product.html", "samples.html", "demo.html", "pricing.html", "share.html", "404.html", "grants.html", "compare-deeprfp.html", "compare-1up.html", "compare-instrumentl.html", "compare-autorfp.html", "compare-pandadoc.html", "compare-proposify.html", "guides.html", "guide-compliance-matrix.html", "guide-bid-no-bid-checklist.html", "guide-how-to-shred-an-rfp.html", "guide-nofo-requirements-checklist.html", "guide-section-l-and-m-explained.html", "guide-ai-grant-writing-funder-rules.html", "usecase-govcon-small-business.html", "usecase-nonprofits.html", "usecase-spanish-grant-writing.html", "consultant.html", "knowledge-base.html", "googleb40d2fbef272897b.html", "robots.txt", "sitemap.xml", "llms.txt", "llms-full.txt", "favicon.ico"
 ];
 const assets = [
@@ -58,8 +59,21 @@ const generatedRoutes = await generateTeardowns(root, destination, decorateHTML,
 // build date so crawlers see a fresh, honest freshness signal on
 // each production deploy instead of a frozen November date.
 const buildDate = new Date().toISOString().slice(0, 10);
+// SEO prerender Dec 24, 2026: inject lane/hub snapshots (counts, top
+// notices, dateModified schema) into static HTML. Feed failures degrade
+// to a static freshness section and never fail the build.
+await prerenderSeo(
+  (f) => readFile(resolve(destination, f), 'utf8'),
+  (f, html) => writeFile(resolve(destination, f), html),
+  buildDate,
+);
+// Sitemap lastmod honesty: opportunity lanes and the hub refresh with
+// the feeds at build time, so they carry the build date. Every other
+// URL keeps its hand-maintained date from sitemap.xml.
 const sitemap = await readFile(resolve(destination, 'sitemap.xml'), 'utf8');
-await writeFile(resolve(destination, 'sitemap.xml'), addSitemapRoutes(sitemap, generatedRoutes).replace(/<lastmod>[^<]*<\/lastmod>/g, `<lastmod>${buildDate}</lastmod>`));
+await writeFile(resolve(destination, 'sitemap.xml'), addSitemapRoutes(sitemap, generatedRoutes).replace(
+  /(<loc>https:\/\/www\.tendercrestai\.com\/opportunities[^<]*<\/loc><lastmod>)[^<]*(<\/lastmod>)/g,
+  `$1${buildDate}$2`));
 for (const asset of assets) {
   await cp(resolve(root, "assets", asset), resolve(destination, "assets", asset));
 }
