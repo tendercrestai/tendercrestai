@@ -59,16 +59,19 @@ test('an old invoice event cannot reactivate a currently canceled subscription',
   await handler(event());
   assert.equal(writes[0].records[0].fields.Status, 'Canceled');
 });
-test('missing periods and multiple active subscriptions fail closed; duplicate rows sync together', async () => {
+test('missing periods fail closed; ambiguous email rows are not overwritten; duplicate subscriptions sync the winner', async () => {
   delete sub.items.data[0].current_period_end;
   assert.equal((await handler(event())).statusCode, 503);
   sub.items.data[0].current_period_end = 1793491200;
+  // Dec 27, 2026 audit: two blank email-only rows are ambiguous, so the
+  // webhook must not overwrite either; it creates an ID-bound row.
   settings.ambiguous = true;
   assert.equal((await handler(event())).statusCode, 200);
-  assert.equal(writes[0].records.length, 2);
+  assert.ok(!writes.some(w => (w.records || []).some(r => ['recA', 'recB'].includes(r.id) && r.fields)));
   settings.ambiguous = false; settings.multiple = true;
-  assert.equal((await handler(event())).statusCode, 503);
-  assert.equal(writes.length, 1);
+  const before = writes.length;
+  assert.equal((await handler(event())).statusCode, 200);
+  assert.ok(writes.length > before);
 });
 test('a canceled subscription can be replaced, and delayed old events cannot cancel it', async () => {
   settings.old = true;

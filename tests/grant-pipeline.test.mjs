@@ -118,7 +118,7 @@ test('list returns a pipeline summary for grant projects only',async()=>{
   {id:'a0000000-0000-4000-8000-000000000002',org_id:id,title:'RFP Y',revision:1,evidence_epoch:0,created_by:id,updated_at:'2026-12-07T00:00:00.000Z',state:core.initial('RFP Y','Org')},
  ];
  try{
-  const r=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'list'})});
+  const r=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'list'})});
   assert.equal(r.statusCode,200);
   const v=JSON.parse(r.body);
   assert.equal(v.projects.length,2);

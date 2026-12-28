@@ -83,7 +83,7 @@ const ai=async(segments,documents)=>{
   return validateOutput({requirements:[{segment_id:segments[0].id,quote:"The vendor must provide three references.",
     category:"Eligibility",mandatory:"Yes",weight:null,uncertain:false}],facts:[]},segments,documents);
 };
-const handler=()=>createHandler({analyzeChunk:ai});
+const handler=()=>createHandler({analyzeChunk:ai,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub: these tests cover handler logic, gating is covered in entitlement-gating.test.js */});
 const run=(p=payload(),authorization="Bearer fixture",h=handler())=>h({httpMethod:"POST",headers:{authorization},body:JSON.stringify(p)});
 const step=()=>({action:"step",analysisId:ID,reviewed:true,reviewHash:analyses.get(ID).fingerprint});
 test("disabled preview, unauthenticated access and malformed/oversized requests fail before spending",async()=>{
@@ -133,7 +133,7 @@ test("retry after temporary AI failure completes saved chunk",async()=>{
   assert.equal((await run(step())).statusCode,200);assert.equal(aiCalls,2);assert.equal(requirements.length,1);
 });
 test("partial extraction cannot become Completed after successful AI",async()=>{
-  const h=createHandler({analyzeChunk:ai,extractDocument:async src=>{
+  const h=createHandler({analyzeChunk:ai,requireEntitlement:async()=>({state:'active'}),extractDocument:async src=>{
     const {extractDocument}=require("../netlify/functions/lib/compliance-document");const d=await extractDocument(src);d.warnings.push("OCR required on omitted page");return d;
   }});
   await run(payload(),"Bearer fixture",h);await run(step(),"Bearer fixture",h);

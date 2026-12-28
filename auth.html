@@ -148,12 +148,13 @@
         <button type="submit">Log in</button>
       </form>
       <button class="link" data-view="forgot">Forgot password?</button>
+      <button class="link resend-confirmation" type="button">Resend confirmation email</button>
       <button class="link" data-view="signup">Create an account</button>
     </section>
 
     <section id="signup" class="hidden">
       <h2>Create your account</h2>
-      <p id="signupPlan">Your 14-day trial starts when you create your account. Pick your plan at checkout.</p>
+      <p id="signupPlan">Pick your plan at checkout. Your 14-day trial starts at Stripe checkout, not when you create your account, and a payment card is required.</p>
       <p>Your 14-day trial needs a payment card and bills the selected plan automatically afterward unless you cancel. What happens next: create your account, confirm your email, then sign in to start your trial.</p>
       <form id="signupForm">
         <label>Full name
@@ -172,6 +173,8 @@
         <label class="terms"><input id="signupTerms" type="checkbox" required> I agree to the <a href="/terms.html">Terms of Service</a> and <a href="/privacy.html">Privacy Policy</a>.</label>
         <button type="submit">Create account</button>
       </form>
+      <p id="signupExisting" class="hidden">An account with this email already exists. <button class="link" data-view="login" type="button">Log in instead</button> If you never confirmed your email, resend the confirmation email below.</p>
+      <button class="link resend-confirmation hidden" id="resendConfirmation" type="button">Resend confirmation email</button>
       <button class="link" data-view="login">Already have an account? Log in</button>
     </section>
 
@@ -236,7 +239,8 @@
     import {identifyUsage} from "/assets/analytics.mjs";
     import {customerFetch, withTimeout} from "/assets/customer-request.mjs";
 
-    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery,signOutCompletely,initialAuthView,signupPlan} from "/assets/auth-journey.mjs";
+    import {loadAuthConfig,showAuthUnavailable,authDestination,authReturnQuery,signOutCompletely,initialAuthView,signupPlan,rememberSelectedPlan} from "/assets/auth-journey.mjs";
+rememberSelectedPlan(location.search);
 clearTimeout(window.__authLoginFallback);
 const authConfig=await loadAuthConfig().catch(error=>{showAuthUnavailable(error);return null;});
 const supabaseModule=authConfig?await withTimeout(import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm"),20000,"The sign-in service could not load. Check your connection and reload.").catch(error=>{showAuthUnavailable(error);return null;}):null;
@@ -288,6 +292,30 @@ if(authConfig&&supabaseModule){
       button.addEventListener("click", () => show(button.dataset.view));
     });
 
+    // Resend-confirmation (Dec 27, 2026 audit): there was no way to ask for
+    // a new confirmation email, so a lost or expired link dead-ended the
+    // signup. Uses the email already typed in the visible form.
+    document.querySelectorAll(".resend-confirmation").forEach(button => {
+      button.addEventListener("click", async () => {
+        const email = ($("signupEmail").value.trim() || $("loginEmail").value.trim());
+        if (!email) { notify("Enter your email address first, then resend the confirmation email.", true); return; }
+        button.disabled = true;
+        try {
+          const { error } = await supabase.auth.resend({
+            type: "signup",
+            email,
+            options: { emailRedirectTo: redirectBase + authReturnQuery(location.search) }
+          });
+          if (error) throw error;
+          notify("If this email has an unconfirmed account, a new confirmation link is on its way. Check your inbox and spam folder.");
+        } catch (error) {
+          notify(error.message || "The confirmation email could not be resent. Try again shortly.", true);
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+
     $("signupForm").addEventListener("submit", e => {
       e.preventDefault();
       run(e.currentTarget, async () => {
@@ -299,11 +327,29 @@ if(authConfig&&supabaseModule){
             emailRedirectTo: redirectBase + authReturnQuery(location.search)
           }
         });
-        if (error) throw error;
+        if (error) {
+          if (/already registered|already exists|user already/i.test(error.message || "")) {
+            $("signupExisting").classList.remove("hidden");
+            $("resendConfirmation").classList.remove("hidden");
+            notify("An account with this email already exists. Log in instead, or resend the confirmation email if you never confirmed it.", true);
+            return;
+          }
+          throw error;
+        }
+        // Supabase returns an obfuscated user with no identities when the
+        // email is already registered and confirmed. That used to read as
+        // a fresh signup and dead-end at "check your email".
+        if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          $("signupExisting").classList.remove("hidden");
+          $("resendConfirmation").classList.remove("hidden");
+          notify("An account with this email already exists. Log in instead, or resend the confirmation email if you never confirmed it.", true);
+          return;
+        }
         if (data.session) {
           await showAccount(data.user);
         } else {
-          notify("Check your email for a confirmation link. After confirming, return here to log in.");
+          $("resendConfirmation").classList.remove("hidden");
+          notify("Check your email for a confirmation link. After confirming, return here to log in. No email yet? Use Resend confirmation email below.");
         }
       });
     });
@@ -462,7 +508,7 @@ if(authConfig&&supabaseModule){
         show(firstView);
         if (firstView === "signup") {
           const plan = signupPlan(location.search);
-          if (plan) $("signupPlan").textContent = "Plan: " + plan.name + ", " + plan.price + " (" + plan.allowance + "). Your 14-day trial starts when you create your account; the plan bills automatically afterward unless you cancel.";
+          if (plan) $("signupPlan").textContent = "Selected plan: " + plan.name + ", " + plan.price + " (" + plan.allowance + "). Your 14-day trial starts at Stripe checkout after you confirm your email and sign in, not when you create your account. A payment card is required, and the plan bills automatically after 14 days unless you cancel.";
         }
       }
 

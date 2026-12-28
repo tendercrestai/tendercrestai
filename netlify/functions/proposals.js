@@ -6,6 +6,16 @@ const F=require('./lib/free-tools');
 const {randomUUID}=require('node:crypto');
 const {kb,core}=S;
 const writable=['manager','author','reviewer'];
+// Entitlement gate (Dec 27, 2026 audit #1): workspace use requires an
+// active/trialing/complimentary plan; past_due keeps read/export of
+// existing work. Read actions are allowlisted; every other action
+// (including unknown ones) defaults to write, so a new mutating action
+// is gated until classified here. preferences/notificationRead are
+// read-mode housekeeping so a past-due user can still use read mode.
+// export enqueues a package of existing work, so it stays read;
+// generate/retryJob can spend AI drafting, so they are write.
+const READ_ACTIONS=new Set(['list','clientUsage','savedSearchList','savedSearchRun','gaps','usage','templateList','contentBlockList','approvalInbox','dashboardOnboarding','browse','get','trace','readiness','readinessReport','history','revision','download','job','preferences','notificationRead','referenceGuidance','amendments','amendmentReport','export']);
+function entitlementMode(action){return READ_ACTIONS.has(action)||require('./lib/customer-upgrade').READ.has(action)?'read':'write';}
 // Import-time structure suggestion (PR #76 catalogue): optional, gated on
 // the reference flag, and never allowed to fail an import. A missing or
 // unloadable catalogue, a failed load, or no matching template all leave
@@ -52,7 +62,7 @@ async function answerQueryFor(r,p,event,adapters){
 }
 function createHandler(adapters={}){return async event=>{
  try{
-  S.enabled();const data=kb.parse(event,100000),config=kb.configuration(),{user,token}=await kb.authenticate(event,config);const action=data.action;await S.rpc(config,'admit',{p_org:null,p_user:user.id,p_action:'read'});
+  S.enabled();const data=kb.parse(event,100000),config=kb.configuration(),{user,token}=await kb.authenticate(event,config);const action=data.action;await (adapters.requireEntitlement||require('./lib/entitlement').requireEntitlement)(config,user,entitlementMode(action));await S.rpc(config,'admit',{p_org:null,p_user:user.id,p_action:'read'});
   if(action==='list'){
    kb.exact(data,['action','page','query','orgId']);const page=data.page??0;if(!Number.isSafeInteger(page)||page<0||page>1000||data.query!==undefined&&(typeof data.query!=='string'||data.query.length>200))kb.fail(400,'Invalid project search.');const query=new URLSearchParams({select:'id,org_id,title,revision,evidence_epoch,created_by,updated_at,state',order:'updated_at.desc,id.desc',limit:'51',offset:String(page*50)});if(data.query?.trim())query.set('title','ilike.*'+data.query.trim().replace(/[\*%]/g,'')+'*');if(data.orgId!==undefined)query.set('org_id','eq.'+kb.uuid(data.orgId));const rows=await kb.database(config,'pw_projects?'+query,{token});return kb.reply(200,{projects:rows.slice(0,50).map(({state,...p})=>{const grant=state?.grant===true;const decision=state?.decision?.value||state?.intelligenceDecision?.value||null;return {...p,grant,...(grant?{pipeline:core.pipelineSummary(state),grantNotice:state?.grantNotice||null,agency:state?.grantAgency||null,bidDecision:decision,fitScore:typeof state?.assessment?.fitScore==='number'?state.assessment.fitScore:null}:{})};}),page,hasMore:rows.length>50});
   }
@@ -493,6 +503,6 @@ function createHandler(adapters={}){return async event=>{
   if(['assessCoverage','approveResponse','reviewEvidence','mergeDuplicate'].includes(action))await S.recordTrace(config,saved,user.id,data.requirementId||data.keeperId||state.evidence.find(e=>e.id===data.evidenceId)?.requirementId);
   if(action.startsWith('amendment')){const am=saved.state.amendments?.find(x=>x.id===data.amendmentId);const ch=am?.changes.find(x=>x.id===data.changeId);if(ch?.oldRequirementId)await S.recordTrace(config,saved,user.id,ch.oldRequirementId);}
   return kb.reply(200,await S.workspace(config,user,saved));
- }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Proposal workspace is temporarily unavailable. Saved work remains available.'});}
+ }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Proposal workspace is temporarily unavailable. Saved work remains available.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
 };}
-exports.handler=createHandler();exports.createHandler=createHandler;
+exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.entitlementMode=entitlementMode;

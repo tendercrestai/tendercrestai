@@ -762,10 +762,10 @@ test('feature 4: grantReminders action saves the org toggle without loading a pr
  S.rpc=async(c,name,args)=>{calls.push({name,args});return null;};
  const createHandler=require('../netlify/functions/proposals').createHandler;
  try{
-  const on=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true})});
+  const on=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true})});
   assert.equal(on.statusCode,200);
   assert.deepEqual(JSON.parse(on.body),{saved:true,enabled:true});
-  const off=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:false})});
+  const off=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:false})});
   assert.equal(off.statusCode,200);
   assert.deepEqual(JSON.parse(off.body),{saved:true,enabled:false});
   // Only the admit check and the toggle RPC ran: no project was loaded.
@@ -773,9 +773,9 @@ test('feature 4: grantReminders action saves the org toggle without loading a pr
   assert.deepEqual(calls[1].args,{p_org:'22222222-2222-4222-8222-222222222222',p_user:'11111111-1111-4111-8111-111111111111',p_enabled:true});
   assert.equal(calls[3].args.p_enabled,false);
   // A non-boolean toggle value and an unexpected field are rejected.
-  const bad=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:'yes'})});
+  const bad=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:'yes'})});
   assert.equal(bad.statusCode,400);
-  const extra=await createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true,projectId:'33333333-3333-4333-8333-333333333333'})});
+  const extra=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true,projectId:'33333333-3333-4333-8333-333333333333'})});
   assert.equal(extra.statusCode,400);
  }finally{S.kb.configuration=originalConfig;S.kb.authenticate=originalAuth;S.rpc=originalRpc;process.env=env;}
 });
@@ -797,7 +797,7 @@ test('notification prefs: toggle actions reach the pw_ database functions throug
  const calls=[];
  S.kb.rpc=async(c,name,args)=>{calls.push({name,args});return null;};
  const createHandler=require('../netlify/functions/proposals').createHandler;
- const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ const post=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
  try{
   const on=await post({action:'grantReminders',orgId:'22222222-2222-4222-8222-222222222222',enabled:true});
   assert.equal(on.statusCode,200);
@@ -1130,7 +1130,7 @@ test('feature 5: proposals actions list, create, rename, delete and run saved se
  S.rpc=async(c,name,args)=>{calls.push({name,args});if(name==='admit')return null;if(name==='grant_saved_search_list')return [savedRow];if(name==='grant_saved_search_create')return {...savedRow,name:args.p_name};if(name==='grant_saved_search_rename')return {...savedRow,name:args.p_name};if(name==='grant_saved_search_delete')return null;throw Error('Unexpected RPC '+name);};
  G.search=async()=>({items:[{id:'1234567',number:'OPP-1',title:'Youth housing grant',agency:'Housing Department',deadline:'2099-12-15',url:'https://www.grants.gov/search-results-detail/1234567'}],total:1,checkedAt:'2026-12-08T07:00:00Z'});
  const createHandler=require('../netlify/functions/proposals').createHandler;
- const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify(body)});
+ const post=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify(body)});
  try{
   const list=await post({action:'savedSearchList',orgId:'22222222-2222-4222-8222-222222222222'});
   assert.equal(list.statusCode,200);
@@ -1424,7 +1424,7 @@ test('feature 6: knowledge library actions list, rank, save, promote and remove'
   const h=libraryHarness();
   global.fetch=h.fetchMock;
   const {createHandler}=require('../netlify/functions/knowledge');
-  const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+  const post=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
   const org='22222222-2222-4222-8222-222222222222';
   const list=await post({action:'library',orgId:org});
   assert.equal(list.statusCode,200);
@@ -1507,7 +1507,7 @@ test('feature 6: insertLibraryAnswer inserts a suggested mapping and rejects any
  S.workspace=async(c,user,p)=>({project:p});
  S.recordTrace=async()=>{};
  const createHandler=require('../netlify/functions/proposals').createHandler;
- const post=body=>createHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ const post=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
  const base={action:'insertLibraryAnswer',projectId:PROJECT,revision:1,evidenceEpoch:0,requirementId:'req-1',answerId:ANSWER};
  try{
   const ok=await post(base);

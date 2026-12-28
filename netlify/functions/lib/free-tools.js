@@ -12,6 +12,34 @@ function verify(t){if(typeof t!=='string'||t.length>150)kb.fail(401,'Result link
 async function job(config,token){const id=verify(token),rows=await db(config,'ft_jobs?id=eq.'+id+'&expires_at=gt.'+encodeURIComponent(new Date().toISOString()));if(!rows[0])kb.fail(404,'This result expired. Start a new shred.');return rows[0];}
 async function dispatch(id){try{const {url,secret}=kb.workerSettings();const target=new URL('/.netlify/functions/free-tools-worker-background',url);const r=await fetch(target,{method:'POST',headers:{'Content-Type':'application/json','x-kb-worker-secret':secret},body:JSON.stringify({id}),signal:AbortSignal.timeout(5000)});return r.status===202;}catch{return false;}}
 function view(j){return {token:sign(j.id),status:j.status,processed:j.processed,total:j.chunks.length,title:j.title,source:j.source,warnings:j.warnings,error:j.error,requirements:j.status==='Completed'?j.requirements.map((r,i)=>({number:i+1,requirement:r.requirement,mandatory:r.mandatory,category:r.category,sources:r.sources})):[],gapPreview:j.status==='Completed'?j.requirements.slice(0,5).map(r=>({requirement:r.requirement,flag:r.recommendation,status:'Needs human review; response and evidence not supplied'})):[],gapCount:j.status==='Completed'?j.requirements.length:0};}
+// Admit-before-parse helpers (Dec 27, 2026 audit): the free shredder used
+// to extract/chunk the uploaded document before checking the daily quota,
+// so an over-quota anonymous request still burned parser CPU. Admission now
+// happens first; when a later step fails and no job was created, the
+// admission is released (ft_release, migration 20261227180000) so a failed
+// upload or a database error does not burn the visitor's quota. Release is
+// best-effort: before that migration is applied it fails quietly and the
+// quota stays consumed, exactly as it did before.
+async function releaseAdmission(config,ipHash,kind='shred'){
+ try{await kb.rpc(config,'ft_release',{p_ip:ipHash,p_kind:kind});}catch{/* best effort, see above */}
+}
+// Read-only quota pre-check for paths whose authoritative admission happens
+// inside a later RPC (ft_bidcheck_start admits 'shred' itself, so admitting
+// here too would double-count). Reading ft_rates consumes nothing; it only
+// rejects an already-exhausted budget before any document parsing. The RPC
+// remains the authoritative check under concurrency.
+async function assertShredQuotaAvailable(config,ipHash){
+ // Best-effort pre-check only: authoritative admission is inside
+ // ft_bidcheck_start, so a read failure must not mask input validation
+ // or block a valid request.
+ try{
+ const day=new Date().toISOString().slice(0,10);
+ const [mine,shared]=await Promise.all([
+  db(config,'ft_rates?day=eq.'+day+'&kind=eq.shred&key=eq.'+encodeURIComponent(ipHash)+'&select=n'),
+  db(config,'ft_rates?day=eq.'+day+'&kind=eq.shred&key=eq.global&select=n')]);
+ if(((mine[0]&&mine[0].n)||0)>=5||((shared[0]&&shared[0].n)||0)>=25)kb.fail(429,'Free tool limit reached. Try again after the UTC daily reset or explore a trial.');
+ }catch(e){if(e&&e.status===429)throw e;}
+}
 async function prepare(p){const id=crypto.randomUUID();let bytes,extension,name;
  if(p.file){kb.exact(p.file,['name','extension','data']);extension=p.file.extension;if(!['pdf','docx'].includes(extension)||typeof p.file.data!=='string'||p.file.data.length>2800000||!/^[A-Za-z0-9+/]*={0,2}$/.test(p.file.data)||typeof p.file.name!=='string'||p.file.name.length>200)kb.fail(413,'Upload a PDF or DOCX up to 2 MB.');bytes=Buffer.from(p.file.data,'base64');if(bytes.length>2*1024*1024)kb.fail(413,'Upload a PDF or DOCX up to 2 MB.');name=p.file.name;if(name.split('.').pop().toLowerCase()!==extension)kb.fail(400,'Document extension mismatch.');
  }else{if(typeof p.text!=='string'||p.text.trim().length<40||p.text.length>doc.MAX_TEXT)kb.fail(413,'Paste 40 to '+doc.MAX_TEXT.toLocaleString('en-US')+' characters. This tool reuses the existing parser limit.');bytes=Buffer.from(p.text);extension='txt';name=p.title||'Pasted solicitation';}
@@ -128,4 +156,4 @@ async function mail(config,j,lead,report=null){if(!process.env.RESEND_API_KEY)re
  }
  return results;
 }
-module.exports={enabled,feedsEnabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError,buildWorkspaceCopy,saveToWorkspace,FREE_SHRED_ENGINE_VERSION};
+module.exports={enabled,feedsEnabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError,buildWorkspaceCopy,saveToWorkspace,releaseAdmission,assertShredQuotaAvailable,FREE_SHRED_ENGINE_VERSION};

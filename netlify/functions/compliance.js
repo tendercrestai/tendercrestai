@@ -66,6 +66,12 @@ function validateReview(changes) {
   return changes;
 }
 
+// Entitlement gate (Dec 27, 2026 audit #1): compliance shred/analyze
+// requires a plan (write); listing/reading an existing analysis is
+// read, so past_due keeps access to saved work. Unknown actions
+// default to write. The free shredder does not use this handler.
+const READ_ACTIONS = new Set(["list", "get"]);
+const entitlementMode = action => READ_ACTIONS.has(action) ? "read" : "write";
 // Injectable parsers/AI are used only by offline tests, never from request data.
 function createHandler(adapters = {}) {
   return async event => {
@@ -80,6 +86,7 @@ function createHandler(adapters = {}) {
       try { payload = JSON.parse(event.body); } catch { fail(400, "Invalid JSON."); }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail(400, "Invalid request.");
       const config = security.configuration(), { user, token } = await security.authenticate(event, config);
+      await (adapters.requireEntitlement || require("./lib/entitlement").requireEntitlement)(config, user, entitlementMode(payload.action));
       if (payload.action === "list") {
         const rows = await db(config, token, "rfp_compliance_analyses?select=id,status,created_at,documents&order=created_at.desc&limit=30");
         return reply(200, { analyses: rows });
@@ -151,7 +158,8 @@ function createHandler(adapters = {}) {
       return reply(200, await workspace(config, token, user, a.id));
     } catch (error) {
       return reply(error instanceof security.RequestError ? error.status : 503, {
-        error: error instanceof security.RequestError ? error.message : "Compliance preview is temporarily unavailable."
+        error: error instanceof security.RequestError ? error.message : "Compliance preview is temporarily unavailable.",
+        ...(error && (error.code === "subscription_required" || error.code === "subscription_past_due") ? { code: error.code, billingUrl: "/pricing" } : {})
       });
     }
   };
@@ -159,3 +167,5 @@ function createHandler(adapters = {}) {
 exports.handler = createHandler();
 exports.createHandler = createHandler;
 exports.validateReview = validateReview;
+exports.READ_ACTIONS = READ_ACTIONS;
+exports.entitlementMode = entitlementMode;

@@ -75,7 +75,7 @@ beforeEach(()=>{env={...process.env};process.env.PROPOSAL_WORKSPACE_ENABLED='tru
  S.project=async(c,u,x,roles)=>{if(x!==id)S.kb.fail(403,'Denied');if(roles&&!roles.includes(role))S.kb.fail(403,'Denied');return projectRow;};
  S.db=async()=> [projectRow];});
 afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else if(k==='kbRpc')S.kb.rpc=v;else S[k]=v;}process.env=env;});
-const run=body=>createHandler()(event(body));
+const run=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event(body));
 test('feature 1: public view returns the public model and records one open',async()=>{
  const token=share.sign(other);const r=await run({action:'view',token});assert.equal(r.statusCode,200);const v=JSON.parse(r.body).view;assert.equal(v.sections.length,1);assert.equal(v.recipientName,'Pat');assert.ok(calls.includes('proposal_share_view'));assert.ok(calls.includes('ft_admit'));
 });
@@ -268,8 +268,8 @@ test('feature 10: gaps and usage actions read org projects the caller can see',a
  S.kb.configuration=()=>({});S.kb.authenticate=async()=>({user:{id},token:'test'});S.kb.database=async()=>projects;S.rpc=async()=>{};S.db=async()=>[{project_id:projects[0].id,first_viewed_at:'2026-12-09T01:00:00Z'}];
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'gaps',orgId}));assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).gaps.length,1);
-  r=await P.createHandler()(ev({action:'usage',orgId}));assert.equal(r.statusCode,200);const u=JSON.parse(r.body);assert.equal(u.shared,1);assert.equal(u.viewed,1);assert.equal(u.wordsDrafted,7);
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'gaps',orgId}));assert.equal(r.statusCode,200);assert.equal(JSON.parse(r.body).gaps.length,1);
+  r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'usage',orgId}));assert.equal(r.statusCode,200);const u=JSON.parse(r.body);assert.equal(u.shared,1);assert.equal(u.viewed,1);assert.equal(u.wordsDrafted,7);
  }finally{S.kb.configuration=origConfig;S.kb.authenticate=origAuth;S.kb.database=origDb;S.rpc=origRpc;S.db=origSdb;}
 });
 
@@ -345,7 +345,7 @@ test('feature 3: sentenceShred action stores rows on the project and commits sen
  S.db=async(c,path)=>{if(path.startsWith('pw_members'))return [{user_id:id,role:'manager',email_opt_in:true}];if(path.startsWith('kb_memberships'))return [{user_id:id,role:'owner'}];return [];};
  S.project=async()=>projectRow;
  try{
-  const handler=P.createHandler({compliance:async()=>({statusCode:200,body:JSON.stringify({analysis:{id:analysisId,documents:[{id:'doc1',name:'RFP.pdf',segments:shredSegments()}]}})})});
+  const handler=P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,compliance:async()=>({statusCode:200,body:JSON.stringify({analysis:{id:analysisId,documents:[{id:'doc1',name:'RFP.pdf',segments:shredSegments()}]}})})});
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
   const r=await handler(ev({action:'sentenceShred',projectId:id,revision:4,evidenceEpoch:0}));
   assert.equal(r.statusCode,200);
@@ -370,7 +370,7 @@ test('feature 3: sentenceShred without a stored analysis is a 409, not a silent 
  S.project=async()=>projectRow;
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  const r=await P.createHandler()(ev({action:'sentenceShred',projectId:id,revision:4,evidenceEpoch:0}));
+  const r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'sentenceShred',projectId:id,revision:4,evidenceEpoch:0}));
   assert.equal(r.statusCode,409);
  }finally{S.rpc=savedRpc;S.project=savedProject;S.kb.rpc=savedKbRpc;S.db=savedDb;S.kb.database=savedDatabase;delete process.env.PROPOSAL_EVIDENCE_ENABLED;}
 });
@@ -470,7 +470,7 @@ test('feature 8: templateCreate builds a new draft project from a built-in templ
  const h=feature8Stubs({templateRow});
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  const r=await P.createHandler()(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:templateRow.id,title:'Acme proposal'}));
+  const r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:templateRow.id,title:'Acme proposal'}));
   assert.equal(r.statusCode,200);
   assert.equal(JSON.parse(r.body).id,'66666666-6666-4666-8666-666666666666');
   const created=h.calls.find(([n])=>n==='create');
@@ -485,14 +485,14 @@ test('feature 8: templateList returns built-ins plus the org templates, and a fo
  const h=feature8Stubs({templateRow});
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'templateList',orgId:'22222222-2222-4222-8222-222222222222'}));
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'templateList',orgId:'22222222-2222-4222-8222-222222222222'}));
   assert.equal(r.statusCode,200);
   assert.equal(JSON.parse(r.body).templates.length,1);
   assert.equal(JSON.parse(r.body).templates[0].typeLabel,'Cover');
   const foreign={...templateRow,org_id:'99999999-9999-4999-8999-999999999999'};
   const h2=feature8Stubs({templateRow:foreign});
   try{
-   r=await P.createHandler()(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:foreign.id,title:'Acme proposal'}));
+   r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'templateCreate',orgId:'22222222-2222-4222-8222-222222222222',templateId:foreign.id,title:'Acme proposal'}));
    assert.equal(r.statusCode,404);
   }finally{h2.restore();}
  }finally{h.restore();}
@@ -506,18 +506,18 @@ test('feature 8: contentBlockSave enforces the 200-entry cap and contentBlockIns
  const h=feature8Stubs({blockRow,blockCount:200});
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Extra',type:'standard-section',content:{sections:[{title:'A',text:'x'}]}}));
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Extra',type:'standard-section',content:{sections:[{title:'A',text:'x'}]}}));
   assert.equal(r.statusCode,400);
   const h2=feature8Stubs({blockRow,blockCount:0});
   try{
-   r=await P.createHandler()(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Signature',type:'signature-block',content:{sections:[{title:'Signature',text:'Best regards.'}]}}));
+   r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'contentBlockSave',orgId:'22222222-2222-4222-8222-222222222222',name:'Signature',type:'signature-block',content:{sections:[{title:'Signature',text:'Best regards.'}]}}));
    assert.equal(r.statusCode,200);
    assert.equal(JSON.parse(r.body).block.name,'Signature');
    let committed=null;
    const origKbRpc=S.kb.rpc;
    S.kb.rpc=async(c,n,args)=>{if(n==='pw_admit')return;if(n==='pw_people')return [];if(n==='pw_commit'){committed=args;return {...projectRow,revision:5,state:args.p_state,evidence_epoch:0};}throw Error('unexpected kb rpc '+n);};
    try{
-    r=await P.createHandler()(ev({action:'contentBlockInsert',projectId:id,revision:4,evidenceEpoch:0,blockId:blockRow.id}));
+    r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'contentBlockInsert',projectId:id,revision:4,evidenceEpoch:0,blockId:blockRow.id}));
     assert.equal(r.statusCode,200);
     assert.equal(committed.p_operation,'section.saved');
     assert.equal(committed.p_state.sections.length,1);
@@ -635,12 +635,12 @@ test('feature 9: approvalSubmit inserts one pending row per approver and rejects
  const h=feature9Stubs();
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA,approverB],note:'Please review.'}));
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA,approverB],note:'Please review.'}));
   assert.equal(r.statusCode,200);
   assert.equal(h.store.length,2);
   assert.ok(h.store.every(x=>x.status==='pending'&&x.submitted_revision===4&&x.note==='Please review.'));
   assert.deepEqual(h.store.map(x=>x.approver_id).sort(),[approverA,approverB].sort());
-  r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:['99999999-9999-4999-8999-999999999999']}));
+  r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:['99999999-9999-4999-8999-999999999999']}));
   assert.equal(r.statusCode,400);
  }finally{h.restore();}
 });
@@ -651,18 +651,18 @@ test('feature 9: approvalDecide lets only the named approver decide once, and ch
  const h=feature9Stubs({approvals:[mine]});
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'changes-requested',comment:''}));
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'changes-requested',comment:''}));
   assert.equal(r.statusCode,400);
-  r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
+  r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
   assert.equal(r.statusCode,200);
   assert.equal(h.store[0].status,'approved');
   assert.ok(h.store[0].decided_at);
-  r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
+  r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:mine.id,decision:'approved',comment:null}));
   assert.equal(r.statusCode,409);
   // A different approver's row is not decidable by the caller.
   const h2=feature9Stubs({approvals:[approvalRow()]});
   try{
-   r=await P.createHandler()(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:approvalRow().id,decision:'approved',comment:null}));
+   r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalDecide',projectId:id,revision:4,evidenceEpoch:0,approvalId:approvalRow().id,decision:'approved',comment:null}));
    assert.equal(r.statusCode,403);
   }finally{h2.restore();}
  }finally{h.restore();}
@@ -674,10 +674,10 @@ test('feature 9: saving a section after submission marks the pending approval ou
  const h=feature9Stubs();
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  let r=await P.createHandler()(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA]}));
+  let r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalSubmit',projectId:id,revision:4,evidenceEpoch:0,approverIds:[approverA]}));
   assert.equal(r.statusCode,200);
   assert.equal(h.store[0].status,'pending');
-  r=await P.createHandler()(ev({action:'saveSection',projectId:id,revision:4,evidenceEpoch:0,sectionId:'sec-a',sectionRevision:0,text:'We will deliver the work on time, in two phases.'}));
+  r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'saveSection',projectId:id,revision:4,evidenceEpoch:0,sectionId:'sec-a',sectionRevision:0,text:'We will deliver the work on time, in two phases.'}));
   assert.equal(r.statusCode,200);
   assert.equal(h.committed.length,1);
   assert.equal(h.store[0].status,'outdated');
@@ -695,7 +695,7 @@ test('feature 9: approvalInbox returns only the caller pending approvals with pr
  S.db=async(c,path,options)=>{if(String(path).startsWith('pw_projects?id=in.'))return [{id,title:'Fictional'}];return innerDb(c,path,options);};
  try{
   const ev=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-  const r=await P.createHandler()(ev({action:'approvalInbox',orgId:other}));
+  const r=await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({action:'approvalInbox',orgId:other}));
   assert.equal(r.statusCode,200);
   const body=JSON.parse(r.body);
   assert.equal(body.approvals.length,1);

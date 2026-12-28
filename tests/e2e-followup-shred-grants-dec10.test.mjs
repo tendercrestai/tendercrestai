@@ -208,7 +208,7 @@ test('item 17: create with a linked opportunity is a grant project, with the det
   const h = proposalsHarness();
   try {
     const detail = {item: {awardCeiling: 1500000, deadline: '2027-01-01'}};
-    const r = await proposalsHandler({grantDetail: async () => detail})(pevent({action: 'create', orgId: ORG, title: 'FHIP', company: 'Bid Lab Demo', grant: false, grantNotice: '362827', grantAgency: 'Department of Housing and Urban Development', grantAwardCeiling: null, grantDeadline: '2026-12-31'}));
+    const r = await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,grantDetail: async () => detail})(pevent({action: 'create', orgId: ORG, title: 'FHIP', company: 'Bid Lab Demo', grant: false, grantNotice: '362827', grantAgency: 'Department of Housing and Urban Development', grantAwardCeiling: null, grantDeadline: '2026-12-31'}));
     assert.equal(r.statusCode, 200, r.body);
     const state = h.created().p_state;
     assert.equal(state.grant, true, 'a linked opportunity makes a grant project even when grant is false');

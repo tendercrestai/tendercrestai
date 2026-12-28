@@ -186,7 +186,7 @@ const siteFetcher = stubSite({
   '/': {body: page('Acme Home', longText.repeat(6), ['/about'])},
   '/about': {body: page('About Acme', longText.repeat(6))},
 });
-const runImport = (body, adapters = {}) => createHandler({websiteFetch: siteFetcher, websiteLookup: lookupPublic, ...adapters})(event(body));
+const runImport = (body, adapters = {}) => createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,websiteFetch: siteFetcher, websiteLookup: lookupPublic, ...adapters})(event(body));
 
 test('websiteImport requires consent and owner/editor role before any fetch', async () => {
   let fetched = false;
@@ -255,7 +255,7 @@ test('organizations list carries the stored website for one-click import', async
     if (u.pathname === '/rest/v1/kb_memberships') return json([{org_id: ORG, role: 'owner', kb_organizations: {id: ORG, name: 'Acme', website: 'https://example.com'}}]);
     throw Error('Unexpected: ' + url);
   };
-  const r = await createHandler()(event({action: 'organizations'}));
+  const r = await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({action: 'organizations'}));
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(JSON.parse(r.body).organizations[0].kb_organizations.website, 'https://example.com');
   assert.ok(calls.some(c => c.url.includes('website')));

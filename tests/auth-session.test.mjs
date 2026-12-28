@@ -194,7 +194,7 @@ test('mode=signup shows the create-account form with plan, trial, next steps and
  const html=readFileSync(join(root,'auth.html'),'utf8');
  assert.match(html,/initialAuthView\(location\.search/);
  assert.match(html,/id="signupPlan"/);
- assert.match(html,/Your 14-day trial starts when you create your account/);
+ assert.match(html,/Your 14-day trial starts at Stripe checkout/);
  assert.match(html,/What happens next: create your account, confirm your email, then sign in to start your trial/);
  assert.match(html,/id="signupTerms" type="checkbox" required/);
  assert.match(html,/I agree to the <a href="\/terms\.html">Terms of Service<\/a> and <a href="\/privacy\.html">Privacy Policy<\/a>/);

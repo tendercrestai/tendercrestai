@@ -45,7 +45,7 @@ test("sampleCreate handler creates the sample through the create RPC (UX #6)", a
   S.rpc = async (c, name, args) => { if (name === "create") { rpcArgs = args; return createdId; } return null; };
   try {
     const ev = (body) => ({ httpMethod: "POST", headers: { authorization: "Bearer <redacted>" }, body: JSON.stringify(body) });
-    const r = await P.createHandler()(ev({ action: "sampleCreate", orgId }));
+    const r = await P.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(ev({ action: "sampleCreate", orgId }));
     assert.equal(r.statusCode, 200);
     assert.equal(JSON.parse(r.body).id, createdId);
     assert.equal(rpcArgs.p_org, orgId);

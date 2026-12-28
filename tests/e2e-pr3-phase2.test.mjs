@@ -51,10 +51,10 @@ test('#10 addSection handler routes through the proposals action',async()=>{
  S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});
  S.commit=async(c,u,old,state,op)=>{p.state=state;p.revision=old.revision+1;return {...old,state,revision:old.revision+1};};
  try{
-  const r=await proposalsHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'addSection',projectId:UID,revision:4,evidenceEpoch:0,title:'Letter of intent'})});
+  const r=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'addSection',projectId:UID,revision:4,evidenceEpoch:0,title:'Letter of intent'})});
   assert.equal(r.statusCode,200,r.body);
   assert.equal(JSON.parse(r.body).project.state.sections[0].title,'Letter of intent');
-  const dup=await proposalsHandler()({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'addSection',projectId:UID,revision:5,evidenceEpoch:0,title:'Letter of intent'})});
+  const dup=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod:'POST',headers:{authorization:'Bearer x'},body:JSON.stringify({action:'addSection',projectId:UID,revision:5,evidenceEpoch:0,title:'Letter of intent'})});
   assert.equal(dup.statusCode,400);
  }finally{for(const [k,v] of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else S[k]=v;}process.env=env;}
 });

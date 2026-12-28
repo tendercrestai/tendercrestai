@@ -199,18 +199,22 @@ test('a presented Bearer token that does not verify is rejected before any tool 
 });
 
 test('a verified Bearer token reaches the account tool through the real verification path', async () => {
-  const saved = { fetch: global.fetch };
+  const saved = { fetch: global.fetch, pat: process.env.AIRTABLE_PAT };
+  process.env.AIRTABLE_PAT = 'fixture-pat';
   global.fetch = async (url) => {
     const u = String(url);
     if (u.includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
     if (u.includes('kb_memberships')) return new Response(JSON.stringify([{ org_id: ORG_ID, role: 'owner', kb_organizations: { id: ORG_ID, name: 'Fixture Org' } }]), { status: 200 });
+    // Entitlement gate (Dec 27, 2026): active complimentary company.
+    if (u.includes('api.airtable.com')) return new Response(JSON.stringify({ records: [{ id: 'recFixture', createdTime: new Date().toISOString(), fields: { Status: 'Active', 'Complimentary Access': true, 'Calculated Tier': 'Pro ($299/mo)' } }] }), { status: 200 });
+    if (u.includes('cc_')) return new Response(JSON.stringify([]), { status: 200 });
     throw new Error('Unexpected fetch ' + u);
   };
   try {
     const { response, body } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'list_organizations', arguments: {} } }, { authorization: 'Bearer fixture-access-token' });
     assert.equal(response.statusCode, 200);
     assert.match(body.result.content[0].text, /Fixture Org/);
-  } finally { global.fetch = saved.fetch; }
+  } finally { global.fetch = saved.fetch; if (saved.pat === undefined) delete process.env.AIRTABLE_PAT; else process.env.AIRTABLE_PAT = saved.pat; }
 });
 
 test('OAuth metadata needs the signing secret and describes the endpoints when configured', async () => {

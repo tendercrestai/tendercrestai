@@ -21,10 +21,17 @@ async function resend(apiKey,payload){
 // supabase/migrations/20261114190000_ft_admit_contact_kind.sql): 20 messages
 // per IP per UTC day, 100 per day globally. The 15-minute in-memory throttle
 // stays as burst control. Returns true when admitted, false when the daily
-// cap is hit. Any other failure (migration not applied yet, Supabase
-// unreachable, service key unset) fails open to the in-memory limit only,
-// so the form keeps working; the missing-service-key case is silent because
-// that only means this deployment has no database admission configured.
+// cap is hit: a hit cap fails closed (429, no email sent). Any other
+// failure (migration not applied yet, Supabase unreachable, service key
+// unset) fails open to the in-memory limit plus Turnstile only, so a
+// database outage does not lose genuine inquiries; that trade-off is
+// deliberate for a contact form, but it must never be silent: the failure
+// status is logged (Dec 27, 2026 audit: the 'contact' kind was missing
+// from the ft_admit allowlist for weeks and this fallback hid it). A 400
+// here means the allowlist regression is back; apply
+// 20261227180000_contact_ft_admit.sql. The missing-service-key case stays
+// silent because that only means this deployment has no database
+// admission configured.
 const CONTACT_DAILY_LIMIT=20, CONTACT_DAILY_GLOBAL=100;
 async function dbAdmit(ipHash){
  let config;try{config=kb.configuration();}catch(e){return true;}
@@ -33,7 +40,7 @@ async function dbAdmit(ipHash){
   return true;
  }catch(e){
   if(e&&e.status===429)return false;
-  console.error("Contact database admission unavailable; using in-memory limit only.");
+  console.error("Contact database admission unavailable (status "+(e&&e.status||"unknown")+"); using in-memory limit only.");
   return true;
  }
 }

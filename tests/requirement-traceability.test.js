@@ -189,7 +189,7 @@ beforeEach(()=>{env={...process.env};for(const n of ['WORKSPACE','EVIDENCE','BUI
   S.members=async()=>[{user_id:id,role,orgRole}];S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});
   S.commit=async(c,u,old,state,op)=>{calls.push(op);return {...old,state,revision:old.revision+1};};S.notify=async()=>{};S.dispatch=async()=>false;});
 afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else S[k]=v;}process.env=env;});
-const run=body=>createHandler()(event({projectId:id,...body}));
+const run=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({projectId:id,...body}));
 const reqId=()=>p.state.requirements[0].id;
 
 test('evidence lookup is denied without a project role; an unreturned answer cannot be linked',async()=>{

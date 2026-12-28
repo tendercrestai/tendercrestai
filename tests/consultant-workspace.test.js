@@ -60,7 +60,7 @@ test('aggregateClientUsage tolerates missing inputs',()=>{
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
 let env,originalFetch,calls,settings;
 const event=(body,headers={authorization:'Bearer test-token'})=>({httpMethod:'POST',headers,body:JSON.stringify(body)});
-const run=body=>createHandler()(event(body));
+const run=body=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub: these tests cover handler logic, gating is covered in entitlement-gating.test.js */})(event(body));
 beforeEach(()=>{
  env={...process.env};originalFetch=global.fetch;calls=[];
  Object.assign(process.env,{PROPOSAL_WORKSPACE_ENABLED:'true',SUPABASE_URL:'https://test.invalid',SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',SUPABASE_SERVICE_ROLE_KEY:'server-only'});
@@ -127,7 +127,7 @@ test('list rejects a bad orgId',async()=>{
 });
 
 test('unauthenticated clientUsage fails before data work',async()=>{
- const r=await createHandler()({httpMethod:'POST',headers:{},body:JSON.stringify({action:'clientUsage'})});
+ const r=await createHandler({requireEntitlement:async()=>({state:'active'})})({httpMethod:'POST',headers:{},body:JSON.stringify({action:'clientUsage'})});
  assert.equal(r.statusCode,401);
  assert.equal(calls.filter(c=>c.url.includes('/rest/v1/pw_')||c.url.includes('/rest/v1/kb_')).length,0);
 });

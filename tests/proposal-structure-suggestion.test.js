@@ -172,14 +172,14 @@ const complianceAdapter=()=>async()=>({statusCode:200,body:JSON.stringify(fixtur
 const importBody={action:'import',projectId:id,revision:4,evidenceEpoch:0,analysisId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',confirmShare:true,amendment:false};
 
 test('import computes a suggestion from the shipped catalogue when reference is on',async()=>{
- const r=await createHandler({compliance:complianceAdapter()})(event(importBody));
+ const r=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,compliance:complianceAdapter()})(event(importBody));
  assert.equal(r.statusCode,200);
  assert.ok(committed);assert.equal(committed.structureSuggestion.status,'suggested');
  assert.equal(committed.structureSuggestion.patternId,'structure-template-state-local-it');
 });
 
 test('import still succeeds when the catalogue loader fails',async()=>{
- const r=await createHandler({compliance:complianceAdapter(),structureCatalogue:()=>{throw Error('catalogue unavailable');}})(event(importBody));
+ const r=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,compliance:complianceAdapter(),structureCatalogue:()=>{throw Error('catalogue unavailable');}})(event(importBody));
  assert.equal(r.statusCode,200);
  assert.ok(committed);assert.equal(committed.structureSuggestion,null);
  assert.equal(committed.requirements.length,5); // the import itself completed
@@ -187,7 +187,7 @@ test('import still succeeds when the catalogue loader fails',async()=>{
 
 test('import leaves the suggestion empty when reference is off',async()=>{
  delete process.env.PROPOSAL_REFERENCE_ENABLED;
- const r=await createHandler({compliance:complianceAdapter()})(event(importBody));
+ const r=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,compliance:complianceAdapter()})(event(importBody));
  assert.equal(r.statusCode,200);
  assert.ok(committed);assert.equal(committed.structureSuggestion,null);
 });
@@ -195,12 +195,12 @@ test('import leaves the suggestion empty when reference is off',async()=>{
 test('apply and dismiss go through the reference-guarded operation',async()=>{
  const s=importedState();s.structureSuggestion=core.structureSuggestion(s,realCatalogue());
  p.state=s;
- const applied=await createHandler()(event({action:'applyStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
+ const applied=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({action:'applyStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
  assert.equal(applied.statusCode,200);
  assert.equal(committed.structureSuggestion.status,'applied');
  assert.deepEqual(committed.sections.map(x=>x.requirementIds[0]),[reqs[0].id,reqs[4].id,reqs[2].id,reqs[1].id,reqs[3].id]);
  p.state=s;
- const dismissed=await createHandler()(event({action:'dismissStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
+ const dismissed=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({action:'dismissStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
  assert.equal(dismissed.statusCode,200);
  assert.equal(committed.structureSuggestion.status,'dismissed');
  assert.deepEqual(committed.sections,s.sections);
@@ -210,6 +210,6 @@ test('apply is refused when reference is off',async()=>{
  delete process.env.PROPOSAL_REFERENCE_ENABLED;
  const s=importedState();s.structureSuggestion=core.structureSuggestion(s,realCatalogue());
  p.state=s;
- const r=await createHandler()(event({action:'applyStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
+ const r=await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({action:'applyStructureSuggestion',projectId:id,revision:4,evidenceEpoch:0}));
  assert.equal(r.statusCode,503);
 });
