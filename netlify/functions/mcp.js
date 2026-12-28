@@ -35,7 +35,7 @@ function createHandler(adapters = {}) {
     } catch {
       return { statusCode: 200, headers: HEADERS, body: JSON.stringify(protocol.errorPayload(null, protocol.PARSE_ERROR, 'Parse error.')) };
     }
-    if (Array.isArray(message)) {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) {
       return { statusCode: 200, headers: HEADERS, body: JSON.stringify(protocol.errorPayload(null, protocol.INVALID_REQUEST, 'Batch requests are not supported.')) };
     }
     try {
