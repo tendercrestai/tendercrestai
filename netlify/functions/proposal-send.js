@@ -114,7 +114,7 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
    }catch(e){failed.push({recipientEmail:r.email,error:e&&e.message?e.message:'Send failed.'});}
   }
   return kb.reply(200,{sent,failed});
- }catch(e){return kb.reply(e.statusCode||500,{error:e.message||'Send failed.'});}
+ }catch(e){const s=e.status||e.statusCode||500;return kb.reply(s,{error:s<500?(e.message||'Send failed.'):'Send failed. Please retry.'});}
 };}
 exports.handler=createHandler();
 exports.createHandler=createHandler;

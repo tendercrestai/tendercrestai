@@ -59,15 +59,16 @@ test('an old invoice event cannot reactivate a currently canceled subscription',
   await handler(event());
   assert.equal(writes[0].records[0].fields.Status, 'Canceled');
 });
-test('missing periods, ambiguous accounts and multiple active subscriptions fail closed', async () => {
+test('missing periods and multiple active subscriptions fail closed; duplicate rows sync together', async () => {
   delete sub.items.data[0].current_period_end;
   assert.equal((await handler(event())).statusCode, 503);
   sub.items.data[0].current_period_end = 1793491200;
   settings.ambiguous = true;
-  assert.equal((await handler(event())).statusCode, 503);
+  assert.equal((await handler(event())).statusCode, 200);
+  assert.equal(writes[0].records.length, 2);
   settings.ambiguous = false; settings.multiple = true;
   assert.equal((await handler(event())).statusCode, 503);
-  assert.equal(writes.length, 0);
+  assert.equal(writes.length, 1);
 });
 test('a canceled subscription can be replaced, and delayed old events cannot cancel it', async () => {
   settings.old = true;

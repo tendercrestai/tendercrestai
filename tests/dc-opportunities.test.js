@@ -95,7 +95,7 @@ test('normalization restores the hyphenated solicitation number and strips contr
 test('search collapses the same solicitation published twice under different numbers',async()=>{
  const h=fixtureHarness(),s=h.state;
  const row=(id,close)=>({attributes:{SOLICITATIONNUMBER:id,SOLICITATIONTITLE:'MPD CANINE FOOD RFQ',AGENCY_NAME:'Metropolitan Police Department',DUE_DATE:null,ISSUANCEDATE:1763000000000,CLOSEDATE:close}});
- s.feed={features:[row('Doc856004',1797019200000),row('Doc858626',1797015600000)]};
+ s.feed={features:[row('Doc856004',Date.parse('2027-06-15T17:00:00.000Z')),row('Doc858626',Date.parse('2027-06-15T16:00:00.000Z'))]};
  try{
   const first=await D.search(h.c,h.e,{});
   assert.equal(first.items.length,1);

@@ -22,7 +22,38 @@ const PLANS = {
   price_1Ufb7QFinOspVJZ4spWD0MDw: ['Grant Plus ($49/mo)', 49200],
   price_1Ufb7RFinOspVJZ48hJdfj6j: ['Grant Pro ($99/mo)', 98400]
 };
-const EVENTS = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed', 'invoice.paid', 'invoice.payment_failed']);
+// Plan resolution falls back to lookup_key and amount+interval so
+// recreating a price in Stripe can never strand a paying customer on
+// permanent 503s (verified Dec 27, 2026: live prices match PLANS).
+const LOOKUP_PLANS = {
+  pro: ['Pro ($299/mo)', 29900], growth: ['Growth ($699/mo)', 69900],
+  enterprise: ['Enterprise ($1,299/mo)', 129900],
+  'grant-starter': ['Grant Starter ($19/mo)', 1900],
+  'grant-plus': ['Grant Plus ($49/mo)', 4900],
+  'grant-pro': ['Grant Pro ($99/mo)', 9900],
+  'grant-starter-annual': ['Grant Starter ($19/mo)', 19200],
+  'grant-plus-annual': ['Grant Plus ($49/mo)', 49200],
+  'grant-pro-annual': ['Grant Pro ($99/mo)', 98400]
+};
+const AMOUNT_PLANS = {
+  '29900:month': ['Pro ($299/mo)', 29900], '69900:month': ['Growth ($699/mo)', 69900],
+  '129900:month': ['Enterprise ($1,299/mo)', 129900],
+  '1900:month': ['Grant Starter ($19/mo)', 1900], '4900:month': ['Grant Plus ($49/mo)', 4900],
+  '9900:month': ['Grant Pro ($99/mo)', 9900],
+  '19200:year': ['Grant Starter ($19/mo)', 19200], '49200:year': ['Grant Plus ($49/mo)', 49200],
+  '98400:year': ['Grant Pro ($99/mo)', 98400]
+};
+function resolvePlan(price) {
+  if (!price) return null;
+  if (PLANS[price.id]) return PLANS[price.id];
+  const byLookup = typeof price.lookup_key === 'string' && LOOKUP_PLANS[price.lookup_key];
+  if (byLookup && price.unit_amount === byLookup[1]) return byLookup;
+  const interval = price.recurring && price.recurring.interval;
+  const byAmount = AMOUNT_PLANS[price.unit_amount + ':' + interval];
+  if (byAmount && price.currency === 'usd') return byAmount;
+  return null;
+}
+const EVENTS = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed', 'invoice.paid', 'invoice.payment_failed', 'invoice.payment_action_required']);
 const response = (statusCode, message) => ({statusCode, headers:{'Content-Type':'application/json','Cache-Control':'no-store'},body:JSON.stringify({message})});
 const id = value => typeof value === 'string' ? value : value?.id;
 function verified(body, signature, secret) {
@@ -65,7 +96,7 @@ exports.handler = async event => {
     const items=sub.items?.data||[];
     const testPlan=isTest&&sub.metadata?.tendercrest_test==='true'&&{pro:['Pro ($299/mo)',29900],growth:['Growth ($699/mo)',69900],enterprise:['Enterprise ($1,299/mo)',129900],'grant-starter':['Grant Starter ($19/mo)',1900],'grant-plus':['Grant Plus ($49/mo)',4900],'grant-pro':['Grant Pro ($99/mo)',9900],'grant-starter-annual':['Grant Starter ($19/mo)',19200],'grant-plus-annual':['Grant Plus ($49/mo)',49200],'grant-pro-annual':['Grant Pro ($99/mo)',98400]}[sub.metadata?.tendercrest_plan];
     const testPrice=items[0]?.price;const testPriceValid=testPlan&&testPrice?.currency==='usd'&&testPrice.unit_amount===testPlan[1]&&(testPrice.recurring?.interval==='month'||testPrice.recurring?.interval==='year')&&testPrice.recurring?.interval_count===1;
-    const plan=items.length===1 && items[0].quantity===1 && (isTest?(testPriceValid&&testPlan):PLANS[id(items[0].price)]);
+    const plan=items.length===1 && items[0].quantity===1 && (isTest?(testPriceValid&&testPlan):resolvePlan(items[0].price));
     if(!plan) throw new Error('Unsupported price requires review');
     const item = items[0];
     // Trial eligibility must stop at Stripe's trial_end, even when the item
@@ -85,10 +116,15 @@ exports.handler = async event => {
     const literal=value=>"'"+value.replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'";
     const formula='OR({Stripe Subscription ID}='+literal(subscriptionId)+',{Stripe Customer ID}='+literal(customerId)+',LOWER(TRIM({Billing Email}))='+literal(email)+')';
     const headers={Authorization:'Bearer '+AIRTABLE_PAT,'Content-Type':'application/json'};
-    const found=await request(ROOT+'?maxRecords=2&filterByFormula='+encodeURIComponent(formula),{headers});
-    if(!Array.isArray(found.records) || found.records.length>1) throw new Error('Ambiguous company requires review');
-    const existing=found.records[0];
-    if(existing && existing.fields['Stripe Customer ID'] && existing.fields['Stripe Customer ID']!==customerId) throw new Error('Conflicting company identity');
+    const found=await request(ROOT+'?maxRecords=10&filterByFormula='+encodeURIComponent(formula),{headers});
+    if(!Array.isArray(found.records)) throw new Error('Ambiguous company requires review');
+    // Duplicate Companies rows for one customer (legacy Make/Airtable
+    // automation created two for the Dec 2026 Grant Starter customer)
+    // must not strand billing sync on a permanent 503. Sync every
+    // matching row to the same Stripe state so no stale duplicate can
+    // keep granting access; merging/deleting rows stays a manual step.
+    const matches=found.records;
+    const existing=matches.find(r=>r.fields['Stripe Subscription ID']===subscriptionId) || matches[0];
     const previousSubscription = existing?.fields['Stripe Subscription ID'];
     if(previousSubscription && previousSubscription!==subscriptionId) {
       // An old subscription's delayed deletion must not cancel its replacement.
@@ -105,16 +141,20 @@ exports.handler = async event => {
     if(!existing) fields['Company Name']=customer.name || email;
     if(state==='Active' && paid && Number.isFinite(sub.latest_invoice?.status_transitions?.paid_at)) fields['Last Billing Date']=new Date(sub.latest_invoice.status_transitions.paid_at*1000).toISOString().slice(0,10);
     fields['Cancellation Date']=sub.canceled_at ? new Date(sub.canceled_at*1000).toISOString().slice(0,10) : null;
-    const record=existing ? {id:existing.id,fields} : {fields};
-    const body={records:[record],typecast:false};
+    const body={records:matches.length ? matches.map(r=>({id:r.id,fields})) : [{fields}],typecast:false};
     if(!existing) body.performUpsert={fieldsToMergeOn:['Stripe Subscription ID']};
     const updated=await request(ROOT,{method:'PATCH',headers,body:JSON.stringify(body)});
     if(process.env.CUSTOMER_CARE_ENABLED==='true'&&sub.metadata?.tendercrest_user_id){const kb=require('./lib/knowledge-base');const uid=sub.metadata.tendercrest_user_id;if(!kb.UUID.test(uid))throw Error('Invalid billing identity metadata');const companyId=updated.records?.[0]?.id||existing?.id;if(!companyId)throw Error('Billing record missing');await kb.rpc(kb.configuration(),'cc_bind_billing',{p_user:uid,p_company:companyId,p_customer:customerId,p_subscription:subscriptionId});}
     await require('./lib/growth-analytics').billing(sub,customer,state);
     return response(200,'Billing synchronized');
-  } catch {
+  } catch (error) {
     // Stripe retries non-2xx deliveries. Do not acknowledge failed Airtable writes.
-    console.error('Billing synchronization failed; inspect Stripe delivery and Airtable account mapping.');
+    // Log the internal reason category only (our own generic messages, no
+    // customer data or secrets) so Netlify logs distinguish unsupported
+    // price vs ambiguous/conflicting Airtable rows vs upstream failures.
+    // Dec 27, 2026: the live 503s were duplicate Companies rows for one
+    // customer tripping the ambiguous-account guard, not price mapping.
+    console.error('Billing synchronization failed:', error && error.message ? error.message : 'unknown');
     return response(503,'Billing synchronization requires retry or account review');
   }
 };
