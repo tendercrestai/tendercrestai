@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 
 const read = (path) => readFile(new URL("../" + path, import.meta.url), "utf8");
-const PLANS = ["pro", "growth", "enterprise", "grant-starter", "grant-plus", "grant-pro"];
+const PLANS = ["pro", "growth", "enterprise", "grant-starter", "grant-plus", "grant-pro", "grant-starter-annual", "grant-plus-annual", "grant-pro-annual"];
 
 async function latestDefinitions(pattern, files) {
   const found = [];
@@ -31,8 +31,8 @@ test("every plan the hub checkout offers is allowed by cc_begin_checkout and the
   const js = await read("netlify/functions/lib/customer-care.js");
   const plansLine = js.match(/const plans=\{([\s\S]*?)\};/);
   assert.ok(plansLine, "plans map in lib/customer-care.js");
-  const jsPlans = [...plansLine[1].matchAll(/'?(pro|growth|enterprise|grant-starter|grant-plus|grant-pro)'?\s*:\s*\{price:/g)].map((m) => m[1]);
-  assert.deepEqual([...jsPlans].sort(), [...PLANS].sort(), "JS plans map offers all six plans");
+  const jsPlans = [...plansLine[1].matchAll(/'?(pro|growth|enterprise|grant-starter-annual|grant-plus-annual|grant-pro-annual|grant-starter|grant-plus|grant-pro)'?\s*:\s*\{price:/g)].map((m) => m[1]);
+  assert.deepEqual([...jsPlans].sort(), [...PLANS].sort(), "JS plans map offers all nine plans");
 
   const dir = new URL("../supabase/migrations/", import.meta.url);
   const files = (await readdir(dir)).sort();
@@ -42,7 +42,7 @@ test("every plan the hub checkout offers is allowed by cc_begin_checkout and the
   assert.deepEqual(
     [...latestFunction.plans].sort(),
     [...PLANS].sort(),
-    "latest cc_begin_checkout (" + latestFunction.file + ") admits all six plans"
+    "latest cc_begin_checkout (" + latestFunction.file + ") admits all nine plans"
   );
   const constraints = await latestDefinitions(/check\(plan in \(([^)]+)\)/g, files);
   assert.ok(constraints.length >= 2, "original + grant-plans cc_checkouts plan checks exist");
@@ -50,7 +50,7 @@ test("every plan the hub checkout offers is allowed by cc_begin_checkout and the
   assert.deepEqual(
     [...latestConstraint.plans].sort(),
     [...PLANS].sort(),
-    "latest cc_checkouts plan check (" + latestConstraint.file + ") admits all six plans"
+    "latest cc_checkouts plan check (" + latestConstraint.file + ") admits all nine plans"
   );
 });
 

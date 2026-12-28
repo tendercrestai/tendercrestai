@@ -54,10 +54,13 @@ function normalize(feature) {
   return {id: id.slice(0, 200), reference: id.slice(0, 200), title: title.slice(0, 500), agency: agency.slice(0, 500), posted, deadline, url: PORTAL, provider: 'dc-pass'};
 }
 async function cached(c, key, fetcher) {
-  const rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+  // Best-effort cache (Dec 27, 2026): a cache read/write blip must not
+  // 503 a feed whose upstream is healthy.
+  let rows = [];
+  try { rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString())); } catch { /* miss */ }
   if (rows[0]) return {...rows[0].body, cached: true};
   const body = await fetcher();
-  await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body});
+  try { await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body}); } catch { /* serve the fresh fetch anyway */ }
   return {...body, cached: false};
 }
 async function fetchRows(c, event) {

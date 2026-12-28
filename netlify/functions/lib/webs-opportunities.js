@@ -92,10 +92,13 @@ function normalize(raw) {
  return {id: raw.id, reference: typeof raw.reference === 'string' && raw.reference ? raw.reference.slice(0, 200) : null, title: raw.title.slice(0, 500), agency: 'Agency not supplied', posted: null, deadline: parseCloseDate(raw.closeText), url: raw.url, provider: 'webs', description: typeof raw.description === 'string' ? raw.description.slice(0, 2000) : '', contact: typeof raw.contact === 'string' && raw.contact ? raw.contact.slice(0, 200) : null};
 }
 async function cached(c, key, fetcher) {
- const rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString()));
+ // Best-effort cache (Dec 27, 2026): a cache read/write blip must not
+ // 503 a feed whose upstream is healthy.
+ let rows = [];
+ try { rows = await F.db(c, 'ft_cache?key=eq.' + key + '&expires_at=gt.' + encodeURIComponent(new Date().toISOString())); } catch { /* miss */ }
  if (rows[0]) return {...rows[0].body, cached: true};
  const body = await fetcher();
- await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body});
+ try { await kb.rpc(c, 'ft_cache_put', {p_key: key, p_body: body}); } catch { /* serve the fresh fetch anyway */ }
  return {...body, cached: false};
 }
 async function fetchCalendarHtml(options, fatal) {
