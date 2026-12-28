@@ -19,7 +19,7 @@ beforeEach(() => {
   delete process.env.CUSTOMER_CARE_ENABLED;
   writes = [];
   records = [{ id: 'recCompany', fields: { 'Stripe Customer ID': 'cus_current', 'Stripe Subscription ID': 'sub_current' } }];
-  sub = { id: 'sub_current', customer: 'cus_current', livemode: true, status: 'past_due', items: { data: [{ quantity: 1, price: { id: 'price_1UlGDMFinOspVJZ4qM4a4I1a', lookup_key: 'grant-starter', unit_amount: 1900, currency: 'usd', recurring: { interval: 'month' } }, current_period_start: 1790812800, current_period_end: 1793491200 }] }, latest_invoice: { status: 'open' } };
+  sub = { id: 'sub_current', customer: 'cus_current', livemode: true, status: 'past_due', items: { data: [{ quantity: 1, price: { id: 'price_1UfZQtFinOspVJZ4GAFUfR9E', lookup_key: 'grant-starter', unit_amount: 1900, currency: 'usd', recurring: { interval: 'month' } }, current_period_start: 1790812800, current_period_end: 1793491200 }] }, latest_invoice: { status: 'open' } };
   global.fetch = async (url, options = {}) => {
     const route = new URL(url);
     if (route.pathname === '/v1/subscriptions/sub_current') return json(sub);
@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => { global.fetch = originalFetch; process.env = env; });
 
-test('Dec 2026 Grant Starter price syncs past_due instead of 503', async () => {
+test('Grant Starter past_due syncs instead of 503', async () => {
   const res = await handler(event('invoice.payment_failed'));
   assert.equal(res.statusCode, 200);
   assert.equal(writes[0].records[0].fields['Subscription Tier'], 'Grant Starter ($19/mo)');

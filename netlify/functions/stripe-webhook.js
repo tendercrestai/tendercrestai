@@ -20,13 +20,11 @@ const PLANS = {
   // month, so the monthly quota (1/5/15) resets on the 1st.
   price_1Ufb7KFinOspVJZ4ZIpRRDKf: ['Grant Starter ($19/mo)', 19200],
   price_1Ufb7QFinOspVJZ4spWD0MDw: ['Grant Plus ($49/mo)', 49200],
-  price_1Ufb7RFinOspVJZ48hJdfj6j: ['Grant Pro ($99/mo)', 98400],
-  // Current live Grant Starter price (Dec 2026 Payment Link): the older
-  // price above is kept for legacy subscriptions. Plan resolution below
-  // also falls back to lookup_key and amount+interval so recreating a
-  // price in Stripe can never again strand a paying customer on 503s.
-  price_1UlGDMFinOspVJZ4qM4a4I1a: ['Grant Starter ($19/mo)', 1900]
+  price_1Ufb7RFinOspVJZ48hJdfj6j: ['Grant Pro ($99/mo)', 98400]
 };
+// Plan resolution falls back to lookup_key and amount+interval so
+// recreating a price in Stripe can never strand a paying customer on
+// permanent 503s (verified Dec 27, 2026: live prices match PLANS).
 const LOOKUP_PLANS = {
   pro: ['Pro ($299/mo)', 29900], growth: ['Growth ($699/mo)', 69900],
   enterprise: ['Enterprise ($1,299/mo)', 129900],
@@ -149,9 +147,14 @@ exports.handler = async event => {
     if(process.env.CUSTOMER_CARE_ENABLED==='true'&&sub.metadata?.tendercrest_user_id){const kb=require('./lib/knowledge-base');const uid=sub.metadata.tendercrest_user_id;if(!kb.UUID.test(uid))throw Error('Invalid billing identity metadata');const companyId=updated.records?.[0]?.id||existing?.id;if(!companyId)throw Error('Billing record missing');await kb.rpc(kb.configuration(),'cc_bind_billing',{p_user:uid,p_company:companyId,p_customer:customerId,p_subscription:subscriptionId});}
     await require('./lib/growth-analytics').billing(sub,customer,state);
     return response(200,'Billing synchronized');
-  } catch {
+  } catch (error) {
     // Stripe retries non-2xx deliveries. Do not acknowledge failed Airtable writes.
-    console.error('Billing synchronization failed; inspect Stripe delivery and Airtable account mapping.');
+    // Log the internal reason category only (our own generic messages, no
+    // customer data or secrets) so Netlify logs distinguish unsupported
+    // price vs ambiguous/conflicting Airtable rows vs upstream failures.
+    // Dec 27, 2026: the live 503s were duplicate Companies rows for one
+    // customer tripping the ambiguous-account guard, not price mapping.
+    console.error('Billing synchronization failed:', error && error.message ? error.message : 'unknown');
     return response(503,'Billing synchronization requires retry or account review');
   }
 };
