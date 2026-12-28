@@ -1,5 +1,9 @@
 const crypto=require('node:crypto'),kb=require('./knowledge-base'),doc=require('./compliance-document'),ai=require('./compliance-ai');
 const enabled=()=>process.env.FREE_TOOLS_ENABLED==='true';
+// Opportunity feeds can be enabled independently of the free shredder
+// (Dec 27, 2026): OPPORTUNITY_FEEDS_ENABLED=true turns feeds on without
+// FREE_TOOLS_ENABLED; existing deployments with free tools on keep feeds.
+const feedsEnabled=()=>(module.exports.enabled||enabled)()||process.env.OPPORTUNITY_FEEDS_ENABLED==='true';
 const db=(c,p,o={})=>kb.database(c,p,{...o,service:true,fetcher:(url,options)=>fetch(url,{...options,headers:{...options.headers,Prefer:'return=representation'}})});
 function mac(value){const s=process.env.ANALYTICS_SIGNING_SECRET;if(!s||s.length<32)kb.fail(503,'Free tools are temporarily unavailable.');return crypto.createHmac('sha256',s).update('free-tools:'+value).digest('hex');}
 function ip(event){const v=event.headers?.['x-nf-client-connection-ip'];if(typeof v!=='string'||!/^[a-fA-F0-9:.]{1,100}$/.test(v))kb.fail(400,'Request could not be admitted.');return mac(new Date().toISOString().slice(0,10)+':'+v);}
@@ -124,4 +128,4 @@ async function mail(config,j,lead,report=null){if(!process.env.RESEND_API_KEY)re
  }
  return results;
 }
-module.exports={enabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError,buildWorkspaceCopy,saveToWorkspace,FREE_SHRED_ENGINE_VERSION};
+module.exports={enabled,feedsEnabled,db,mac,ip,sign,verify,job,dispatch,view,prepare,processJob,mail,resumable,isTransientProviderError,buildWorkspaceCopy,saveToWorkspace,FREE_SHRED_ENGINE_VERSION};

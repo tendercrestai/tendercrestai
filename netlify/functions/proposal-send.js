@@ -14,7 +14,7 @@
 // Resend key is set; it does not wait on PROPOSAL_EMAIL_LIVE, which
 // gates only the background reminder sweep. Resend is the existing
 // provider (from TenderCrest AI <hello@tendercrestai.com>).
-const S=require('./lib/proposal-service'),kb=S.kb,share=require('./lib/proposal-share'),core=require('./lib/proposal-core'),{unzipSync}=require('fflate');
+const S=require('./lib/proposal-service'),kb=S.kb,share=require('./lib/proposal-share'),core=require('./lib/proposal-core'),{unzipSync}=require('fflate'),{createHash}=require('node:crypto');
 const MAX_RECIPIENTS=20,MAX_SUBJECT=200,MAX_MESSAGE=10000;
 const EMAIL=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function fail(code,msg){const e=new Error(msg);e.statusCode=code;throw e;}
@@ -50,10 +50,15 @@ async function exportPdf(config,user,p){
  if(!pdf)fail(400,'The export package has no PDF to attach. Export a draft package again, then send.');
  return Buffer.from(pdf).toString('base64');
 }
-async function sendEmail(send,to,subject,text,attachment){
+// Deterministic idempotency: a retry of the same send (same project,
+// recipient, subject, body and delivery) reuses the same Resend key, so
+// the provider deduplicates instead of emailing twice. A genuinely new
+// message changes the hash and sends normally.
+function sendKey(projectId,to,subject,text,delivery){return 'pw-send-'+createHash('sha256').update([projectId,to,subject,text,delivery].join('\n')).digest('hex');}
+async function sendEmail(send,to,subject,text,attachment,idempotencyKey){
  const payload={from:'TenderCrest AI <hello@tendercrestai.com>',to:[to],subject,text};
  if(attachment)payload.attachments=[{filename:'proposal.pdf',content:attachment,content_type:'application/pdf'}];
- const r=await send('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':'pw-send-'+Date.now()+'-'+Math.random().toString(36).slice(2,10)},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+ const r=await send('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json','Idempotency-Key':idempotencyKey},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
  if(!r.ok)return null;
  const result=await r.json().catch(()=>null);
  return result&&typeof result.id==='string'?result.id:null;
@@ -103,13 +108,15 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
    try{
     const row=await S.rpc(config,'proposal_share_create',{p_org:proj.org_id,p_user:user.id,p_project:p.projectId,p_recipient_name:r.name,p_recipient_email:r.email,p_expires_at:expiresAt});
     const shareId=row.id,token=share.sign(shareId);
-    await S.rpc(config,'proposal_share_event',{p_id:shareId,p_type:'sent',p_detail:{subject,delivery:p.delivery}});
     const sendRow=await S.db(config,'proposal_sends',{method:'POST',body:{project_id:p.projectId,org_id:proj.org_id,share_id:shareId,recipient_name:r.name,recipient_email:r.email,delivery:p.delivery,subject,sign_required:r.signRequired,sign_order:r.signOrder,email_state:'Pending',created_by:user.id}});
     const id=Array.isArray(sendRow)?sendRow[0]&&sendRow[0].id:sendRow&&sendRow.id;
     const text=message+(p.delivery==='link'?'\n\nView the proposal: '+origin+'/share.html?t='+token:'\n\nThe proposal is attached as a PDF.');
-    const deliveryId=await sendEmail(send,r.email,subject,text,attachment);
+    const deliveryId=await sendEmail(send,r.email,subject,text,attachment,sendKey(p.projectId,r.email,subject,message,p.delivery));
     if(id)await S.db(config,'proposal_sends?id=eq.'+id,{method:'PATCH',body:{email_state:deliveryId?'Sent':'Failed',delivery_id:deliveryId}});
     if(!deliveryId){failed.push({recipientEmail:r.email,error:'The email provider did not accept the message.'});continue;}
+    // Record 'sent' only after the provider accepted the email: recording
+    // it before the send claimed delivery for messages that never left.
+    try{await S.rpc(config,'proposal_share_event',{p_id:shareId,p_type:'sent',p_detail:{subject,delivery:p.delivery}});}catch{/* Email already accepted; recording failure must not report a duplicate-inviting failure. */}
     sent.push({recipientEmail:r.email,shareId,link:p.delivery==='link'?origin+'/share.html?t='+token:undefined,signRequired:r.signRequired});
    }catch(e){failed.push({recipientEmail:r.email,error:e&&e.message?e.message:'Send failed.'});}
   }
@@ -119,3 +126,4 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
 exports.handler=createHandler();
 exports.createHandler=createHandler;
 exports.normalizeRecipients=normalizeRecipients;
+exports.sendKey=sendKey;

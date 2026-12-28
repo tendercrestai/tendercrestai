@@ -3,11 +3,11 @@ const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const DESTINATIONS={checkout:'/auth.html#checkout',workspace:'/workspace.html',knowledge:'/knowledge.html',compliance:'/compliance.html','rfp-upload':'/rfp-upload.html','email-draft':'/#portal'};
 export function authDestination(search=''){
  const p=new URLSearchParams(search),next=p.get('next');if(!Object.hasOwn(DESTINATIONS,next))return null;
- if(next==='checkout')return '/auth.html'+(['pro','growth','enterprise','grant-starter','grant-plus','grant-pro'].includes(p.get('plan'))?'?plan='+p.get('plan'):'')+'#checkout';const project=p.get('project'),analysis=p.get('compliance');if(next==='email-draft'&&UUID.test(analysis||''))return '/?compliance='+analysis+'#portal';return DESTINATIONS[next]+(next==='workspace'&&UUID.test(project||'')?'#'+project:'');
+ if(next==='checkout')return '/auth.html'+(['pro','growth','enterprise','grant-starter','grant-plus','grant-pro','grant-starter-annual','grant-plus-annual','grant-pro-annual'].includes(p.get('plan'))?'?plan='+p.get('plan'):'')+'#checkout';const project=p.get('project'),analysis=p.get('compliance');if(next==='email-draft'&&UUID.test(analysis||''))return '/?compliance='+analysis+'#portal';return DESTINATIONS[next]+(next==='workspace'&&UUID.test(project||'')?'#'+project:'');
 }
 export function authReturnQuery(search=''){
  const p=new URLSearchParams(search),next=p.get('next');if(!authDestination(search))return '';
- const q=new URLSearchParams({next});if(next==='checkout'&&['pro','growth','enterprise','grant-starter','grant-plus','grant-pro'].includes(p.get('plan')))q.set('plan',p.get('plan'));if(next==='workspace'&&UUID.test(p.get('project')||''))q.set('project',p.get('project'));if(next==='email-draft'&&UUID.test(p.get('compliance')||''))q.set('compliance',p.get('compliance'));return '?'+q;
+ const q=new URLSearchParams({next});if(next==='checkout'&&['pro','growth','enterprise','grant-starter','grant-plus','grant-pro','grant-starter-annual','grant-plus-annual','grant-pro-annual'].includes(p.get('plan')))q.set('plan',p.get('plan'));if(next==='workspace'&&UUID.test(p.get('project')||''))q.set('project',p.get('project'));if(next==='email-draft'&&UUID.test(p.get('compliance')||''))q.set('compliance',p.get('compliance'));return '?'+q;
 }
 // E2E audit Dec 9, finding #11: the checkout-link rewriter sends new
 // visitors to /auth.html?mode=signup, but auth.html honored only
@@ -32,6 +32,9 @@ const SIGNUP_PLANS={
  'grant-starter':{name:'Grant Starter',price:'$19/month',allowance:'1 grant'},
  'grant-plus':{name:'Grant Plus',price:'$49/month',allowance:'5 grants'},
  'grant-pro':{name:'Grant Pro',price:'$99/month',allowance:'15 grants'},
+ 'grant-starter-annual':{name:'Grant Starter annual',price:'$192/year',allowance:'1 grant'},
+ 'grant-plus-annual':{name:'Grant Plus annual',price:'$492/year',allowance:'5 grants'},
+ 'grant-pro-annual':{name:'Grant Pro annual',price:'$984/year',allowance:'15 grants'},
 };
 export function signupPlan(search=''){
  const id=new URLSearchParams(search).get('plan');

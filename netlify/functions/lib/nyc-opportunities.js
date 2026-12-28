@@ -117,12 +117,12 @@ function select(columns, detail = false) {
 }
 function solicitationWhere(c) {return c.section+" = 'Procurement' AND "+c.noticeType+" = 'Solicitation'";}
 async function snapshot(config,event) {
- const rows=await F.db(config,'ft_cache?key=eq.'+encodeURIComponent(SNAPSHOT_KEY)+'&expires_at=gt.'+encodeURIComponent(new Date().toISOString()));
+ let rows=[];try{rows=await F.db(config,'ft_cache?key=eq.'+encodeURIComponent(SNAPSHOT_KEY)+'&expires_at=gt.'+encodeURIComponent(new Date().toISOString()));}catch{/* Cache-read blip: fetch fresh below. */}
  const saved=rows[0]?.body;
  const age=saved?Date.now()-Date.parse(saved.checkedAt):Infinity;
  const usable=!!saved&&Array.isArray(saved.records)&&age>=0&&age<24*HOUR;
  if(usable&&age<HOUR)return {...saved,cached:true,stale:false};
- const claimed=await kb.rpc(config,'ft_nyc_claim',{});
+ let claimed;try{claimed=await kb.rpc(config,'ft_nyc_claim',{});}catch{if(usable)return {...saved,cached:true,stale:true};throw Object.assign(new Error('NYC notices are refreshing. Please retry in a few minutes or visit City Record Online.'),{status:503,transient:true});}
  if(!claimed){if(usable)return {...saved,cached:true,stale:true};transient('NYC notices are refreshing. Please retry in a few minutes or visit City Record Online.');}
  try {
   const m=schema(await upstream(config,event,'/api/views/'+DATASET+'.json')),c=m.columns;
@@ -133,12 +133,12 @@ async function snapshot(config,event) {
   if(!Array.isArray(records)||records.length>1000)invalidSource('NYC notice coverage needs review before this snapshot can be displayed. Visit City Record Online.');
   if(records.length&&records.every(row=>!normalize(row)))invalidSource('NYC notice fields or types need review. No notices are implied.');
   const body={records,checkedAt:new Date().toISOString(),sourceUpdatedAt:m.sourceUpdatedAt,license:m.license,publisher:m.publisher,dataset:SOURCE};
-  await kb.rpc(config,'ft_nyc_store',{p_body:body});
+  try{await kb.rpc(config,'ft_nyc_store',{p_body:body});}catch{/* Best-effort cache: serve the fresh snapshot anyway. */}
   return {...body,cached:false,stale:false};
  }catch(error){
   // Only evidence that the source is no longer valid may invalidate good data.
   // Caller validation, quota and internal/database failures must not erase it.
-  if(error.invalidSource){if(saved)await F.db(config,'ft_cache?key=eq.'+encodeURIComponent(SNAPSHOT_KEY),{method:'DELETE'});throw error;}
+  if(error.invalidSource){if(saved)try{await F.db(config,'ft_cache?key=eq.'+encodeURIComponent(SNAPSHOT_KEY),{method:'DELETE'});}catch{/* best-effort invalidation */}throw error;}
   if(usable&&(error.transient||error.status>=500))return {...saved,cached:true,stale:true};
   throw error;
  }
