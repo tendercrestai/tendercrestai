@@ -216,7 +216,7 @@ const PROFILE = {name: "Harborview Community Development", services: "affordable
 
 let original18, env18, p18, role18, orgRole18;
 const event18 = (body) => ({httpMethod: "POST", headers: {authorization: "Bearer test"}, body: JSON.stringify(body)});
-const run18 = (body) => createHandler()(event18({projectId: PID, ...body}));
+const run18 = (body) => createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event18({projectId: PID, ...body}));
 
 beforeEach(() => {
   env18 = {...process.env};
@@ -336,7 +336,7 @@ afterEach(() => {
 });
 
 test("item 14 (server): deleting an owned analysis removes its requirements then the analysis", async () => {
-  const r = await complianceHandler()({httpMethod: "POST", headers: {authorization: "Bearer test"}, body: JSON.stringify({action: "delete", analysisId: ANALYSIS})});
+  const r = await complianceHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod: "POST", headers: {authorization: "Bearer test"}, body: JSON.stringify({action: "delete", analysisId: ANALYSIS})});
   assert.equal(r.statusCode, 200);
   assert.deepEqual(JSON.parse(r.body), {deleted: true});
   assert.deepEqual(deleteCalls, ["requirements", "analyses"]);
@@ -344,7 +344,7 @@ test("item 14 (server): deleting an owned analysis removes its requirements then
 
 test("item 14 (server): deleting someone else's analysis 404s and deletes nothing", async () => {
   foreignAnalysis = true;
-  const r = await complianceHandler()({httpMethod: "POST", headers: {authorization: "Bearer test"}, body: JSON.stringify({action: "delete", analysisId: ANALYSIS})});
+  const r = await complianceHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})({httpMethod: "POST", headers: {authorization: "Bearer test"}, body: JSON.stringify({action: "delete", analysisId: ANALYSIS})});
   assert.equal(r.statusCode, 404);
   assert.deepEqual(deleteCalls, []);
 });

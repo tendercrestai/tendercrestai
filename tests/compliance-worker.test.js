@@ -225,3 +225,34 @@ test('sweep dispatches a stalled paid analysis through the compliance dispatcher
   assert.deepEqual(summary.pw, { found: 0, redispatched: 0, failed: 0 });
   assert.deepEqual(summary.ft, { found: 0, redispatched: 0, failed: 0 });
 });
+
+test('grant prompt flag survives background continuation and redispatch', async () => {
+  // Dec 27, 2026 audit: chunks continued server-side lost the NOFO-tuned
+  // grant prompt because the worker called analyzeChunk with no options
+  // and the redispatch payload carried only the id.
+  const seenOptions = [], seenDispatch = [];
+  const result = await W.processAnalysis(config(), ID, {
+    grant: true,
+    analyzeChunk: async (chunk, documents, fetcher, options) => {
+      seenOptions.push(options);
+      return { requirements: [{ requirement: 'Fictional requirement.' }], facts: [] };
+    },
+    dispatch: async (id, grant) => { seenDispatch.push([id, grant]); return true; },
+  });
+  assert.equal(result.advanced, 3);
+  assert.deepEqual(seenOptions, [{ grant: true }, { grant: true }, { grant: true }]);
+  assert.deepEqual(seenDispatch, [[ID, true]]);
+});
+
+test('without a grant flag the worker keeps the RFP prompt', async () => {
+  const seenOptions = [], seenDispatch = [];
+  await W.processAnalysis(config(), ID, {
+    analyzeChunk: async (chunk, documents, fetcher, options) => {
+      seenOptions.push(options);
+      return { requirements: [{ requirement: 'Fictional requirement.' }], facts: [] };
+    },
+    dispatch: async (id, grant) => { seenDispatch.push([id, grant]); return true; },
+  });
+  assert.deepEqual(seenOptions, [{ grant: false }, { grant: false }, { grant: false }]);
+  assert.deepEqual(seenDispatch, [[ID, false]]);
+});

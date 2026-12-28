@@ -159,7 +159,7 @@ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:
 
 let env,originalFetch,originalS,role,orgRole,p,calls;
 const pevent=body=>({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
-const prun=body=>proposalsHandler()(pevent({projectId:PID,...body}));
+const prun=body=>proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub: these tests cover handler logic, gating is covered in entitlement-gating.test.js */})(pevent({projectId:PID,...body}));
 
 function sampleProjectState(){
  const s=core.initial('Fictional','Fictional');
@@ -243,7 +243,7 @@ test('insertLibraryAnswer stamps sample on the mapping',async()=>{
 
 test('send wizard preview reports the sample block and send refuses it',async()=>{
  process.env.RESEND_API_KEY='test-only';
- const run=body=>sendHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({projectId:PID,...body})});
+ const run=body=>sendHandler({requireEntitlement:async()=>({state:'active'})})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({projectId:PID,...body})});
  let r=await run({action:'preview'});
  assert.equal(r.statusCode,200,r.body);
  const preview=JSON.parse(r.body);
@@ -262,7 +262,7 @@ test('send wizard preview reports the sample block and send refuses it',async()=
 test('bare share-link creation refuses sample-derived drafts',async()=>{
  process.env.ANALYTICS_SIGNING_SECRET='x'.repeat(32);
  const {createHandler:shareHandler}=require('../netlify/functions/proposal-share');
- const run=body=>shareHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({projectId:PID,...body})});
+ const run=body=>shareHandler({requireEntitlement:async()=>({state:'active'})})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({projectId:PID,...body})});
  S.rpc=async(c,n,args)=>{calls.push(n);if(n==='proposal_share_create')return {id:'55555555-5555-4555-8555-555555555555',recipient_name:'Buyer',recipient_email:'buyer@example.com',expires_at:null,created_at:'2026-12-10T00:00:00Z'};return PID;};
  let r=await run({action:'create',recipientName:'Buyer',recipientEmail:'buyer@example.com'});
  assert.equal(r.statusCode,409);
@@ -316,7 +316,7 @@ test('knowledge sampleLoad uploads, embeds and inserts the five documents and fi
   if(u.pathname.startsWith('/rest/v1/kb_documents')||u.pathname.startsWith('/rest/v1/kb_answers')){seen.selects.push(u.pathname+u.search);return json([]);}
   throw Error('Unexpected test network request: '+u.hostname+u.pathname);
  };
- const r=await knowledgeHandler({embed:async inputs=>inputs.map(()=>vec())})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({action:'sampleLoad',orgId:ORG})});
+ const r=await knowledgeHandler({requireEntitlement:async()=>({state:'active'}),embed:async inputs=>inputs.map(()=>vec())})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify({action:'sampleLoad',orgId:ORG})});
  assert.equal(r.statusCode,200,r.body);
  const load=seen.rpc.find(x=>x.name==='kb_sample_load');
  assert.ok(load,'kb_sample_load was called');
@@ -355,7 +355,7 @@ test('knowledge sampleLoad requires an owner/editor and sampleRemove deletes sto
   if(u.pathname.startsWith('/storage/v1/object/')){if(options.method==='DELETE')deletes.push(url);return new Response('{}',{status:200,headers:{'Content-Type':'application/json'}});}
   throw Error('Unexpected test network request: '+u.hostname+u.pathname);
  };
- const run=(body,adapters)=>knowledgeHandler(adapters)({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ const run=(body,adapters)=>knowledgeHandler({requireEntitlement:async()=>({state:'active'}),...(adapters||{})})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
  let r=await run({action:'sampleLoad',orgId:ORG},{embed:async inputs=>inputs.map(()=>vec())});
  assert.equal(r.statusCode,403,'viewers cannot load the sample library');
  roleName='owner';
@@ -379,7 +379,7 @@ test('knowledge list and library selects carry the sample flag',async()=>{
   if(u.pathname.startsWith('/rest/v1/')){selects.push(u.pathname+u.search);return json([]);}
   throw Error('Unexpected test network request: '+u.hostname+u.pathname);
  };
- const run=body=>knowledgeHandler()({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
+ const run=body=>knowledgeHandler({requireEntitlement:async()=>({state:'active'})})({httpMethod:'POST',headers:{authorization:'Bearer <redacted>'},body:JSON.stringify(body)});
  let r=await run({action:'list',orgId:ORG});
  assert.equal(r.statusCode,200,r.body);
  assert.ok(selects.some(s=>s.includes('kb_documents')&&s.includes('is_sample')));

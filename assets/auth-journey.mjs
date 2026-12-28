@@ -1,13 +1,38 @@
 import {clearStoredSessions,hasStoredSession} from './site-session.mjs';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const DESTINATIONS={checkout:'/auth.html#checkout',workspace:'/workspace.html',knowledge:'/knowledge.html',compliance:'/compliance.html','rfp-upload':'/rfp-upload.html','email-draft':'/#portal'};
-export function authDestination(search=''){
- const p=new URLSearchParams(search),next=p.get('next');if(!Object.hasOwn(DESTINATIONS,next))return null;
- if(next==='checkout')return '/auth.html'+(['pro','growth','enterprise','grant-starter','grant-plus','grant-pro','grant-starter-annual','grant-plus-annual','grant-pro-annual'].includes(p.get('plan'))?'?plan='+p.get('plan'):'')+'#checkout';const project=p.get('project'),analysis=p.get('compliance');if(next==='email-draft'&&UUID.test(analysis||''))return '/?compliance='+analysis+'#portal';return DESTINATIONS[next]+(next==='workspace'&&UUID.test(project||'')?'#'+project:'');
+// Selected-plan preservation (Dec 27, 2026 audit): the plan clicked on
+// pricing used to survive only in the query string of one redirect chain.
+// It is now also kept in sessionStorage for this tab, and every read is
+// validated against the nine checkout plan ids, so a stored or crafted
+// value can never preselect anything else.
+export const PLAN_IDS=['pro','growth','enterprise','grant-starter','grant-plus','grant-pro','grant-starter-annual','grant-plus-annual','grant-pro-annual'];
+export const SELECTED_PLAN_KEY='tc-selected-plan';
+export function validPlanId(id){return PLAN_IDS.includes(id)?id:null;}
+function storedPlanId(storage){
+ try{const area=storage||globalThis.sessionStorage;return validPlanId(area&&area.getItem(SELECTED_PLAN_KEY));}catch{return null;}
 }
-export function authReturnQuery(search=''){
- const p=new URLSearchParams(search),next=p.get('next');if(!authDestination(search))return '';
- const q=new URLSearchParams({next});if(next==='checkout'&&['pro','growth','enterprise','grant-starter','grant-plus','grant-pro','grant-starter-annual','grant-plus-annual','grant-pro-annual'].includes(p.get('plan')))q.set('plan',p.get('plan'));if(next==='workspace'&&UUID.test(p.get('project')||''))q.set('project',p.get('project'));if(next==='email-draft'&&UUID.test(p.get('compliance')||''))q.set('compliance',p.get('compliance'));return '?'+q;
+export function rememberSelectedPlan(search='',storage){
+ const id=validPlanId(new URLSearchParams(search).get('plan'));
+ if(id){try{(storage||globalThis.sessionStorage)?.setItem(SELECTED_PLAN_KEY,id);}catch{}}
+ return id||storedPlanId(storage);
+}
+export function selectedPlanId(search='',storage){
+ return validPlanId(new URLSearchParams(search).get('plan'))||storedPlanId(storage);
+}
+export function authDestination(search='',storage){
+ const p=new URLSearchParams(search),next=p.get('next');if(!Object.hasOwn(DESTINATIONS,next))return null;
+ if(next==='checkout'){const plan=selectedPlanId(search,storage);return '/auth.html'+(plan?'?plan='+plan:'')+'#checkout';}const project=p.get('project'),analysis=p.get('compliance');if(next==='email-draft'&&UUID.test(analysis||''))return '/?compliance='+analysis+'#portal';return DESTINATIONS[next]+(next==='workspace'&&UUID.test(project||'')?'#'+project:'');
+}
+export function authReturnQuery(search='',storage){
+ const p=new URLSearchParams(search),next=p.get('next');
+ if(!authDestination(search,storage)){
+  // A signup link that carried only a plan (no next) still returns to
+  // checkout after email confirmation, instead of dropping the plan.
+  const plan=selectedPlanId(search,storage);
+  return plan?'?next=checkout&plan='+plan:'';
+ }
+ const q=new URLSearchParams({next});if(next==='checkout'){const plan=selectedPlanId(search,storage);if(plan)q.set('plan',plan);}if(next==='workspace'&&UUID.test(p.get('project')||''))q.set('project',p.get('project'));if(next==='email-draft'&&UUID.test(p.get('compliance')||''))q.set('compliance',p.get('compliance'));return '?'+q;
 }
 // E2E audit Dec 9, finding #11: the checkout-link rewriter sends new
 // visitors to /auth.html?mode=signup, but auth.html honored only
@@ -36,8 +61,8 @@ const SIGNUP_PLANS={
  'grant-plus-annual':{name:'Grant Plus annual',price:'$492/year',allowance:'5 grants'},
  'grant-pro-annual':{name:'Grant Pro annual',price:'$984/year',allowance:'15 grants'},
 };
-export function signupPlan(search=''){
- const id=new URLSearchParams(search).get('plan');
+export function signupPlan(search='',storage){
+ const id=selectedPlanId(search,storage);
  if(!Object.hasOwn(SIGNUP_PLANS,id))return null;
  return {id,...SIGNUP_PLANS[id]};
 }

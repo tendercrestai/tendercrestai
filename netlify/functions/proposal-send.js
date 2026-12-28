@@ -63,18 +63,44 @@ async function sendEmail(send,to,subject,text,attachment,idempotencyKey){
  const result=await r.json().catch(()=>null);
  return result&&typeof result.id==='string'?result.id:null;
 }
+// Send abuse limits (Dec 27, 2026 audit #3): per-instance buckets in
+// the lib/rate-limit.js pattern, keyed by user and organization and
+// weighted by recipient count, so 20-recipient calls cannot loop
+// unbounded from the hello@ domain. Defense in depth, not a hard
+// global limit: a cold start wipes buckets; a DB-backed limiter is
+// the follow-up if abuse becomes real.
+const SEND_LIMITS={userLimit:200,orgLimit:400,windowMs:3600000};
+const sendBuckets=new Map();
+function admitSend(userId,orgId,count,limits=SEND_LIMITS,now=Date.now()){
+ const entries=[['user:'+userId,limits.userLimit],['org:'+orgId,limits.orgLimit]].map(([key,limit])=>{
+  let bucket=sendBuckets.get(key);
+  if(!bucket||now-bucket.start>=limits.windowMs)bucket={start:now,count:0};
+  return [key,limit,bucket];
+ });
+ if(entries.some(([,limit,bucket])=>bucket.count+count>limit))fail(429,'Send limit reached for this hour. Wait before sending more proposal email.');
+ for(const [key,,bucket] of entries){bucket.count+=count;sendBuckets.set(key,bucket);}
+ if(sendBuckets.size>10000)for(const [k,b] of sendBuckets)if(now-b.start>=limits.windowMs)sendBuckets.delete(k);
+}
+function resetSendRateLimit(){sendBuckets.clear();}
+// Final sign-off state, mirroring the final-export check in
+// proposals.js: approval counts only for the exact current content.
+function finalApproved(proj){return Boolean(proj.state&&proj.state.finalApproval&&proj.state.finalApproval.contentHash===core.contentHash(proj.state));}
 function createHandler(adapters={}){const send=adapters.send||fetch;return async event=>{
  try{
   const config=kb.configuration(),p=kb.parse(event);
   const {user}=await kb.authenticate(event,config);
   if(p.action!=='preview'&&p.action!=='send')return kb.reply(400,'Unknown send action.');
+  S.enabled();
+  // Entitlement gate (audit #1): preview reads existing work, send is
+  // write, so past_due/none accounts cannot email proposals.
+  await (adapters.requireEntitlement||require('./lib/entitlement').requireEntitlement)(config,user,p.action==='send'?'write':'read');
   kb.exact(p,['action','projectId',...(p.action==='send'?['recipients','subject','message','delivery','expiresAt']:[])]);
   const proj=await S.project(config,{id:user.id},p.projectId,['manager','author']);
   if(p.action==='preview'){
    const totals=core.pricingTotals(core.pricingState(proj.state),null);
    const jobs=await S.db(config,'pw_jobs?project_id=eq.'+p.projectId+'&kind=eq.export&revision=eq.'+proj.revision+'&evidence_epoch=eq.'+proj.evidence_epoch+'&status=eq.Completed&select=id&limit=1');
    const sampleBlockers=core.sampleBlockers(proj.state);
-   return kb.reply(200,{pricingTotals:totals,exportAvailable:jobs.length>0,verified:true,sampleBlocked:sampleBlockers.length>0,sampleBlockers});
+   return kb.reply(200,{pricingTotals:totals,exportAvailable:jobs.length>0,verified:true,sampleBlocked:sampleBlockers.length>0,sampleBlockers,finalApproved:finalApproved(proj)});
   }
   // Preview sends nothing, so it never needs the email provider key:
   // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
@@ -97,10 +123,13 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
   if(p.delivery!=='link'&&p.delivery!=='attachment')fail(400,'Delivery is a share link or a PDF attachment.');
   const origin=process.env.PROPOSAL_PUBLIC_ORIGIN;
   if(p.delivery==='link'&&(!origin||!/^https:\/\/(?:www\.tendercrestai\.com|[a-z0-9-]+\.netlify\.app)$/.test(origin)))fail(503,'The public site address is not configured, so a share link cannot be sent.');
-  // Expiry follows the share-create rules: a future date within one year,
-  // or empty for no expiry.
-  let expiresAt=null;
-  if(p.expiresAt){const t=Date.parse(p.expiresAt);if(Number.isNaN(t)||t<=Date.now()||t>Date.now()+365*86400000)fail(400,'Expiry must be a future date within one year.');expiresAt=new Date(t).toISOString();}
+  // Expiry follows the share-create rules: a future date within one
+  // year, or blank for the 30-day default (audit #11).
+  const expiresAt=share.resolveExpiresAt(p.expiresAt);
+  // Final-approval gate (audit #3): only a signed-off proposal may be
+  // emailed to buyers; drafts stay in the workspace/share preview.
+  if(!finalApproved(proj))fail(409,'Obtain final sign-off for the current proposal content before sending it to recipients.');
+  admitSend(user.id,proj.org_id,recipients.length,adapters.rateLimit||SEND_LIMITS);
   let attachment=null;
   if(p.delivery==='attachment')attachment=await exportPdf(config,user,proj);
   const sent=[],failed=[];
@@ -121,9 +150,13 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
    }catch(e){failed.push({recipientEmail:r.email,error:e&&e.message?e.message:'Send failed.'});}
   }
   return kb.reply(200,{sent,failed});
- }catch(e){const s=e.status||e.statusCode||500;return kb.reply(s,{error:s<500?(e.message||'Send failed.'):'Send failed. Please retry.'});}
+ }catch(e){const s=e.status||e.statusCode||500;return kb.reply(s,{error:s<500?(e.message||'Send failed.'):'Send failed. Please retry.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
 };}
 exports.handler=createHandler();
 exports.createHandler=createHandler;
 exports.normalizeRecipients=normalizeRecipients;
 exports.sendKey=sendKey;
+exports.admitSend=admitSend;
+exports.resetSendRateLimit=resetSendRateLimit;
+exports.SEND_LIMITS=SEND_LIMITS;
+exports.finalApproved=finalApproved;

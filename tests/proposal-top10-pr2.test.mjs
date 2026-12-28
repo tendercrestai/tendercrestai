@@ -108,7 +108,7 @@ const sendHandler=require('../netlify/functions/proposal-send');
 const shareHandler=require('../netlify/functions/proposal-share');
 const sendProjectId='11111111-1111-4111-8111-111111111111',sendOrgId='22222222-2222-4222-8222-222222222222';
 let sendOrig,sendEnv,sendCalls,sendEmails,sendJobs,sendQueries,sendRole;
-function sendProject(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];return {id:sendProjectId,revision:4,org_id:sendOrgId,state:s,evidence_epoch:0};}
+function sendProject(){const s=core.initial('Fictional','Fictional');s.sections=[{id:'sec-a',title:'Introduction',text:'We will deliver the work on time.',revision:0,status:'draft',claims:[],unverified:false}];s.finalApproval={actor:'11111111-1111-4111-8111-111111111111',reason:'Approved',contentHash:core.contentHash(s),evidenceEpoch:0,createdAt:'2026-12-09T00:00:00Z'};return {id:sendProjectId,revision:4,org_id:sendOrgId,state:s,evidence_epoch:0};}
 beforeEach(()=>{
  sendEnv={...process.env};
  process.env.PROPOSAL_WORKSPACE_ENABLED='true';
@@ -144,7 +144,7 @@ afterEach(()=>{
 const sendEvent=body=>({httpMethod:'POST',headers:{authorization:'Bearer test'},body:JSON.stringify(body)});
 const fakeSend=async(url,opts)=>{sendEmails.push(JSON.parse(opts.body));return {ok:true,json:async()=>({id:'resend-1'})};};
 test('feature 4: send by link creates a share, records a sent event and a send row, and emails the link',async()=>{
- const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com',signRequired:true,signOrder:0}],subject:'Our proposal',message:'Please review.',delivery:'link',expiresAt:''}));
+ const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com',signRequired:true,signOrder:0}],subject:'Our proposal',message:'Please review.',delivery:'link',expiresAt:''}));
  assert.equal(r.statusCode,200);
  const body=JSON.parse(r.body);
  assert.equal(body.sent.length,1);
@@ -166,20 +166,20 @@ test('feature 4: send validates recipients, subject and message before creating 
   {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'',message:'M',delivery:'link',expiresAt:''},
   {action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'pigeon',expiresAt:''},
  ]){
-  const r=await sendHandler.createHandler({send:fakeSend})(sendEvent(body));
+  const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent(body));
   assert.equal(r.statusCode,400);
  }
  assert.equal(sendCalls.length,0);
  assert.equal(sendEmails.length,0);
 });
 test('feature 4: attachment delivery fails clearly when no current export exists',async()=>{
- const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
+ const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
  assert.equal(r.statusCode,400);
  assert.match(JSON.parse(r.body).error,/Export a draft package/);
  assert.equal(sendEmails.length,0);
 });
 test('feature 4: preview returns pricing totals and export availability',async()=>{
- const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'preview',projectId:sendProjectId}));
  assert.equal(r.statusCode,200);
  const body=JSON.parse(r.body);
  assert.equal(body.verified,true);
@@ -193,7 +193,7 @@ test('feature 4 fix: preview checks export availability through completed export
  // now asks pw_jobs for a completed export job of the current revision
  // and evidence epoch.
  sendJobs=[{id:'88888888-8888-4888-8888-888888888888'}];
- const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'preview',projectId:sendProjectId}));
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).exportAvailable,true);
  const query=sendQueries.find(q=>q.startsWith('pw_jobs'));
@@ -211,7 +211,7 @@ test('feature 4 fix: attachment delivery resolves the export file from the compl
  let signedId=null;
  S.signedFile=async(c,u,p,id)=>{signedId=id;throw Error('signed stub');};
  try{
-  const r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
+  const r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'attachment',expiresAt:''}));
   assert.equal(r.statusCode,400);
   assert.equal(JSON.parse(r.body).error,'signed stub');
   assert.equal(signedId,'88888888-8888-4888-8888-888888888888');
@@ -229,9 +229,9 @@ test('feature 4 fix: preview needs no Resend key, but send still does',async()=>
  // gating it on RESEND_API_KEY made Step 3 to Step 4 fail with a 503
  // whenever the key was unset, even though nothing is sent yet.
  delete process.env.RESEND_API_KEY;
- let r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'preview',projectId:sendProjectId}));
+ let r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'preview',projectId:sendProjectId}));
  assert.equal(r.statusCode,200);
- r=await sendHandler.createHandler({send:fakeSend})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'link',expiresAt:''}));
+ r=await sendHandler.createHandler({send:fakeSend,requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'send',projectId:sendProjectId,recipients:[{name:'Pat',email:'pat@example.com'}],subject:'S',message:'M',delivery:'link',expiresAt:''}));
  assert.equal(r.statusCode,503);
  assert.match(JSON.parse(r.body).error,/Email sending is not configured/);
  assert.equal(sendEmails.length,0);
@@ -254,23 +254,23 @@ test('feature 4: signing enforces order, refuses a second signature, and needs a
  let earlier=[{share_id:'11111111-1111-4111-8111-111111111111',recipient_name:'First'}];
  let earlierSignEvents=[],priorSigns=[];
  S.db=async(c,q)=>{if(q.includes('proposal_sends?share_id'))return sends;if(q.includes('proposal_sends?project_id'))return earlier;if(q.includes('proposal_share_events'))return q.includes('share_id=in.(')?earlierSignEvents:priorSigns;return [];};
- let r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ let r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
  assert.equal(r.statusCode,409);
  assert.match(JSON.parse(r.body).error,/earlier signers/);
  // Case 2: earlier signer signed -> 200, and the sign event is recorded.
  earlierSignEvents=[{share_id:'11111111-1111-4111-8111-111111111111'}];
- r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).signed,true);
  assert.ok(sendCalls.includes('proposal_share_event'));
  // Case 3: already signed -> 409.
  priorSigns=[{share_id:'44444444-4444-4444-8444-444444444444'}];
- r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
  assert.equal(r.statusCode,409);
  // Case 4: no signature request on the link -> 400.
  sends=[{id:'s2',project_id:sendProjectId,sign_required:false,sign_order:0}];
  priorSigns=[];
- r=await shareHandler.createHandler()(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'event',token,type:'sign',signerName:'Pat'}));
  assert.equal(r.statusCode,400);
 });
 test('feature 4: hub shows signed status from sign events',()=>{
@@ -455,16 +455,16 @@ test('feature 6: follow-up settings save, and re-enabling a capped schedule rese
   if(opts&&opts.method==='PATCH'){patched=opts.body;return [{...current,...opts.body}];}
   return [];
  };
- let r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ let r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
  assert.equal(r.statusCode,200);
  const body=JSON.parse(r.body);
  assert.equal(body.reEnabled,true);
  assert.equal(patched.sent_count,0);
  assert.equal(patched.frequency,'daily');
  assert.ok(Date.parse(patched.next_run_at)>Date.now());
- r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'monthly',subject:'S',body:'B',enabled:true}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'monthly',subject:'S',body:'B',enabled:true}));
  assert.equal(r.statusCode,400);
- r=await shareHandler.createHandler()(sendEvent({action:'followups',projectId:sendProjectId}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followups',projectId:sendProjectId}));
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).followups.length,1);
 });
@@ -480,7 +480,7 @@ test('feature 6 fix: changing the frequency while the schedule stays on recomput
   return [];
  };
  const before=Date.now();
- let r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ let r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
  assert.equal(r.statusCode,200);
  assert.equal(JSON.parse(r.body).reEnabled,false);
  assert.equal(patched.frequency,'daily');
@@ -488,14 +488,14 @@ test('feature 6 fix: changing the frequency while the schedule stays on recomput
  assert.ok(Date.parse(patched.next_run_at)<before+2*86400000);
  assert.equal(patched.sent_count,undefined);
  // Switching to Never clears the next run.
- r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'never',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'never',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
  assert.equal(r.statusCode,200);
  assert.equal(patched.next_run_at,null);
  // Re-saving the same frequency leaves the next run alone, so an
  // unrelated edit does not reset the cadence.
  current={...current,frequency:'daily',next_run_at:'2026-12-10T12:00:00Z'};
  patched=null;
- r=await shareHandler.createHandler()(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
+ r=await shareHandler.createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(sendEvent({action:'followup',projectId:sendProjectId,shareId:followShareId,frequency:'daily',subject:'Checking in',body:'Hi Pat, any news?',enabled:true}));
  assert.equal(r.statusCode,200);
  assert.equal('next_run_at' in patched,false);
 });

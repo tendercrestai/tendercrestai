@@ -5,7 +5,7 @@ const {createHandler}=require('../netlify/functions/knowledge');
 const USER='11111111-1111-4111-8111-111111111111',ORG='22222222-2222-4222-8222-222222222222',TARGET='33333333-3333-4333-8333-333333333333';
 let oldEnv,oldFetch,calls,settings;
 const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
-const run=(p,adapters,headers={authorization:'Bearer verified-fixture'})=>createHandler(adapters)({httpMethod:'POST',headers,body:JSON.stringify(p)});
+const run=(p,adapters,headers={authorization:'Bearer verified-fixture'})=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub: these tests cover handler logic, gating is covered in entitlement-gating.test.js */,...(adapters||{})})({httpMethod:'POST',headers,body:JSON.stringify(p)});
 const rpcs=()=>calls.filter(c=>c.path.startsWith('/rest/v1/rpc/'));
 beforeEach(()=>{oldEnv={...process.env};oldFetch=global.fetch;calls=[];settings={role:'owner'};Object.assign(process.env,{KB_ENABLED:'true',SUPABASE_URL:'https://fixture.invalid',SUPABASE_PUBLISHABLE_KEY:'public-fixture',SUPABASE_SERVICE_ROLE_KEY:'private-service-key',KB_EMBEDDING_API_KEY:'private-ai-key',KB_EMBEDDING_MODEL:'text-embedding-3-small'});
  global.fetch=async(url,opts={})=>{const path=new URL(url).pathname,body=opts.body?JSON.parse(opts.body):null;calls.push({path,body,url});if(path==='/auth/v1/user')return settings.unauth?response({},401):response({id:USER,email:'member@example.invalid',email_confirmed_at:'2026-01-01'});if(path==='/rest/v1/kb_memberships')return response(settings.foreign?[]:[{role:settings.role}]);

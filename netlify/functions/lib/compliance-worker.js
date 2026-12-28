@@ -25,11 +25,20 @@ const SWEEP_LIMIT = 10;
 const VALIDATION_MESSAGE = 'AI output failed source validation. Retry this chunk or review the source manually.';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function dispatch(id) {
+// The grant (NOFO) prompt flag travels in the continuation payload (Dec 27,
+// 2026 audit): the browser step passes grant:true to analyzeChunk, but the
+// background worker used to call it with no options, so chunks continued
+// server-side silently switched from the NOFO-tuned prompt to the RFP
+// prompt mid-analysis. dispatch/processAnalysis/redispatch now carry the
+// flag through every hop. Callers that do not know the flag (the stranded
+// job sweep) omit it and keep the previous RFP-prompt behavior; the flag is
+// not stored on the analysis row, so a sweep-started continuation cannot
+// recover it.
+async function dispatch(id, grant) {
   try {
     const { url, secret } = kb.workerSettings();
     const target = new URL('/.netlify/functions/compliance-worker-background', url);
-    const r = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-kb-worker-secret': secret }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(5000) });
+    const r = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-kb-worker-secret': secret }, body: JSON.stringify({ id, grant: grant === true }), signal: AbortSignal.timeout(5000) });
     return r.status === 202;
   } catch { return false; }
 }
@@ -44,9 +53,9 @@ function stalledQuery(now) {
   return 'rfp_compliance_analyses?select=id,user_id,status,updated_at&attempts=lt.3&reviewed_hash=is.not.null&updated_at=lt.' + encodeURIComponent(idleBefore) + '&or=(status.eq.Pending,and(status.eq.Processing,lease_until.lt.' + lease + '))&order=updated_at.asc&limit=' + SWEEP_LIMIT;
 }
 
-async function analyzeWithRetries(analyze, chunk, documents) {
+async function analyzeWithRetries(analyze, chunk, documents, grant) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    try { return await analyze(chunk, documents); }
+    try { return await analyze(chunk, documents, undefined, { grant: grant === true }); }
     catch (error) {
       const validation = error && error.message === VALIDATION_MESSAGE;
       const retryable = validation ? attempt === 0 : isTransientProviderError(error, null);
@@ -60,6 +69,7 @@ async function processAnalysis(config, id, adapters = {}) {
   if (!process.env.COMPLIANCE_AI_API_KEY || !process.env.COMPLIANCE_AI_MODEL) kb.fail(503, 'Compliance AI configuration is unavailable.');
   const analyze = adapters.analyzeChunk || ai.analyzeChunk;
   const redispatch = adapters.dispatch || dispatch;
+  const grant = adapters.grant === true;
   let advanced = 0, done = false;
   for (let n = 0; n < CHUNKS_PER_INVOCATION; n++) {
     const rows = await kb.database(config, 'rfp_compliance_analyses?id=eq.' + kb.uuid(id) + '&select=id,user_id,fingerprint,reviewed_hash,status,attempts,lease_until', { service: true });
@@ -82,7 +92,7 @@ async function processAnalysis(config, id, adapters = {}) {
     if (claimed.done) { done = true; break; }
     let output;
     try {
-      output = await analyzeWithRetries(analyze, claimed.chunk, claimed.documents);
+      output = await analyzeWithRetries(analyze, claimed.chunk, claimed.documents, grant);
     } catch (e) {
       await kb.rpc(config, 'rfp_compliance_finish', { p_id: a.id, p_user: a.user_id, p_lease: lease, p_requirements: [], p_facts: [], p_error: 'chunk_failed' });
       console.error(JSON.stringify({ event: 'compliance_worker_chunk_failed', analysisId: id }));
@@ -98,7 +108,7 @@ async function processAnalysis(config, id, adapters = {}) {
     const rows = await kb.database(config, 'rfp_compliance_analyses?id=eq.' + kb.uuid(id) + '&select=status', { service: true });
     const current = rows && rows[0];
     if (current && (current.status === 'Completed' || current.status === 'Partial')) done = true;
-    else if (current && (current.status === 'Pending' || current.status === 'Processing')) await redispatch(id);
+    else if (current && (current.status === 'Pending' || current.status === 'Processing')) await redispatch(id, grant);
   }
   return { id, done, advanced };
 }

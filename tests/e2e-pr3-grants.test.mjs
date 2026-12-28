@@ -97,7 +97,7 @@ const pevent=body=>({httpMethod:'POST',headers:{authorization:'Bearer x'},body:J
 test('#3/#5 create stores the linked opportunity, ceiling and deadline atomically',async()=>{
  const h=proposalsHarness();
  try{
-  const r=await proposalsHandler()(pevent({action:'create',orgId:ORG,title:'Fair Housing Initiatives Program - Education and Outreach Initiative',company:'Bid Lab Demo',grant:true,grantNotice:'362880',grantAgency:'Department of Housing and Urban Development',grantAwardCeiling:2500000,grantDeadline:'2027-01-01'}));
+  const r=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(pevent({action:'create',orgId:ORG,title:'Fair Housing Initiatives Program - Education and Outreach Initiative',company:'Bid Lab Demo',grant:true,grantNotice:'362880',grantAgency:'Department of Housing and Urban Development',grantAwardCeiling:2500000,grantDeadline:'2027-01-01'}));
   assert.equal(r.statusCode,200, r.body);
   const state=h.created().p_state;
   assert.equal(state.title,'Fair Housing Initiatives Program - Education and Outreach Initiative');
@@ -112,7 +112,7 @@ test('#3/#5 create rejects a bad grant notice, ceiling or deadline',async()=>{
  const h=proposalsHarness();
  try{
   for(const bad of [{grantNotice:'abc'},{grantNotice:'1234567890123'},{grantAwardCeiling:-1},{grantAwardCeiling:'2500000'},{grantDeadline:'01/01/2027'},{grantDeadline:'2027-02-30'}]){
-   const r=await proposalsHandler()(pevent({action:'create',orgId:ORG,title:'Grant X',company:'Org',grant:true,...bad}));
+   const r=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(pevent({action:'create',orgId:ORG,title:'Grant X',company:'Org',grant:true,...bad}));
    assert.equal(r.statusCode,400,JSON.stringify(bad)+' -> '+r.body);
   }
  }finally{h.restore();}
@@ -128,7 +128,7 @@ test('#15 settings save linking a notice fills a missing ceiling from the detail
  const h=proposalsHarness();
  try{
   const detail={item:{awardCeiling:2500000}};
-  const run=body=>proposalsHandler({grantDetail:async()=>detail})(pevent({projectId:UID,revision:4,evidenceEpoch:0,...body}));
+  const run=body=>proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */,grantDetail:async()=>detail})(pevent({projectId:UID,revision:4,evidenceEpoch:0,...body}));
   const r=await run({action:'settings',title:'Grant X',company:'Org',accent:'#1d4ed8',grantNotice:'362880'});
   assert.equal(r.statusCode,200,r.body);
   const saved=JSON.parse(r.body).project.state;
@@ -158,13 +158,13 @@ test('#14 savedSearchSettings handler stores pause and frequency through the set
   let settingsArgs=null;
   const originalRpc=S.rpc;
   S.rpc=async(c,n,args)=>{if(n==='grant_saved_search_settings'){settingsArgs=args;return [{id:'33333333-3333-4333-8333-333333333333',paused:true,frequency:'weekly',weekday:1}];}return originalRpc(c,n,args);};
-  const r=await proposalsHandler()(pevent({action:'savedSearchSettings',orgId:ORG,searchId:'33333333-3333-4333-8333-333333333333',paused:true,frequency:'weekly',weekday:1}));
+  const r=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(pevent({action:'savedSearchSettings',orgId:ORG,searchId:'33333333-3333-4333-8333-333333333333',paused:true,frequency:'weekly',weekday:1}));
   assert.equal(r.statusCode,200,r.body);
   assert.equal(settingsArgs.p_paused,true);
   assert.equal(settingsArgs.p_frequency,'weekly');
   assert.equal(settingsArgs.p_weekday,1);
   assert.equal(JSON.parse(r.body).search.paused,true);
-  const bad=await proposalsHandler()(pevent({action:'savedSearchSettings',orgId:ORG,searchId:'33333333-3333-4333-8333-333333333333',paused:false,frequency:'hourly',weekday:null}));
+  const bad=await proposalsHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(pevent({action:'savedSearchSettings',orgId:ORG,searchId:'33333333-3333-4333-8333-333333333333',paused:false,frequency:'hourly',weekday:null}));
   assert.equal(bad.statusCode,400);
  }finally{h.restore();}
 });

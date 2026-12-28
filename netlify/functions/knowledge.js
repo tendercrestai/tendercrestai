@@ -4,6 +4,16 @@ const discovery=require('./lib/knowledge-discovery');
 const websiteImportLib=require('./lib/website-import');
 const dns=require('node:dns');
 const L=require('./lib/grant-answers');
+// Entitlement gate (Dec 27, 2026 audit #1): the Knowledge Library
+// requires a plan. Listing/reading existing documents stays read
+// (past_due allowed); search (embedding spend), upload/process and
+// every mutation are write. Unknown actions default to write.
+// invitePreview reads an invitation; inviteAccept is read-mode so an
+// invited member can join a paying owner's org (writes then resolve
+// through the org-owner entitlement fallback).
+// membership, so it is write.
+const READ_ACTIONS=new Set(['organizations','list','sampleStatus','audit','source','overview','browse','find','team','invitePreview','inviteAccept']);
+function entitlementMode(p){if(p.action==='library')return p.query?'write':'read';return READ_ACTIONS.has(p.action)?'read':'write';}
 function createHandler(adapters={}) {
  const embed=adapters.embed||kb.embed;
  // Shared worker dispatch for the upload and website-import paths: the
@@ -15,9 +25,9 @@ function createHandler(adapters={}) {
  }
  return async event=>{
   try {
-   kb.enabled();const p=kb.parse(event);const config=kb.configuration();const {user,token}=await kb.authenticate(event,config);
+   kb.enabled();const p=kb.parse(event);const config=kb.configuration();const {user,token}=await kb.authenticate(event,config);await (adapters.requireEntitlement||require('./lib/entitlement').requireEntitlement)(config,user,entitlementMode(p));
    if(p.action==='organizations') {kb.exact(p,['action']);const rows=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name,website,grant_reminders_enabled,proposal_followups_enabled)',{token});return kb.reply(200,{organizations:rows});}
-   if(p.action==='bootstrap') {kb.exact(p,['action','name','website','capabilityStatement']);const existing=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name)',{token});const owned=existing.find(r=>r.role==='owner'&&r.kb_organizations);if(owned)return kb.reply(200,{id:owned.org_id,existing:true,name:owned.kb_organizations.name});const website=typeof p.website==='string'&&p.website.trim()?kb.text(p.website,300):null;const capability=typeof p.capabilityStatement==='string'&&p.capabilityStatement.trim()?kb.text(p.capabilityStatement,5000):null;const id=await kb.rpc(config,'kb_bootstrap',{p_user:user.id,p_name:kb.text(p.name,200),p_website:website,p_capability_statement:capability});return kb.reply(200,{id,existing:false});}
+   if(p.action==='bootstrap') {kb.exact(p,['action','name','website','capabilityStatement']);const existing=await kb.database(config,'kb_memberships?user_id=eq.'+user.id+'&active=eq.true&select=org_id,role,kb_organizations(id,name)',{token});const owned=existing.find(r=>r.role==='owner'&&r.kb_organizations);if(owned){const requested=typeof p.name==='string'?p.name.trim().replace(/\s+/g,' ').toLowerCase():'';const current=String(owned.kb_organizations.name||'').trim().replace(/\s+/g,' ').toLowerCase();if(requested&&requested!==current)kb.fail(409,'You already own "'+owned.kb_organizations.name+'". One account owns one organization, so "'+p.name.trim()+'" was not created and nothing was placed in your existing organization. Select "'+owned.kb_organizations.name+'" to work there, or contact support about a separate client organization.');return kb.reply(200,{id:owned.org_id,existing:true,name:owned.kb_organizations.name});}const website=typeof p.website==='string'&&p.website.trim()?kb.text(p.website,300):null;const capability=typeof p.capabilityStatement==='string'&&p.capabilityStatement.trim()?kb.text(p.capabilityStatement,5000):null;const id=await kb.rpc(config,'kb_bootstrap',{p_user:user.id,p_name:kb.text(p.name,200),p_website:website,p_capability_statement:capability});return kb.reply(200,{id,existing:false});}
    const extra=await discovery.handle(p,{config,user,token,embed});if(extra)return extra;
    const org=kb.uuid(p.orgId);const role=await kb.membership(config,token,user,org);
    const actor={p_org:org,p_user:user.id};
@@ -163,7 +173,7 @@ function createHandler(adapters={}) {
    }
    if(p.action==='archive') {kb.exact(p,['action','orgId','documentId']);await kb.rpc(config,'kb_archive',{...actor,p_document:kb.uuid(p.documentId)});return kb.reply(200,{archived:true});}
    kb.fail(400,'Unknown knowledge action.');
-  }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.'});}
+  }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
  };
 }
-exports.handler=createHandler();exports.createHandler=createHandler;
+exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.entitlementMode=entitlementMode;

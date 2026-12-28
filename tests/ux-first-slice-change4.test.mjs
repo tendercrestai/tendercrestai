@@ -119,7 +119,7 @@ afterEach(() => {
 });
 
 test("dashboardOnboarding action renders with the intelligence flag off", async () => {
-  const r = await createHandler()(event({ action: "dashboardOnboarding" }));
+  const r = await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({ action: "dashboardOnboarding" }));
   assert.equal(r.statusCode, 200);
   const body = JSON.parse(r.body);
   assert.equal(body.completed, 5);
@@ -131,13 +131,13 @@ test("dashboardOnboarding action renders with the intelligence flag off", async 
 
 test("dashboardOnboarding action reports sent when a share link exists, and empty state with no orgs", async () => {
   shares = [{ project_id: uid, first_viewed_at: null }];
-  let r = await createHandler()(event({ action: "dashboardOnboarding" }));
+  let r = await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({ action: "dashboardOnboarding" }));
   assert.equal(JSON.parse(r.body).sent, true);
   memberships = [];
   projects = [];
   docs = [];
   shares = [];
-  r = await createHandler()(event({ action: "dashboardOnboarding" }));
+  r = await createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub, see entitlement-gating.test.js */})(event({ action: "dashboardOnboarding" }));
   const body = JSON.parse(r.body);
   assert.equal(body.completed, 0);
   assert.equal(body.next, "Knowledge Library");

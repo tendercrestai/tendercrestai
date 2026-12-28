@@ -427,7 +427,7 @@ beforeEach(()=>{env={...process.env};for(const n of ['WORKSPACE','EVIDENCE','BUI
   S.members=async()=>[{user_id:id,role,orgRole}];S.db=async()=>[];S.workspace=async(c,u,v)=>({project:v});
   S.commit=async(c,u,old,state,op)=>{calls.push(op);return {...old,state,revision:old.revision+1};};S.notify=async()=>{};S.dispatch=async()=>false;});
 afterEach(()=>{for(const [k,v]of Object.entries(original)){if(k==='config')S.kb.configuration=v;else if(k==='auth')S.kb.authenticate=v;else if(k==='verifyDocument')S.kb.verifyDocument=v;else S[k]=v;}process.env=env;});
-const run=(body,adapters)=>createHandler(adapters||{})(event({projectId:id,...body}));
+const run=(body,adapters)=>createHandler({requireEntitlement:async()=>({state:'active'}) /* entitlement gate stub: these tests cover handler logic, gating is covered in entitlement-gating.test.js */,...(adapters||{})})(event({projectId:id,...body}));
 const complianceAdapter={compliance:async()=>({statusCode:200,body:JSON.stringify(analysisWorkspace)})};
 const proposedState=()=>{const s=propose(structuredClone(p.state),[reqShape(ISO_ID,'The vendor must hold current ISO 27001 certification.'),reqShape(INSURANCE_ID,INSURANCE_TEXT,'Yes','Attachment','Section M',3),reqShape(INSTRUCTION_ID,INSTRUCTION_TEXT,'Yes','Submission','Section N',1)]);return s;};
 
