@@ -728,7 +728,7 @@
         <div class="hero-actions">
           <a class="btn btn-primary" href="/demo.html#interactive-demo">Try Interactive Demo — No Credit Card Required</a>
           <a class="btn btn-outline" href="/workspace.html">Open your proposal workspace</a>
-          <a class="btn btn-outline" href="#product-film" data-film-trigger>Watch the 30-second overview</a>
+          <a class="btn btn-outline" href="#product-film" data-film-watch>Watch the 30-second overview</a>
           <a class="btn btn-outline" href="#pricing"
              onclick="switchTab('pricing'); return false;">See pricing &amp; allowances</a>
           <a class="btn btn-outline" href="/tools/shredder">Shred an RFP free — no signup</a>
@@ -802,15 +802,10 @@
           <a class="btn btn-primary" href="/demo.html#interactive-demo">Then try the interactive demo &rarr;</a>
         </div>
         <figure class="film-figure">
-          <div class="film-player">
-            <video controls playsinline preload="metadata" poster="/assets/product-film/poster.webp" width="1280" height="720" tabindex="0" aria-label="30-second fictional TenderCrest product walkthrough" aria-describedby="film-caption">
-              <source src="/assets/product-film/overview.mp4" type="video/mp4">
-              <track kind="captions" src="/assets/product-film/overview.vtt" srclang="en" label="English" default>
-              Your browser cannot play this video. <a href="/assets/product-film/overview.mp4">Download the overview</a> or read the transcript below.
-            </video>
-            <button type="button" class="film-play" data-film-play aria-label="Play 30-second product overview" hidden><span aria-hidden="true">&#9654;</span></button>
-          </div>
-          <img class="film-fallback" src="/assets/product-film/poster.webp" alt="Fictional workspace overview: a sample requirement with evidence, draft, review and export steps" width="1280" height="720" loading="lazy" hidden>
+          <a class="film-player film-watch-link" href="/product-overview.html" aria-label="Watch the 30-second TenderCrest product overview">
+              <img src="/assets/product-film/poster.webp" alt="Fictional workspace overview: a sample requirement with evidence, draft, review and export steps" width="1280" height="720">
+              <span class="film-play" aria-hidden="true"><span></span></span>
+            </a>
           <figcaption id="film-caption"><strong>30 seconds · silent, captioned overview.</strong> Fictional scenario with actual workspace captures.</figcaption>
           <p class="film-error" data-film-status role="status"></p>
           <details class="film-transcript"><summary>Read the walkthrough transcript</summary>
@@ -1627,7 +1622,7 @@ SECURITY CREDENTIALS: HITRUST validated, SOC 2 Type II certified, BAA signed for
     }
   </script>
 
-  <script type="module" src="/assets/product-film.mjs"></script>
+  
   <!-- SUPABASE CUSTOMER AUTHENTICATION -->
   <script type="module">
     import { createProposalStatusTracker } from "/assets/proposal-status.mjs";
