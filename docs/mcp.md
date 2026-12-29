@@ -22,7 +22,12 @@ answers `405`; batch requests are rejected.
 ## Tools
 
 Free tools need no sign-in. Account tools are read-only and need a verified
-TenderCrest account.
+TenderCrest account with workspace entitlement: listing and reading work
+for active, trialing, complimentary, and past-due accounts, while
+`search_evidence` (embedding spend) needs active, trialing, or
+complimentary. A reviewer or demo account must therefore be complimentary
+or active, populated with an organization, evidence, and at least one
+proposal, or the account tools will answer with the upgrade error.
 
 | Tool | Sign-in | What it does |
 | --- | --- | --- |
@@ -83,12 +88,11 @@ with no contract value bands.
 
 ### Manual connection (no OAuth)
 
-If OAuth is not configured yet, a client that accepts a static Bearer token
-can still use the account tools: sign in at tendercrestai.com, copy the
-access token from the browser session (`supabase.auth.getSession()` in
-developer tools, or the `sb-*-auth-token` localStorage entry), and pass it
-as the `Authorization: Bearer` header. The server verifies it the same way
-the web app does. Treat the token like a password and do not share it.
+Not supported. Account tools only accept scoped MCP tokens issued by the
+OAuth flow above (scope `mcp:read`, bound to one user and client, access
+token lifetime at most one hour). Raw TenderCrest session tokens are
+rejected by `/mcp`, and users should never copy a session token out of the
+browser. A client that cannot do OAuth can still use the free tools.
 
 ## OAuth setup (Archit, one manual step)
 
@@ -104,9 +108,17 @@ How the flow works: the client registers dynamically (public client, PKCE
 S256 only), the user signs in on TenderCrest's own sign-in page, the server
 issues a 10-minute authorization code (AES-256-GCM encrypted, bound to one
 client, one redirect URI, and one PKCE challenge), and the token endpoint
-exchanges it for real Supabase access and refresh tokens. The MCP endpoint
-verifies those tokens exactly as the web app does, so per-user ownership and
-revocation follow Supabase. Redirect URIs must be `https`, or loopback
+exchanges it for scoped MCP tokens. The Supabase session tokens stay
+encrypted inside those opaque tokens and are only recovered server-side by
+the MCP endpoint, which enforces scope, expiry, and the bound user, then
+verifies the session exactly as the web app does. A leaked MCP token
+therefore cannot be replayed against the web app's write APIs. Access
+tokens live at most one hour; refresh tokens live at most 90 days and only
+refresh for the client they were issued to. Revoking the TenderCrest
+session stops refresh; rotating `MCP_OAUTH_SIGNING_SECRET` invalidates
+every outstanding MCP token at once. There is no per-token revocation list.
+Clients connected before scoped tokens exchange their old refresh token
+once and receive a scoped pair. Redirect URIs must be `https`, or loopback
 `http` for desktop clients.
 
 ## Limits
@@ -127,9 +139,10 @@ revocation follow Supabase. Redirect URIs must be `https`, or loopback
   already has write APIs, but exposing proposal edits through MCP is a
   separate decision.
 - No emailed compliance matrix or bid-check report through MCP (web-only).
-- No server-side revocation list for OAuth codes or refresh tokens beyond
-  Supabase's own session handling. Rotating `MCP_OAUTH_SIGNING_SECRET`
-  invalidates outstanding authorization codes.
+- No per-token revocation list for MCP tokens. Expiry, Supabase session
+  revocation (stops refresh), and rotating `MCP_OAUTH_SIGNING_SECRET`
+  (invalidates codes and every outstanding MCP token) are the revocation
+  paths.
 - No CORS headers on `/mcp`. Claude, ChatGPT, and Muse connect server-side;
   if a browser-based client needs CORS, that is a follow-up.
 - The deploy preview is behind Netlify Team Protection, so the preview was

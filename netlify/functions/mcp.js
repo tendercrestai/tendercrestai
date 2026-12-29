@@ -9,6 +9,9 @@ const kb = require('./lib/knowledge-base');
 const protocol = require('./lib/mcp-protocol');
 const rateLimit = require('./lib/rate-limit');
 const { listTools, createToolRunner } = require('./lib/mcp-tools');
+const mcpAuth = require('./lib/mcp-auth');
+
+const WWW_AUTHENTICATE = 'Bearer resource_metadata="https://www.tendercrestai.com/.well-known/oauth-protected-resource", scope="mcp:read"';
 
 const HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const MAX_BODY = 4000000;
@@ -48,11 +51,24 @@ function createHandler(adapters = {}) {
         rateLimit.admit(event, 'mcp_handshake', 120, 15 * 60 * 1000);
       }
       let user = null, token = null;
-      if (bearerToken(event)) {
+      const presented = bearerToken(event);
+      if (presented) {
+        let scoped;
+        try { scoped = mcpAuth.decodeAccessToken(presented); } catch (e) {
+          const error = new Error(e.message || 'The MCP token is invalid or expired. Reconnect TenderCrest.');
+          error.code = protocol.UNAUTHORIZED;
+          throw error;
+        }
         const config = kb.configuration();
-        const auth = await authenticate(event, config);
+        const authEvent = { ...event, headers: { ...(event.headers || {}), authorization: 'Bearer ' + scoped.accessToken } };
+        const auth = await authenticate(authEvent, config);
+        if (!auth.user || auth.user.id !== scoped.userId) {
+          const error = new Error('The MCP token does not match the signed-in user. Reconnect TenderCrest.');
+          error.code = protocol.UNAUTHORIZED;
+          throw error;
+        }
         user = auth.user;
-        token = auth.token;
+        token = scoped.accessToken;
       }
       const toolEvent = { ...event, headers: { ...(event.headers || {}), authorization: token ? 'Bearer ' + token : undefined } };
       const outcome = await protocol.dispatch(message, {
@@ -64,7 +80,7 @@ function createHandler(adapters = {}) {
       return { statusCode: 200, headers: HEADERS, body: JSON.stringify(outcome.payload) };
     } catch (e) {
       if (e && e.code === protocol.UNAUTHORIZED) {
-        return { statusCode: 401, headers: HEADERS, body: JSON.stringify(protocol.errorPayload(message && message.id, protocol.UNAUTHORIZED, e.message)) };
+        return { statusCode: 401, headers: { ...HEADERS, 'WWW-Authenticate': WWW_AUTHENTICATE }, body: JSON.stringify(protocol.errorPayload(message && message.id, protocol.UNAUTHORIZED, e.message)) };
       }
       return { statusCode: (e && e.status) || 503, headers: HEADERS, body: JSON.stringify({ error: (e && e.message) || 'MCP service is temporarily unavailable.' }) };
     }
