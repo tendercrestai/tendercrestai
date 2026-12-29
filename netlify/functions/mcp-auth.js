@@ -5,9 +5,11 @@
 //   GET  /oauth/authorize  TenderCrest sign-in page
 //   POST /oauth/authorize  issue an authorization code after sign-in
 //   POST /oauth/token      exchange a code or refresh token for Supabase tokens
-// The tokens issued are real Supabase access and refresh tokens, so the MCP
-// endpoint verifies them exactly as the web app does, and revocation follows
-// Supabase. Nothing is stored server-side. See lib/mcp-auth.js for the code
+// The tokens issued are opaque scoped MCP tokens (see lib/mcp-auth.js): the
+// Supabase session tokens stay encrypted inside them and are only recovered
+// server-side. Revocation follows Supabase session revocation plus expiry,
+// and rotating MCP_OAUTH_SIGNING_SECRET invalidates every outstanding MCP
+// token at once. Nothing is stored server-side. See lib/mcp-auth.js for the code
 // format and docs/mcp.md for the connection steps.
 const crypto = require('node:crypto');
 const kb = require('./lib/knowledge-base');
@@ -177,7 +179,7 @@ function createHandler(adapters = {}) {
         // because a shared provider egress IP can carry many clients at once.
         rateLimit.admit(event, 'oauth_token', 120, 15 * 60 * 1000);
         const config = configOf();
-        let session;
+        let session, boundUserId = null, boundClientId = null;
         if (body.grant_type === 'authorization_code') {
           if (typeof body.code !== 'string' || !body.code) return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'invalid_grant', error_description: 'An authorization code is required.' }) };
           const payload = auth.decryptCode(body.code);
@@ -187,14 +189,32 @@ function createHandler(adapters = {}) {
           if (typeof body.code_verifier !== 'string' || auth.pkceChallenge(body.code_verifier) !== payload.codeChallenge) {
             return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'invalid_grant', error_description: 'The PKCE verifier does not match the challenge.' }) };
           }
+          boundUserId = payload.userId; boundClientId = payload.clientId;
           session = await auth.refreshSupabaseSession(config, payload.refreshToken);
         } else if (body.grant_type === 'refresh_token') {
           if (typeof body.refresh_token !== 'string' || !body.refresh_token) return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'invalid_grant', error_description: 'A refresh token is required.' }) };
-          session = await auth.refreshSupabaseSession(config, body.refresh_token);
+          const scoped = auth.tryDecodeRefreshToken(body.refresh_token);
+          if (scoped) {
+            // Client binding: a scoped refresh token only refreshes for the
+            // client it was issued to, when the client identifies itself.
+            if (body.client_id && scoped.clientId && body.client_id !== scoped.clientId) return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'invalid_grant', error_description: 'The refresh token does not match this client.' }) };
+            boundUserId = scoped.userId; boundClientId = scoped.clientId;
+            session = await auth.refreshSupabaseSession(config, scoped.refreshToken);
+          } else {
+            // Migration path: clients connected before scoped tokens hold a
+            // raw Supabase refresh token. Exchange it once into a scoped
+            // pair so existing connections survive the upgrade.
+            boundClientId = typeof body.client_id === 'string' ? body.client_id : null;
+            session = await auth.refreshSupabaseSession(config, body.refresh_token);
+          }
         } else {
           return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'unsupported_grant_type', error_description: 'Only authorization_code and refresh_token are supported.' }) };
         }
-        return { statusCode: 200, headers: HEADERS, body: JSON.stringify({ access_token: session.access_token, token_type: 'Bearer', expires_in: session.expires_in || 3600, refresh_token: session.refresh_token, scope: auth.SCOPE }) };
+        const user = await auth.verifySupabaseToken(config, session.access_token);
+        if (boundUserId && user.id !== boundUserId) return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'invalid_grant', error_description: 'The session does not match the authorized user.' }) };
+        const access = auth.issueAccessToken({ userId: user.id, clientId: boundClientId, supabaseAccessToken: session.access_token, expiresInSeconds: session.expires_in });
+        const refresh = auth.issueRefreshToken({ userId: user.id, clientId: boundClientId, supabaseRefreshToken: session.refresh_token });
+        return { statusCode: 200, headers: HEADERS, body: JSON.stringify({ access_token: access.token, token_type: 'Bearer', expires_in: access.expiresIn, refresh_token: refresh, scope: auth.SCOPE }) };
       }
       return { statusCode: 404, headers: HEADERS, body: JSON.stringify({ error: 'Not found.' }) };
     } catch (e) {

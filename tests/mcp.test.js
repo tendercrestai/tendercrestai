@@ -194,7 +194,8 @@ test('a presented Bearer token that does not verify is rejected before any tool 
   try {
     const { response, body } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'search_opportunities', arguments: {} } }, { authorization: 'Bearer invalid-token' });
     assert.equal(response.statusCode, 401);
-    assert.match(body.error, /session has expired|log in/i);
+    assert.match(body.error.message, /invalid or expired/);
+    assert.match(response.headers['WWW-Authenticate'], /oauth-protected-resource/);
   } finally { global.fetch = saved.fetch; }
 });
 
@@ -211,7 +212,7 @@ test('a verified Bearer token reaches the account tool through the real verifica
     throw new Error('Unexpected fetch ' + u);
   };
   try {
-    const { response, body } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'list_organizations', arguments: {} } }, { authorization: 'Bearer fixture-access-token' });
+    const { response, body } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'list_organizations', arguments: {} } }, { authorization: 'Bearer ' + mcpAuthLib.issueAccessToken({ userId: USER_ID, clientId: 'test-client', supabaseAccessToken: 'fixture-access-token', expiresInSeconds: 3600 }).token });
     assert.equal(response.statusCode, 200);
     assert.match(body.result.content[0].text, /Fixture Org/);
   } finally { global.fetch = saved.fetch; if (saved.pat === undefined) delete process.env.AIRTABLE_PAT; else process.env.AIRTABLE_PAT = saved.pat; }
@@ -299,6 +300,7 @@ test('authorize page shows a consent step and a code needs explicit approval', a
     const u = String(url);
     if (u.includes('/auth/v1/token')) return new Response(JSON.stringify({ access_token: 'new-access-token', refresh_token: 'new-refresh-token', expires_in: 3600 }), { status: 200 });
     if (u.includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
+    if (u.includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
     throw new Error('Unexpected fetch ' + u);
   };
   try {
@@ -321,6 +323,7 @@ test('token endpoint accepts form-encoded requests as RFC 6749 requires', async 
   global.fetch = async (url) => {
     const u = String(url);
     if (u.includes('/auth/v1/token')) return new Response(JSON.stringify({ access_token: 'new-access-token', refresh_token: 'new-refresh-token', expires_in: 3600 }), { status: 200 });
+    if (u.includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
     throw new Error('Unexpected fetch ' + u);
   };
   try {
@@ -328,16 +331,32 @@ test('token endpoint accepts form-encoded requests as RFC 6749 requires', async 
     const good = await formCall({ grant_type: 'authorization_code', code, redirect_uri: 'https://client.example.invalid/callback', client_id: 'test-client', code_verifier: 'fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz' });
     assert.equal(good.statusCode, 200);
     const tokens = JSON.parse(good.body);
-    assert.equal(tokens.access_token, 'new-access-token');
-    assert.equal(tokens.refresh_token, 'new-refresh-token');
+    assert.notEqual(tokens.access_token, 'new-access-token', 'client must not receive the raw Supabase access token');
+    assert.notEqual(tokens.refresh_token, 'new-refresh-token', 'client must not receive the raw Supabase refresh token');
+    assert.ok(!tokens.access_token.includes('new-access-token'));
+    const accessPayload = mcpAuthLib.decodeAccessToken(tokens.access_token);
+    assert.equal(accessPayload.scope, 'mcp:read');
+    assert.equal(accessPayload.userId, USER_ID);
+    assert.equal(accessPayload.clientId, 'test-client');
+    assert.equal(accessPayload.accessToken, 'new-access-token');
+    assert.ok(accessPayload.exp - Date.now() <= 60 * 60 * 1000);
+    const refreshPayload = mcpAuthLib.tryDecodeRefreshToken(tokens.refresh_token);
+    assert.equal(refreshPayload.refreshToken, 'new-refresh-token');
+    assert.equal(refreshPayload.clientId, 'test-client');
     assert.equal(tokens.token_type, 'Bearer');
     assert.equal(tokens.scope, 'mcp:read');
     const wrongVerifier = await formCall({ grant_type: 'authorization_code', code, redirect_uri: 'https://client.example.invalid/callback', client_id: 'test-client', code_verifier: 'wrong-verifier-0123456789-abcdefghijklmnopqrstuvwxyz' });
     assert.equal(wrongVerifier.statusCode, 400);
     assert.equal(JSON.parse(wrongVerifier.body).error, 'invalid_grant');
-    const refreshed = await formCall({ grant_type: 'refresh_token', refresh_token: 'new-refresh-token' });
+    const refreshed = await formCall({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: 'test-client' });
     assert.equal(refreshed.statusCode, 200);
-    assert.equal(JSON.parse(refreshed.body).access_token, 'new-access-token');
+    assert.equal(mcpAuthLib.decodeAccessToken(JSON.parse(refreshed.body).access_token).accessToken, 'new-access-token');
+    const wrongClient = await formCall({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: 'other-client' });
+    assert.equal(wrongClient.statusCode, 400);
+    // Legacy migration: a raw pre-scoped refresh token exchanges into a scoped pair.
+    const legacy = await formCall({ grant_type: 'refresh_token', refresh_token: 'new-refresh-token' });
+    assert.equal(legacy.statusCode, 200);
+    assert.notEqual(JSON.parse(legacy.body).access_token, 'new-access-token');
     // A form body sent without the form content type is still accepted.
     const noHeader = await mcpAuth.handler({ httpMethod: 'POST', path: '/oauth/token', headers: { 'x-nf-client-connection-ip': '192.0.2.23' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: 'new-refresh-token' }).toString() });
     assert.equal(noHeader.statusCode, 200);
@@ -362,6 +381,7 @@ test('authorization codes are opaque, bound, and expire; PKCE is enforced at the
   global.fetch = async (url) => {
     const u = String(url);
     if (u.includes('/auth/v1/token')) return new Response(JSON.stringify({ access_token: 'new-access-token', refresh_token: 'new-refresh-token', expires_in: 3600 }), { status: 200 });
+    if (u.includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
     throw new Error('Unexpected fetch ' + u);
   };
   try {
@@ -374,12 +394,22 @@ test('authorization codes are opaque, bound, and expire; PKCE is enforced at the
     const good = await tokenCall({ grant_type: 'authorization_code', code, redirect_uri: 'https://client.example.invalid/callback', client_id: 'test-client', code_verifier: 'fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz' });
     assert.equal(good.statusCode, 200);
     const tokens = JSON.parse(good.body);
-    assert.equal(tokens.access_token, 'new-access-token');
-    assert.equal(tokens.refresh_token, 'new-refresh-token');
+    assert.notEqual(tokens.access_token, 'new-access-token', 'client must not receive the raw Supabase access token');
+    assert.notEqual(tokens.refresh_token, 'new-refresh-token', 'client must not receive the raw Supabase refresh token');
+    assert.ok(!tokens.access_token.includes('new-access-token'));
+    const accessPayload = mcpAuthLib.decodeAccessToken(tokens.access_token);
+    assert.equal(accessPayload.scope, 'mcp:read');
+    assert.equal(accessPayload.userId, USER_ID);
+    assert.equal(accessPayload.clientId, 'test-client');
+    assert.equal(accessPayload.accessToken, 'new-access-token');
+    assert.ok(accessPayload.exp - Date.now() <= 60 * 60 * 1000);
+    const refreshPayload = mcpAuthLib.tryDecodeRefreshToken(tokens.refresh_token);
+    assert.equal(refreshPayload.refreshToken, 'new-refresh-token');
+    assert.equal(refreshPayload.clientId, 'test-client');
     assert.equal(tokens.token_type, 'Bearer');
-    const refreshed = await tokenCall({ grant_type: 'refresh_token', refresh_token: 'new-refresh-token' });
+    const refreshed = await tokenCall({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: 'test-client' });
     assert.equal(refreshed.statusCode, 200);
-    assert.equal(JSON.parse(refreshed.body).access_token, 'new-access-token');
+    assert.equal(mcpAuthLib.decodeAccessToken(JSON.parse(refreshed.body).access_token).accessToken, 'new-access-token');
   } finally { global.fetch = saved.fetch; }
 });
 
@@ -417,4 +447,27 @@ test('MCP handshake methods enforce per-IP admission', async () => {
   assert.equal(initLimited.response.statusCode, 429);
   // A different client is unaffected.
   assert.equal((await listCall('192.0.2.30')).response.statusCode, 200);
+});
+
+test('scoped MCP tokens reject expiry, wrong scope, refresh-as-access, and cross-user binding', async () => {
+  const expired = mcpAuthLib.encryptCode({ type: 'mcp_access_token', scope: 'mcp:read', userId: USER_ID, clientId: 'test-client', accessToken: 'fixture-access-token', exp: Date.now() - 1000 });
+  const wrongScope = mcpAuthLib.encryptCode({ type: 'mcp_access_token', scope: 'mcp:write', userId: USER_ID, clientId: 'test-client', accessToken: 'fixture-access-token', exp: Date.now() + 60000 });
+  const refresh = mcpAuthLib.issueRefreshToken({ userId: USER_ID, clientId: 'test-client', supabaseRefreshToken: 'fixture-refresh-token' });
+  for (const token of [expired, wrongScope, refresh, 'raw-supabase-session-token']) {
+    const { response } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'list_organizations', arguments: {} } }, { authorization: 'Bearer ' + token });
+    assert.equal(response.statusCode, 401);
+    assert.match(response.headers['WWW-Authenticate'], /scope="mcp:read"/);
+  }
+  // Token bound to another user: embedded session verifies as USER, binding differs.
+  const saved = { fetch: global.fetch };
+  global.fetch = async (url) => {
+    if (String(url).includes('/auth/v1/user')) return new Response(JSON.stringify(USER), { status: 200 });
+    throw new Error('Unexpected fetch ' + url);
+  };
+  try {
+    const other = mcpAuthLib.issueAccessToken({ userId: '99999999-9999-4999-8999-999999999999', clientId: 'test-client', supabaseAccessToken: 'fixture-access-token', expiresInSeconds: 3600 }).token;
+    const { response, body } = await rpc(mcp.handler, { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'list_organizations', arguments: {} } }, { authorization: 'Bearer ' + other });
+    assert.equal(response.statusCode, 401);
+    assert.match(body.error.message, /does not match/);
+  } finally { global.fetch = saved.fetch; }
 });

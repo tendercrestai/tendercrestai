@@ -1,19 +1,21 @@
 // OAuth 2.1 helpers for the TenderCrest MCP server. The server acts as an
-// authorization server for TenderCrest accounts: it wraps Supabase Auth, so
-// the tokens it issues are real Supabase access and refresh tokens and the
-// MCP endpoint verifies them the same way the web app does. No new trust
-// model, no stored credentials, no database table: authorization codes are
-// AES-256-GCM encrypted blobs that live for 10 minutes and are bound to one
-// client, one redirect URI, and one PKCE challenge. The Supabase refresh
-// token inside a code is handled only in memory, only to mint tokens, and is
-// never logged, stored, or returned to the browser. OAuth is unavailable
-// until MCP_OAUTH_SIGNING_SECRET (at least 32 characters) is set in the
-// Netlify environment; Bearer-token connection still works without it.
+// authorization server for TenderCrest accounts: it wraps Supabase Auth, but
+// clients only receive opaque encrypted scoped tokens (mcp:read, bound to
+// one user and client, access at most one hour). The underlying Supabase
+// session tokens stay inside those blobs, are recovered server-side only,
+// and are never returned to the client, so a leaked MCP token cannot be
+// replayed against the web write APIs. No stored credentials, no database
+// table: authorization codes are AES-256-GCM encrypted blobs that live for
+// 10 minutes and are bound to one client, one redirect URI, and one PKCE
+// challenge. OAuth is unavailable until MCP_OAUTH_SIGNING_SECRET (at least
+// 32 characters) is set in the Netlify environment.
 const crypto = require('node:crypto');
 const kb = require('./knowledge-base');
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const SCOPE = 'mcp:read';
+const ACCESS_TTL_MS = 60 * 60 * 1000;
+const REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 function oauthSecret() {
   const secret = process.env.MCP_OAUTH_SIGNING_SECRET;
@@ -59,6 +61,37 @@ function issueCode({ userId, clientId, redirectUri, codeChallenge, refreshToken 
   return encryptCode({ type: 'mcp_auth_code', userId, clientId, redirectUri, codeChallenge, refreshToken, exp: Date.now() + CODE_TTL_MS });
 }
 
+// Scoped MCP tokens. The client only ever sees the encrypted blob. The MCP
+// endpoint decrypts it, enforces type, scope, expiry, and the bound user,
+// then uses the embedded Supabase access token internally so the existing
+// handlers keep their ownership and entitlement checks unchanged.
+function issueAccessToken({ userId, clientId, supabaseAccessToken, expiresInSeconds }) {
+  const ttlMs = Math.min(ACCESS_TTL_MS, Math.max(60, Number(expiresInSeconds) || 3600) * 1000);
+  return { token: encryptCode({ type: 'mcp_access_token', scope: SCOPE, userId, clientId: clientId || null, accessToken: supabaseAccessToken, exp: Date.now() + ttlMs }), expiresIn: Math.floor(ttlMs / 1000) };
+}
+function issueRefreshToken({ userId, clientId, supabaseRefreshToken }) {
+  return encryptCode({ type: 'mcp_refresh_token', scope: SCOPE, userId, clientId: clientId || null, refreshToken: supabaseRefreshToken, exp: Date.now() + REFRESH_TTL_MS });
+}
+function decodeScopedToken(token, type, status) {
+  let payload;
+  try { payload = decryptCode(token); } catch { kb.fail(status, 'The MCP token is invalid or expired. Reconnect TenderCrest.'); }
+  if (!payload || payload.type !== type || payload.scope !== SCOPE || typeof payload.exp !== 'number' || payload.exp <= Date.now() || typeof payload.userId !== 'string' || !payload.userId) {
+    kb.fail(status, 'The MCP token is invalid or expired. Reconnect TenderCrest.');
+  }
+  return payload;
+}
+function decodeAccessToken(token) {
+  const payload = decodeScopedToken(token, 'mcp_access_token', 401);
+  if (typeof payload.accessToken !== 'string' || !payload.accessToken) kb.fail(401, 'The MCP token is invalid or expired. Reconnect TenderCrest.');
+  return payload;
+}
+function tryDecodeRefreshToken(token) {
+  try {
+    const payload = decodeScopedToken(token, 'mcp_refresh_token', 400);
+    return typeof payload.refreshToken === 'string' && payload.refreshToken ? payload : null;
+  } catch { return null; }
+}
+
 // Redirect URIs: https anywhere, or loopback http (desktop MCP clients).
 function validRedirectUri(value) {
   if (typeof value !== 'string' || !value) return false;
@@ -96,4 +129,4 @@ async function verifySupabaseToken(config, accessToken) {
   return kb.authenticate({ headers: { authorization: 'Bearer ' + accessToken } }, config).then(({ user }) => user);
 }
 
-module.exports = { CODE_TTL_MS, SCOPE, oauthSecret, base64url, sha256Base64url, pkceChallenge, encryptCode, decryptCode, issueCode, validRedirectUri, validCodeChallenge, validClientId, refreshSupabaseSession, verifySupabaseToken };
+module.exports = { CODE_TTL_MS, ACCESS_TTL_MS, REFRESH_TTL_MS, SCOPE, issueAccessToken, issueRefreshToken, decodeAccessToken, tryDecodeRefreshToken, oauthSecret, base64url, sha256Base64url, pkceChallenge, encryptCode, decryptCode, issueCode, validRedirectUri, validCodeChallenge, validClientId, refreshSupabaseSession, verifySupabaseToken };

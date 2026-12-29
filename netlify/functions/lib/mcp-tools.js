@@ -280,7 +280,7 @@ function errorResult(message) {
   return { content: [{ type: 'text', text: String(message || 'The tool call failed.') }], isError: true };
 }
 function unauthorized() {
-  const error = new Error('Sign in with a TenderCrest account to use this tool. Connect with OAuth, or pass a TenderCrest access token as a Bearer token.');
+  const error = new Error('Sign in with a TenderCrest account to use this tool. Connect with OAuth to get a scoped MCP token.');
   error.status = 401;
   error.code = UNAUTHORIZED;
   return error;
