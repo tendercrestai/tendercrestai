@@ -18,7 +18,7 @@ export function createAccountUsage(container,getSession){
    const r=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+data.session.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    const usage=await r.json();if(!r.ok)throw Error(usage.error||'Your allowance is temporarily unavailable.');if(run!==epoch)return;
    container.replaceChildren();
-   if(usage.plan){const planLine=node('p','Plan: '+usage.plan);planLine.className='allowance-plan';container.append(planLine);}
+   if(usage.plan){const planLine=node('p','Plan: '+usage.plan.replace(/^Team(?=\s|\(|$)/,'Enterprise'));planLine.className='allowance-plan';container.append(planLine);}
    if(!usage.available){container.append(node('p',usage.message));if(usage.state==='no_plan'){const a=node('a','View plans and trial terms');a.href='/#pricing';container.append(a);}}
    else{
     const period=usage.state==='trial'?'trial':'billing period';

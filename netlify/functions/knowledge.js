@@ -8,12 +8,14 @@ const L=require('./lib/grant-answers');
 // requires a plan. Listing/reading existing documents stays read
 // (past_due allowed); search (embedding spend), upload/process and
 // every mutation are write. Unknown actions default to write.
-// invitePreview reads an invitation; inviteAccept is read-mode so an
-// invited member can join a paying owner's org (writes then resolve
-// through the org-owner entitlement fallback).
+// invitePreview/inviteAccept are entitlement-exempt: a no-plan invitee
+// must be able to preview and accept (the RPC binds the invitation to
+// the verified email); general access still resolves through the
+// org-owner entitlement fallback after joining.
 // membership, so it is write.
 const READ_ACTIONS=new Set(['organizations','list','sampleStatus','audit','source','overview','browse','find','team','invitePreview','inviteAccept']);
-function entitlementMode(p){if(p.action==='library')return p.query?'write':'read';return READ_ACTIONS.has(p.action)?'read':'write';}
+const EXEMPT_ACTIONS=new Set(['invitePreview','inviteAccept']);
+function entitlementMode(p){if(EXEMPT_ACTIONS.has(p.action))return 'exempt';if(p.action==='library')return p.query?'write':'read';return READ_ACTIONS.has(p.action)?'read':'write';}
 function createHandler(adapters={}) {
  const embed=adapters.embed||kb.embed;
  // Shared worker dispatch for the upload and website-import paths: the
@@ -176,4 +178,4 @@ function createHandler(adapters={}) {
   }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
  };
 }
-exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.entitlementMode=entitlementMode;
+exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.EXEMPT_ACTIONS=EXEMPT_ACTIONS;exports.entitlementMode=entitlementMode;

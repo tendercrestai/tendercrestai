@@ -118,7 +118,7 @@ export function bindSiteNavToggle(doc = document) {
     });
     if (typeof doc.addEventListener === "function") {
       doc.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") setOpen(false);
+        if (event.key === "Escape" && header && header.classList.contains("nav-open")) { setOpen(false); if (typeof button.focus === "function") button.focus(); }
       });
     }
     return true;

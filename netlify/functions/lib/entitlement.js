@@ -139,6 +139,13 @@ const PAST_DUE_MESSAGE = 'Your payment is past due. Update your card in the bill
 // share/send, project create. mode 'read': list/read/export existing
 // work (past_due allowed, none/inactive blocked with upgrade error).
 async function requireEntitlement(config, user, mode = 'write', deps = {}) {
+  // Exempt (Dec 29, 2026 E2E): authenticated-only actions that must work
+  // with no plan and grant no general workspace access: accepting a team
+  // invitation (the RPC still checks the verified email + token) and
+  // listing/revoking your own share links (project membership is still
+  // checked by the handler). No billing lookup, so a billing outage
+  // cannot trap an invitee or a live link.
+  if (mode === 'exempt') return { state: 'exempt', company: null };
   const { state, company } = await entitlementForUser(config, user, deps);
   if (RANK[state] >= RANK.trialing) return { state, company };
   if (state === 'past_due' && mode === 'read') return { state, company };

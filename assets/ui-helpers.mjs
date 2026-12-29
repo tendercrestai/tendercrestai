@@ -90,6 +90,17 @@ export function opportunityCountLine(shown, total, page, pageSize = 25) {
   const totalText = Number.isSafeInteger(total) ? " · " + total.toLocaleString("en-US") + " matching notices in total" : "";
   return "Page " + (page + 1) + ": " + shown + " open opportunities" + totalText + " (" + pageSize + " per page)";
 }
+// Grants lane count (Dec 29, 2026 E2E): the feed total (e.g. 1,357) is
+// the Grants.gov hit count before closed/past/duplicate rows are dropped
+// from the page, so a page can show far fewer (e.g. 11) than 25. Label
+// page items vs total plainly so the two numbers never read as a bug.
+export function grantsCountLine(shown, total, page, pageSize = 25) {
+  const totalText = Number.isSafeInteger(total) ? " of " + total.toLocaleString("en-US") + " matching grant" + (total === 1 ? "" : "s") + " in total" : "";
+  const sparse = shown < pageSize && Number.isSafeInteger(total) && (page + 1) * pageSize < total
+    ? " This page is short because closed, past-due and duplicate grants are removed after each page is fetched; use Next page for more."
+    : "";
+  return "Page " + (page + 1) + ": showing " + shown + " grant" + (shown === 1 ? "" : "s") + " on this page" + totalText + " (up to " + pageSize + " per page)." + sparse;
+}
 
 // --- Draft preview with no draftable evidence (sweep finding #4) ---------
 // A preview whose text is only [NEEDS INPUT:...] / [NEEDS REVIEW:...]
@@ -462,7 +473,7 @@ export function planCardId(plan) {
   if (value.startsWith("Grant Starter")) return "grant-starter";
   if (value.startsWith("Grant Plus")) return "grant-plus";
   if (value.startsWith("Grant Pro")) return "grant-pro";
-  if (value.startsWith("Enterprise")) return "enterprise";
+  if (value.startsWith("Enterprise") || value.startsWith("Team")) return "enterprise"; // legacy stored label for the $1,299 plan
   if (value.startsWith("Growth")) return "growth";
   if (value.startsWith("Pro")) return "pro";
   return null;
