@@ -113,10 +113,11 @@ test("seo-full: app pages noindexed; robots disallows only the share view", asyn
   assert.match(robots, /Sitemap: https:\/\/www\.tendercrestai\.com\/sitemap\.xml/);
 });
 
-test("seo-full: homepage preloads poster; video stays metadata-only", async () => {
+test("seo-full: homepage preloads poster; video lives on watch page", async () => {
   const home = await read("index.html");
   assert.ok(home.includes('<link rel="preload" as="image" href="/assets/product-film/poster.webp"'));
-  assert.match(home, /<video[^>]*preload="metadata"[^>]*poster="\/assets\/product-film\/poster\.webp"/);
+  assert.doesNotMatch(home, /<video\b/);
+  assert.match(home, /href="\/product-overview\.html"/);
 });
 
 test("seo-full: shredder matrix export is ungated, copy and schema agree", async () => {

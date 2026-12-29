@@ -42,11 +42,9 @@ test('R1: each of the 4 workflow feature cards shows a real workspace capture', 
 // --- R2: film poster + static screenshot fallback --------------------------
 test('R2: the film keeps its poster and shows a static screenshot if the video cannot play', async () => {
   const html = await homepage();
-  assert.match(html, /<video[^>]+poster="\/assets\/product-film\/poster\.webp"/, 'film video has its poster frame');
-  const fallback = html.match(/<img[^>]+class="film-fallback"[^>]*>/);
-  assert.ok(fallback, 'film figure has a static fallback image');
-  assert.match(fallback[0], /src="\/assets\/product-film\/poster\.webp"/, 'fallback reuses the poster frame');
-  assert.match(fallback[0], /\bhidden\b/, 'fallback is hidden until the video fails');
+  assert.doesNotMatch(html, /<video\b/, 'homepage is not a watch page');
+  assert.match(html, /href="\/product-overview\.html"/, 'poster links to watch page');
+  assert.match(html, /<img src=\"\/assets\/product-film\/poster\.webp\"/, 'poster image shown');
   const filmJs = await readFile(new URL('assets/product-film.mjs', root), 'utf8');
   assert.match(filmJs, /film-fallback/, 'film module knows the fallback image');
   assert.match(filmJs, /fallback\.hidden\s*=\s*false/, 'film module reveals the fallback when the video is unavailable');
