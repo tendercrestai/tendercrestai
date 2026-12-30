@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,readdirSync} from 'node:fs';
+test('open-feed kind in latest ft_admit migration',()=>{const dir='supabase/migrations';const files=readdirSync(dir).filter(f=>f.endsWith('.sql')).sort();let latest='';for(const f of files){const s=readFileSync(dir+'/'+f,'utf8');if(s.includes('function public.ft_admit'))latest=s}assert.match(latest,/'open-feed'/)});
+test('all p_kind literals allowlisted',()=>{const mig=readFileSync('supabase/migrations/20261230120000_ft_admit_open_feed.sql','utf8');for(const k of ['sam','grants','nyc','dc-pass','socrata','webs','open-feed'])assert.ok(mig.includes("'"+k+"'"),k)});
