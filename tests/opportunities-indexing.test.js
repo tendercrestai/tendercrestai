@@ -70,13 +70,13 @@ test('Washington opportunities page states its source, login need and value limi
   const html = read('webs-opportunities.html');
   for (const text of ['WEBS', 'close date not stated', 'cached for up to one hour', 'Attachments are not imported', 'No estimated value is published by this feed', 'Full solicitation documents need a free WEBS login', 'soonest-closing']) assert.ok(html.includes(text), text);
 });
-test('shredder offers all eight opportunity providers and maps each to its detail endpoint', () => {
+test('shredder offers all fourteen opportunity providers and maps each to its detail endpoint', () => {
   const shredder = read('shredder.html');
-  for (const value of ['value="sam"', 'value="nyc"', 'value="grants"', 'value="los-angeles"', 'value="delaware"', 'value="montgomery-county"', 'value="dc"', 'value="webs"']) assert.ok(shredder.includes(value), value);
+  for (const value of ['value="sam"', 'value="nyc"', 'value="grants"', 'value="los-angeles"', 'value="delaware"', 'value="montgomery-county"', 'value="dc"', 'value="webs"', 'value="california-grants"', 'value="canada"', 'value="usac-erate"', 'value="uk-find-a-tender"', 'value="uk-contracts-finder"', 'value="world-bank"']) assert.ok(shredder.includes(value), value);
   const client = read('assets/free-tools.mjs');
-  for (const path of ["sam:'opportunities'", "nyc:'nyc-opportunities'", "grants:'grants-opportunities'", "'los-angeles':'la-opportunities'", "delaware:'delaware-opportunities'", "'montgomery-county':'montgomery-opportunities'", "dc:'dc-opportunities'", "webs:'webs-opportunities'"]) assert.ok(client.includes(path), path);
+  for (const path of ["sam:'opportunities'", "nyc:'nyc-opportunities'", "grants:'grants-opportunities'", "'los-angeles':'la-opportunities'", "delaware:'delaware-opportunities'", "'montgomery-county':'montgomery-opportunities'", "dc:'dc-opportunities'", "webs:'webs-opportunities'", "'california-grants':'california-grants-opportunities'", "canada:'canada-opportunities'", "'usac-erate':'usac-erate-opportunities'", "'uk-find-a-tender':'uk-find-a-tender-opportunities'", "'uk-contracts-finder':'uk-contracts-finder-opportunities'", "'world-bank':'world-bank-opportunities'"]) assert.ok(client.includes(path), path);
 });
-test('sitemap lists all eight opportunity feeds', () => {
+test('sitemap lists all fourteen opportunity feeds', () => {
   const sitemap = read('sitemap.xml');
   assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities</loc>'), 'federal feed in sitemap');
   assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities/nyc</loc>'), 'NYC feed in sitemap');
@@ -86,10 +86,11 @@ test('sitemap lists all eight opportunity feeds', () => {
   assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities/montgomery-county</loc><lastmod>2026-11-20</lastmod>'), 'Montgomery County feed in sitemap');
   assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities/dc</loc><lastmod>2026-11-20</lastmod>'), 'DC feed in sitemap');
   assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities/washington</loc><lastmod>2026-11-19</lastmod>'), 'Washington feed in sitemap');
+  for (const route of ['california-grants','canada','usac-erate','uk-find-a-tender','uk-contracts-finder','world-bank']) assert.ok(sitemap.includes('<loc>https://www.tendercrestai.com/opportunities/'+route+'</loc>'), route+' feed in sitemap');
 });
-test('every opportunity page links all eight sources in its source nav', () => {
-  for (const page of ['opportunities.html', 'nyc-opportunities.html', 'grants-opportunities.html', 'la-opportunities.html', 'delaware-opportunities.html', 'montgomery-opportunities.html', 'dc-opportunities.html', 'webs-opportunities.html']) {
+test('every opportunity page links all fourteen sources in its source nav', () => {
+  for (const page of ['opportunities.html', 'nyc-opportunities.html', 'grants-opportunities.html', 'la-opportunities.html', 'delaware-opportunities.html', 'montgomery-opportunities.html', 'dc-opportunities.html', 'webs-opportunities.html', 'california-grants-opportunities.html', 'canada-opportunities.html', 'usac-erate-opportunities.html', 'uk-find-a-tender-opportunities.html', 'uk-contracts-finder-opportunities.html', 'world-bank-opportunities.html']) {
     const html = read(page);
-    for (const href of ['/opportunities"', '/opportunities/nyc', '/opportunities/grants', '/opportunities/los-angeles', '/opportunities/delaware', '/opportunities/montgomery-county', '/opportunities/dc', '/opportunities/washington']) assert.ok(html.includes('href="' + href), page + ' links ' + href);
+    for (const href of ['/opportunities"', '/opportunities/nyc', '/opportunities/grants', '/opportunities/los-angeles', '/opportunities/delaware', '/opportunities/montgomery-county', '/opportunities/dc', '/opportunities/washington', '/opportunities/california-grants', '/opportunities/canada', '/opportunities/usac-erate', '/opportunities/uk-find-a-tender', '/opportunities/uk-contracts-finder', '/opportunities/world-bank']) assert.ok(html.includes('href="' + href), page + ' links ' + href);
   }
 });

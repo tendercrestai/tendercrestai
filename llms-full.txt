@@ -41,6 +41,12 @@ TenderCrest AI publishes free, searchable feeds of open government solicitations
 - [Federal grants](https://www.tendercrestai.com/opportunities/grants): Federal grant opportunities from Grants.gov.
 - [Los Angeles](https://www.tendercrestai.com/opportunities/los-angeles): City of Los Angeles solicitations from RAMP (Regional Alliance Marketplace for Procurement).
 - [Delaware](https://www.tendercrestai.com/opportunities/delaware): Delaware open bids.
+- [California Grants](https://www.tendercrestai.com/opportunities/california-grants): California state grants and loans.
+- [Canada](https://www.tendercrestai.com/opportunities/canada): Canadian federal tenders from CanadaBuys.
+- [USAC E-Rate](https://www.tendercrestai.com/opportunities/usac-erate): Schools and libraries Form 470 bidding notices, contacts stripped.
+- [UK Find a Tender](https://www.tendercrestai.com/opportunities/uk-find-a-tender): UK above-threshold tenders, OGL v3.0.
+- [UK Contracts Finder](https://www.tendercrestai.com/opportunities/uk-contracts-finder): UK contract opportunities, OGL v3.0.
+- [World Bank](https://www.tendercrestai.com/opportunities/world-bank): World Bank procurement notices, CC BY 4.0, contacts stripped.
 - [Montgomery County, MD](https://www.tendercrestai.com/opportunities/montgomery-county): Montgomery County solicitations.
 - [Washington, DC](https://www.tendercrestai.com/opportunities/dc): District of Columbia solicitations from PASS (Procurement Automated Support System).
 - [Washington State](https://www.tendercrestai.com/opportunities/washington): Washington State solicitations from WEBS (Washington's Electronic Business Solution).

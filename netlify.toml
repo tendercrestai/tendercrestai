@@ -537,6 +537,30 @@
   from = "/opportunities/washington"
   to = "/webs-opportunities.html"
   status = 200
+[[redirects]]
+  from = "/opportunities/california-grants"
+  to = "/california-grants-opportunities.html"
+  status = 200
+[[redirects]]
+  from = "/opportunities/canada"
+  to = "/canada-opportunities.html"
+  status = 200
+[[redirects]]
+  from = "/opportunities/usac-erate"
+  to = "/usac-erate-opportunities.html"
+  status = 200
+[[redirects]]
+  from = "/opportunities/uk-find-a-tender"
+  to = "/uk-find-a-tender-opportunities.html"
+  status = 200
+[[redirects]]
+  from = "/opportunities/uk-contracts-finder"
+  to = "/uk-contracts-finder-opportunities.html"
+  status = 200
+[[redirects]]
+  from = "/opportunities/world-bank"
+  to = "/world-bank-opportunities.html"
+  status = 200
 
 [functions."nyc-opportunities"]
   external_node_modules = ["pdfjs-dist", "sax"]
