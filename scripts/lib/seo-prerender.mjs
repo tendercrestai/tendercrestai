@@ -16,6 +16,12 @@ export const LANES = [
   { file: "montgomery-opportunities.html", route: "/opportunities/montgomery-county", fn: "montgomery-opportunities", name: "Montgomery County MD contract opportunities" },
   { file: "dc-opportunities.html", route: "/opportunities/dc", fn: "dc-opportunities", name: "DC PASS contract opportunities" },
   { file: "webs-opportunities.html", route: "/opportunities/washington", fn: "webs-opportunities", name: "Washington WEBS bids" },
+  { file: "california-grants-opportunities.html", route: "/opportunities/california-grants", fn: "california-grants-opportunities", name: "California grant opportunities" },
+  { file: "canada-opportunities.html", route: "/opportunities/canada", fn: "canada-opportunities", name: "Canada federal tender opportunities" },
+  { file: "usac-erate-opportunities.html", route: "/opportunities/usac-erate", fn: "usac-erate-opportunities", name: "USAC E-Rate Form 470 opportunities" },
+  { file: "uk-find-a-tender-opportunities.html", route: "/opportunities/uk-find-a-tender", fn: "uk-find-a-tender-opportunities", name: "UK Find a Tender opportunities" },
+  { file: "uk-contracts-finder-opportunities.html", route: "/opportunities/uk-contracts-finder", fn: "uk-contracts-finder-opportunities", name: "UK Contracts Finder opportunities" },
+  { file: "world-bank-opportunities.html", route: "/opportunities/world-bank", fn: "world-bank-opportunities", name: "World Bank procurement opportunities" },
 ];
 const BASE = process.env.SEO_FEED_BASE || "https://www.tendercrestai.com";
 const jsonLd = (o) => JSON.stringify(o).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");

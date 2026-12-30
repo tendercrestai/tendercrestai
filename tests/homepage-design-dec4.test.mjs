@@ -54,7 +54,7 @@ test('R2: the film keeps its poster and shows a static screenshot if the video c
 test('R3: an honest stats strip sits under the hero with real numbers only', async () => {
   const html = await homepage();
   const strip = section(html, '<section class="stats-strip"', '</section>');
-  assert.match(strip, /8/, 'stats strip states the live feed count');
+  assert.match(strip, /14 live feeds/, 'stats strip states the live feed count');
   assert.match(strip, /live feeds/i, 'stats strip names the feeds');
   assert.match(strip, /Free shredder/i, 'stats strip names the free shredder');
   assert.match(strip, /14-day trial/i, 'stats strip states the trial length');
@@ -62,10 +62,10 @@ test('R3: an honest stats strip sits under the hero with real numbers only', asy
 });
 
 // --- R4: sources strip ------------------------------------------------------
-test('R4: a sources strip names all 8 opportunity feeds', async () => {
+test('R4: a sources strip names all 14 opportunity feeds', async () => {
   const html = await homepage();
   const strip = section(html, '<section class="sources-strip"', '</section>');
-  for (const feed of ['SAM.gov', 'Grants.gov', 'New York City', 'Washington WEBS', 'Los Angeles', 'Delaware', 'Montgomery County MD', 'DC']) {
+  for (const feed of ['SAM.gov', 'Grants.gov', 'New York City', 'Washington WEBS', 'Los Angeles', 'Delaware', 'Montgomery County MD', 'DC', 'California Grants', 'CanadaBuys', 'USAC E-Rate', 'UK Find a Tender', 'UK Contracts Finder', 'World Bank']) {
     assert.ok(strip.includes(feed), `sources strip names ${feed}`);
   }
   assert.match(strip, /not endorsed/i, 'sources strip disclaims endorsement');
