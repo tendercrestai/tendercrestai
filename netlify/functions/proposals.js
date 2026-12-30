@@ -503,6 +503,6 @@ function createHandler(adapters={}){return async event=>{
   if(['assessCoverage','approveResponse','reviewEvidence','mergeDuplicate'].includes(action))await S.recordTrace(config,saved,user.id,data.requirementId||data.keeperId||state.evidence.find(e=>e.id===data.evidenceId)?.requirementId);
   if(action.startsWith('amendment')){const am=saved.state.amendments?.find(x=>x.id===data.amendmentId);const ch=am?.changes.find(x=>x.id===data.changeId);if(ch?.oldRequirementId)await S.recordTrace(config,saved,user.id,ch.oldRequirementId);}
   return kb.reply(200,await S.workspace(config,user,saved));
- }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Proposal workspace is temporarily unavailable. Saved work remains available.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
+ }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Proposal workspace is temporarily unavailable. Saved work remains available.',...(['subscription_required','subscription_past_due','billing_review'].includes(e.code)?{code:e.code,billingUrl:e.billingUrl||'/pricing'}:{})});}
 };}
 exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.entitlementMode=entitlementMode;

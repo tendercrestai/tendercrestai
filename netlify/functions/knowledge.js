@@ -175,7 +175,7 @@ function createHandler(adapters={}) {
    }
    if(p.action==='archive') {kb.exact(p,['action','orgId','documentId']);await kb.rpc(config,'kb_archive',{...actor,p_document:kb.uuid(p.documentId)});return kb.reply(200,{archived:true});}
    kb.fail(400,'Unknown knowledge action.');
-  }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
+  }catch(e){return kb.reply(e.status||503,{error:e.status?e.message:'Knowledge service is temporarily unavailable.',...(['subscription_required','subscription_past_due','billing_review'].includes(e.code)?{code:e.code,billingUrl:e.billingUrl||'/pricing'}:{})});}
  };
 }
 exports.handler=createHandler();exports.createHandler=createHandler;exports.READ_ACTIONS=READ_ACTIONS;exports.EXEMPT_ACTIONS=EXEMPT_ACTIONS;exports.entitlementMode=entitlementMode;

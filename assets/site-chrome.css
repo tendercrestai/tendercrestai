@@ -57,3 +57,28 @@ header .brand{white-space:nowrap;flex-shrink:0}
   header .nav-tab-btn{flex:1 1 0;min-width:0}
   .site-nav a{padding:.6rem .5rem}
 }
+/* Public UX slice (Dec 29, 2026): grouped mobile nav, tap targets,
+   overflow guards. Group labels exist only in the mobile panel; the
+   desktop row is the same ten links with no labels between them. */
+.site-nav-group{display:none}
+.site-nav a{min-height:44px;display:inline-flex;align-items:center}
+#privacy-choices button,.site-footer>button{min-height:44px}
+.site-footer{overflow-wrap:anywhere}
+.site-footer-col a{display:inline-flex;align-items:center;min-height:32px;padding:.15rem 0}
+@media (max-width:1100px){
+  .site-nav{gap:0}
+  .site-nav a{padding:.6rem .45rem;font-size:.85rem}
+}
+@media (max-width:720px){
+  .site-header.nav-open .site-nav,header.nav-open .site-nav{max-height:calc(100dvh - 7rem);overflow-y:auto;overscroll-behavior:contain;padding-bottom:.5rem}
+  .site-nav-group{display:block;padding:.7rem .5rem .2rem;font-size:.72rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#64748b}
+  .site-header.nav-open .site-nav a,header.nav-open .site-nav a{min-height:48px}
+  .site-nav .site-login-link{margin-top:.6rem;justify-content:center}
+  .site-nav .site-trial-link{justify-content:center;margin-top:.35rem}
+  .site-footer{padding:1.5rem 1rem calc(1.5rem + env(safe-area-inset-bottom))}
+  .site-footer-cols{gap:1.25rem}
+  .site-footer-col{flex:1 1 140px;min-width:0}
+  .site-footer-col li{margin:0}
+  .site-footer-col a{display:flex;min-height:44px;padding:.35rem 0}
+  .site-footer-extra a,.site-footer-extra button{display:inline-flex;align-items:center;min-height:44px}
+}

@@ -180,16 +180,36 @@ async function queueProposal(validated, attempt, context) {
       return reply(503, { error: "Account verification returned an unexpected response." });
     }
     if (accounts.records.length === 0) {
-      // New trials must start in Stripe Checkout on a selected plan. Never
-      // provision an unbilled Enterprise account as a submission side effect.
-      return reply(403, {
-        code: "subscription_required",
-        error: "Choose a plan and complete its 14-day trial checkout before submitting. If you just checked out, allow billing synchronization to finish.",
-        billingUrl: "/#pricing"
-      });
+      // Team member with no own Companies row: the emailed-draft quota
+      // comes from the org owner, matching workspace entitlement
+      // (Dec 29, 2026). The credit reservation and the queued row link
+      // to the owner's company; the submitter email stays the member's.
+      // An own inactive/past-due row never falls through to the owner:
+      // that bypass is a product decision, not taken here.
+      const entitlement = require("./lib/entitlement");
+      const resolved = await entitlement.entitlementForUser(context.config, context.user);
+      if (resolved.viaOrgOwner && resolved.company && entitlement.RANK[resolved.state] >= entitlement.RANK.trialing && !resolved.divergent) {
+        company = resolved.company;
+      } else if (resolved.viaOrgOwner && resolved.state === "past_due") {
+        return reply(403, {
+          code: "subscription_past_due",
+          error: "Your organization owner's payment is past due. Ask the owner to update their card in the billing portal before submitting.",
+          billingUrl: "/contact.html"
+        });
+      } else {
+        // New trials must start in Stripe Checkout on a selected plan. Never
+        // provision an unbilled Enterprise account as a submission side effect.
+        return reply(403, {
+          code: "subscription_required",
+          error: "Choose a plan and complete its 14-day trial checkout before submitting. If you just checked out, allow billing synchronization to finish.",
+          billingUrl: "/#pricing"
+        });
+      }
     } else {
       if (accounts.records.length !== 1) {
-        return reply(503, { error: "Multiple billing accounts match this email. Please contact support." });
+        // Credits are keyed by company row; duplicates fail closed with
+        // a distinct code (workspace tolerates agreeing duplicates).
+        return reply(503, { code: "billing_review", error: "Multiple billing accounts match this email. Please contact support so we can merge them.", billingUrl: "/contact.html" });
       }
       company = accounts.records[0];
     }
@@ -251,7 +271,8 @@ async function queueProposal(validated, attempt, context) {
     });
   } catch (error) {
     return reply(error.status || 503, {
-      error: error.status ? error.message : "Proposal submission is temporarily unavailable. Please try again later."
+      error: error.status ? error.message : "Proposal submission is temporarily unavailable. Please try again later.",
+      ...(error.code ? { code: error.code, billingUrl: error.billingUrl || "/pricing" } : {})
     });
   }
 }

@@ -79,6 +79,9 @@ export function syncSiteHeaderSession(doc = document, storage = globalThis.local
       if (trial) {
         trial.textContent = "Open workspace";
         trial.href = "/workspace.html";
+        // The built link carries a trial-routing aria-label; it must not
+        // keep describing a trial once the link opens the workspace.
+        if (typeof trial.removeAttribute === "function") trial.removeAttribute("aria-label");
       }
     } else {
       link.textContent = "Log in";
@@ -87,6 +90,7 @@ export function syncSiteHeaderSession(doc = document, storage = globalThis.local
       if (trial) {
         trial.textContent = "Start trial";
         trial.href = "/pricing";
+        if (typeof trial.setAttribute === "function") trial.setAttribute("aria-label", "Start a 14-day free trial: choose a plan on the pricing page first, card required at checkout");
       }
     }
     return true;

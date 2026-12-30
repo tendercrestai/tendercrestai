@@ -24,3 +24,20 @@
 #grant-monthly:focus-visible,#grant-annual:focus-visible{outline:3px solid #bd7300;outline-offset:3px}
 footer nav a{display:inline-flex;align-items:center;min-height:44px;padding:.35rem .15rem}
 summary{min-height:44px;padding-block:.55rem}
+/* Public UX slice (Dec 29, 2026): mobile overflow + tap targets.
+   Media and long words/URLs can never push the page sideways; code and
+   pre blocks scroll inside themselves; primary buttons and in-text
+   action links meet the 44px tap target. */
+img,video,iframe{max-width:100%}
+img{height:auto}
+pre,code{overflow-wrap:anywhere}
+pre{overflow-x:auto;max-width:100%}
+main{overflow-wrap:break-word}
+.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px}
+.actions a{min-height:44px}
+input,select,textarea{max-width:100%;font-size:1rem}
+@media(max-width:720px){
+  main{padding:2rem 1rem}
+  .actions .button{flex:1 1 100%}
+  h1{overflow-wrap:break-word}
+}
