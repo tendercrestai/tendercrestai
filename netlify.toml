@@ -67,6 +67,26 @@
   [headers.values]
     Content-Type = "text/vtt; charset=utf-8"
 
+# Minimal PWA/offline (Dec 29, 2026): the service worker must never be
+# served stale, or offline-fallback fixes would not reach installed
+# clients; the manifest needs its JSON media type; the offline page is
+# revalidated so the worker precaches the current copy on install.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+    Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+
+[[headers]]
+  for = "/offline.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
 # RFC 9728 protected-resource metadata is an extensionless static file (see
 # scripts/build-site.mjs), so its Content-Type is set explicitly here.
 [[headers]]

@@ -20,7 +20,7 @@ const MAX_RESPONSE = 2 * 1024 * 1024;
 const MAX_ITEMS = 1000;
 const ID_PATTERNS = {
   'los-angeles': /^\d{1,12}$/,
-  'delaware': /^[A-Za-z0-9][A-Za-z0-9-]{1,100}$/,
+  'delaware': /^[A-Za-z0-9][A-Za-z0-9_.-]{1,100}$/,
   'montgomery-county': /^\d{1,12}$/,
 };
 const ID_HINTS = {

@@ -188,10 +188,10 @@ test('auth page starts on no visible form so signed-in visitors never see the lo
   assert.match(html, /__authLoginFallback/);
 });
 
-test('hero video loads metadata so its duration shows instead of 0:00', async () => {
+test('homepage links to watch page instead of embedding video (PR162)', async () => {
   const html = await read('index.html');
-  assert.match(html, /<video[^>]*preload="metadata"/);
-  assert.doesNotMatch(html, /<video[^>]*preload="none"/);
+  assert.doesNotMatch(html, /<video[\s>]/);
+  assert.match(html, /product-overview/);
 });
 
 test('footer settings buttons carry their own small outlined style on every page', async () => {

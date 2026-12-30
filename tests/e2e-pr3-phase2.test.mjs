@@ -207,13 +207,18 @@ test('#19 client usage expands failed jobs with their reasons',()=>{
 // client-side daysLeft(), which uses the local date. The client now
 // passes its local date to the assistant action, and the server uses it
 // when it is a valid calendar date, falling back to UTC otherwise.
+// Relative dates (Dec 29, 2026): the original fixture closed 2026-12-11,
+// so after that date the assistant filtered it out as past and the suite
+// failed on the calendar, not on code. Always close 2 days from today.
+const isoDay=offset=>{const d=new Date(Date.now()+offset*86400000);return d.toISOString().slice(0,10);};
+const usDay=offset=>{const [y,m,d]=isoDay(offset).split('-');return m+'/'+d+'/'+y;};
 test('residual daysUntil uses the caller local date when valid, UTC otherwise',()=>{
- assert.equal(G.daysUntil('2026-12-11','2026-12-09'),2);
- assert.equal(G.daysUntil('2026-12-11','2026-12-10'),1);
- assert.equal(G.daysUntil('2026-12-11','2026-12-11'),0);
- assert.equal(G.daysUntil('2026-12-11','2026-02-30'),G.daysUntil('2026-12-11'));
- assert.equal(G.daysUntil('2026-12-11','not-a-date'),G.daysUntil('2026-12-11'));
- assert.equal(G.daysUntil('not-a-date','2026-12-09'),null);
+ assert.equal(G.daysUntil(isoDay(2),isoDay(0)),2);
+ assert.equal(G.daysUntil(isoDay(2),isoDay(1)),1);
+ assert.equal(G.daysUntil(isoDay(2),isoDay(2)),0);
+ assert.equal(G.daysUntil(isoDay(2),'2026-02-30'),G.daysUntil(isoDay(2)));
+ assert.equal(G.daysUntil(isoDay(2),'not-a-date'),G.daysUntil(isoDay(2)));
+ assert.equal(G.daysUntil('not-a-date',isoDay(0)),null);
 });
 test('residual assistant reasons use the passed local date',async()=>{
  const kb=require('../netlify/functions/lib/knowledge-base'),F=require('../netlify/functions/lib/free-tools');
@@ -222,12 +227,12 @@ test('residual assistant reasons use the passed local date',async()=>{
  F.db=async(c,path)=>{const m=path.match(/key=eq\.([^&]+)/);return m&&cache[m[1]]?[{body:cache[m[1]]}]:[];};
  kb.rpc=async(c,name,p)=>{if(name==='ft_admit')return null;if(name==='ft_cache_put'){cache[p.p_key]=p.p_body;return null;}throw Error('Unexpected RPC '+name);};
  global.fetch=async(url)=>{
-  if(url===G.SEARCH_URL)return new Response(JSON.stringify({errorcode:0,data:{hitCount:1,oppHits:[{id:1234567,number:'TEST-26-001',title:'Youth housing shelter program',agencyName:'Housing Department',openDate:'11/01/2026',closeDate:'12/11/2026',oppStatus:'posted'}]}}));
-  if(url===G.DETAIL_URL)return new Response(JSON.stringify({errorcode:0,data:{id:1234567,opportunityNumber:'TEST-26-001',opportunityTitle:'Youth housing shelter program',owningAgencyCode:'HD',docType:'synopsis',synopsis:{agencyName:'Housing Department',postingDateStr:'2026-11-01-00-00-00',responseDate:'12/11/2026',awardCeiling:'$200,000',awardFloor:'$50,000',applicantEligibilityDesc:'Eligible applicants: nonprofits.'}}}));
+  if(url===G.SEARCH_URL)return new Response(JSON.stringify({errorcode:0,data:{hitCount:1,oppHits:[{id:1234567,number:'TEST-26-001',title:'Youth housing shelter program',agencyName:'Housing Department',openDate:usDay(-30),closeDate:usDay(2),oppStatus:'posted'}]}}));
+  if(url===G.DETAIL_URL)return new Response(JSON.stringify({errorcode:0,data:{id:1234567,opportunityNumber:'TEST-26-001',opportunityTitle:'Youth housing shelter program',owningAgencyCode:'HD',docType:'synopsis',synopsis:{agencyName:'Housing Department',postingDateStr:isoDay(-30)+'-00-00-00',responseDate:usDay(2),awardCeiling:'$200,000',awardFloor:'$50,000',applicantEligibilityDesc:'Eligible applicants: nonprofits.'}}}));
   throw Error('Unexpected URL '+url);
  };
  try{
-  const out=await G.assistant({},{headers:{'x-nf-client-connection-ip':'192.0.2.1'}},{description:'A shelter and transitional housing program for young adults',answers:{},today:'2026-12-09'});
+  const out=await G.assistant({},{headers:{'x-nf-client-connection-ip':'192.0.2.1'}},{description:'A shelter and transitional housing program for young adults',answers:{},today:isoDay(0)});
   assert.equal(out.matches.length,1);
   assert.ok(out.matches[0].reasons.some(r=>r==='Closes in 2 days'),'reasons were '+JSON.stringify(out.matches[0].reasons));
  }finally{global.fetch=saved.fetch;kb.rpc=saved.rpc;F.db=saved.db;}

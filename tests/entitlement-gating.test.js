@@ -81,8 +81,11 @@ test('action classification defaults unknown/mutating to write', () => {
   assert.equal(compliance.entitlementMode('get'), 'read');
   const share = require('../netlify/functions/proposal-share');
   assert.equal(share.entitlementMode('create'), 'write');
-  assert.equal(share.entitlementMode('list'), 'read');
-  assert.equal(share.entitlementMode('revoke'), 'read'); // killing a link must stay possible past due
+  assert.equal(share.entitlementMode('list'), 'exempt'); // own links stay visible with no plan
+  assert.equal(share.entitlementMode('revoke'), 'exempt'); // killing a link must stay possible cancelled/no-plan
+  assert.equal(share.entitlementMode('followups'), 'read');
+  assert.equal(knowledge.entitlementMode({ action: 'invitePreview' }), 'exempt');
+  assert.equal(knowledge.entitlementMode({ action: 'inviteAccept' }), 'exempt');
 });
 
 test('proposals handler rejects none-state with code + billingUrl, past_due can list but not create', async () => {

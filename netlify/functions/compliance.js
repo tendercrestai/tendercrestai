@@ -159,7 +159,7 @@ function createHandler(adapters = {}) {
     } catch (error) {
       return reply(error instanceof security.RequestError ? error.status : 503, {
         error: error instanceof security.RequestError ? error.message : "Compliance preview is temporarily unavailable.",
-        ...(error && (error.code === "subscription_required" || error.code === "subscription_past_due") ? { code: error.code, billingUrl: "/pricing" } : {})
+        ...(error && (["subscription_required","subscription_past_due","billing_review"].includes(error.code)) ? { code: error.code, billingUrl: error.billingUrl || "/pricing" } : {})
       });
     }
   };

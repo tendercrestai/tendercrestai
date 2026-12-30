@@ -111,7 +111,7 @@ test('R8: Growth is marked Most popular, Grant Plus is named, and the RFP annual
 test('R9: a resources strip links the five existing pages', async () => {
   const html = await homepage();
   const strip = section(html, '<section class="resources-strip"', '</section>');
-  for (const href of ['/opportunities', '/tools/shredder', '/knowledge.html', '/compliance.html', '/security.html']) {
+  for (const href of ['/opportunities/all', '/tools/shredder', '/knowledge.html', '/compliance.html', '/security.html']) {
     assert.ok(strip.includes(`href="${href}"`), `resources strip links ${href}`);
   }
 });

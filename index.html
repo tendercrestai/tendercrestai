@@ -242,6 +242,9 @@
 
     .btn:disabled { opacity: .6; cursor: wait; }
     .hero-actions .btn { width: auto; flex: 0 1 220px; }
+    .hero-secondary-links { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem 1.25rem; margin: -.5rem auto 1.5rem; }
+    .hero-secondary-links a { display: inline-flex; align-items: center; min-height: 44px; padding: .35rem .15rem; font-size: .92rem; font-weight: 650; color: var(--primary); text-underline-offset: 3px; }
+    img, video { max-width: 100%; }
 
     /* Grants.gov search (Nov 25, 2026): a real layout, not the browser
        default. Label, input, and button in one row on desktop; stacked
@@ -606,7 +609,6 @@
          480px one column keeps long labels to two lines at most. */
       .hero-actions { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
       .hero-actions .btn { width: 100%; flex: none; min-width: 0; min-height: 3rem; padding: .75rem .75rem; font-size: .9rem; white-space: normal; text-align: center; line-height: 1.35; }
-      .hero-actions .btn:last-child { grid-column: 1 / -1; }
       .grant-search { flex-direction: column; align-items: stretch; }
       .grant-search label { text-align: left; }
       .grant-search input { flex: none; width: 100%; }
@@ -692,6 +694,7 @@
          header alone. */
       .mobile-sticky-cta { display: flex; align-items: center; gap: .5rem; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: .6rem .75rem calc(.6rem + env(safe-area-inset-bottom)); background: rgba(255,255,255,.97); border-top: 1px solid var(--slate-200); transition: transform .25s ease; }
       .mobile-sticky-cta.cta-hidden { transform: translateY(110%); pointer-events: none; }
+      body.tc-consent-open .mobile-sticky-cta { display: none; }
       .mobile-sticky-cta .btn { flex: 1 1 auto; min-width: 0; min-height: 44px; white-space: normal; text-align: center; line-height: 1.35; }
       .sticky-cta-dismiss { flex: 0 0 auto; width: 44px; height: 44px; border: 1px solid var(--slate-200); background: #fff; border-radius: 8px; font-size: 1.25rem; line-height: 1; color: var(--slate-600); cursor: pointer; }
       body { padding-bottom: 4rem; }
@@ -725,14 +728,19 @@
           Built for consultancies, nonprofits, and proposal teams.
         </p>
 
+        <!-- Hero CTA reduction (Dec 29, 2026): two buttons (the two
+             no-signup paths) instead of five competing ones. Watch,
+             pricing and workspace stay one tap away as secondary links
+             with 44px targets; no destination was removed. -->
         <div class="hero-actions">
           <a class="btn btn-primary" href="/demo.html#interactive-demo">Try Interactive Demo — No Credit Card Required</a>
-          <a class="btn btn-outline" href="/workspace.html">Open your proposal workspace</a>
-          <a class="btn btn-outline" href="#product-film" data-film-watch>Watch the 30-second overview</a>
-          <a class="btn btn-outline" href="#pricing"
-             onclick="switchTab('pricing'); return false;">See pricing &amp; allowances</a>
           <a class="btn btn-outline" href="/tools/shredder">Shred an RFP free — no signup</a>
         </div>
+        <p class="hero-secondary-links">
+          <a href="#product-film" data-film-watch>Watch the 30-second overview</a>
+          <a href="#pricing" onclick="switchTab('pricing'); return false;">See pricing &amp; allowances</a>
+          <a href="/workspace.html">Open your proposal workspace</a>
+        </p>
 
       <a class="ph-badge" href="https://www.producthunt.com/products/tendercrest-ai?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-tendercrest-ai" target="_blank" rel="noopener noreferrer" aria-label="View TenderCrest AI on Product Hunt (opens in a new tab)">
         <img alt="TenderCrest AI - Evidence-backed RFP responses, reviewed together | Product Hunt" width="250" height="54" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1302089&amp;theme=light&amp;t=1793649933551">

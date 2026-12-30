@@ -18,17 +18,30 @@
 // /teardowns, /compare, /partners, /pricing, /affiliates, /about);
 // .html suffixes elsewhere (/demo.html, /product.html, /samples.html,
 // /contact.html, /security.html, /privacy.html, /terms.html, /auth.html).
-const NAV = [
-  { label: 'Free Shredder', href: '/tools/shredder' },
-  { label: 'Bid Checker', href: '/tools/bid-check' },
-  { label: 'Opportunities', href: '/opportunities' },
-  { label: 'Grants', href: '/grants' },
-  { label: 'Guides', href: '/guides' },
-  { label: 'Teardowns', href: '/teardowns' },
-  { label: 'Interactive demo', href: '/demo.html' },
-  { label: 'Compare', href: '/compare' },
-  { label: 'Pricing', href: '/pricing' },
-  { label: 'Partners', href: '/affiliates' },
+// Nav simplification (Dec 29, 2026): the same ten destinations, grouped
+// so the mobile menu panel scans as three short lists instead of one
+// twelve-row wall. Group labels render only in the mobile panel (see
+// .site-nav-group in assets/site-chrome.css); desktop keeps the single
+// inline row. No destination was dropped, so no existing link breaks:
+// every href below is byte-identical to the flat list it replaced, and
+// the footer columns still carry the full set as well.
+const NAV_GROUPS = [
+  { title: 'Free tools & feeds', links: [
+    { label: 'Free Shredder', href: '/tools/shredder' },
+    { label: 'Bid Checker', href: '/tools/bid-check' },
+    { label: 'Opportunities', href: '/opportunities' },
+    { label: 'Grants', href: '/grants' },
+  ] },
+  { title: 'Product', links: [
+    { label: 'Interactive demo', href: '/demo.html' },
+    { label: 'Compare', href: '/compare' },
+    { label: 'Pricing', href: '/pricing' },
+  ] },
+  { title: 'Resources', links: [
+    { label: 'Guides', href: '/guides' },
+    { label: 'Teardowns', href: '/teardowns' },
+    { label: 'Partners', href: '/affiliates' },
+  ] },
 ];
 const COLUMNS = [
   { title: 'Product', links: [
@@ -83,10 +96,19 @@ const COLUMNS = [
   ] },
 ];
 function navLinks() {
-  return NAV.map((item) => `<a href="${item.href}">${item.label}</a>`).join('');
+  return NAV_GROUPS.map((group) =>
+    `<span class="site-nav-group" aria-hidden="true">${group.title}</span>` +
+    group.links.map((item) => `<a href="${item.href}">${item.label}</a>`).join('')
+  ).join('');
 }
 function actions() {
-  return `<a href="/auth.html" class="site-login-link">Log in</a><a href="/pricing" class="site-trial-link">Start trial</a>`;
+  // Start-trial routing clarity (Dec 29, 2026): the header button goes
+  // to the pricing page to choose a plan first, it does not start a
+  // trial by itself. The aria-label says so (and names the 14 days and
+  // the card) instead of implying one click starts billing; the visible
+  // label stays short for the nav row. assets/site-session.mjs swaps
+  // this aria-label out again when the link becomes "Open workspace".
+  return `<a href="/auth.html" class="site-login-link">Log in</a><a href="/pricing" class="site-trial-link" aria-label="Start a 14-day free trial: choose a plan on the pricing page first, card required at checkout">Start trial</a>`;
 }
 function columns() {
   return COLUMNS.map((col) => {

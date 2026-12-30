@@ -1,6 +1,19 @@
 const { RequestError } = require('./rfp-security');
 const QUOTAS = { 'Pro ($299/mo)': 5, 'Growth ($699/mo)': 20, 'Enterprise ($1,299/mo)': 60, 'Grant Starter ($19/mo)': 1, 'Grant Plus ($49/mo)': 5, 'Grant Pro ($99/mo)': 15 };
 const FAILED = new Set(['Failed', 'Quota Exceeded']);
+// Single source for the Stripe customer portal login link. The same URL
+// is hard-coded as a static link in auth.html and index.html (public
+// pages cannot import this module); tests/billing-quota-dec29.test.mjs
+// asserts all three stay identical. It is a generic login link: Stripe
+// emails a sign-in link to the billing address, so exposing it to the
+// signed-in account holder grants nothing by itself.
+const PORTAL_URL = 'https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00';
+function billingError(status, message, code, billingUrl) {
+  const error = new RequestError(status, message);
+  if (code) error.code = code;
+  if (billingUrl) error.billingUrl = billingUrl;
+  return error;
+}
 
 function monthlyPeriod(createdTime, now = Date.now()) {
   const origin = new Date(createdTime);
@@ -39,13 +52,22 @@ function entitlement(company, now = Date.now()) {
   const start = calendar ? calendar.start : Date.parse(fields['Billing Period Start'] || (trial ? company.createdTime : ''));
   const end = calendar ? calendar.end : fields['Billing Period End'] ? Date.parse(fields['Billing Period End']) : trial ? start + 30 * 86400000 : NaN;
   if (!['Active', 'Trialing'].includes(fields.Status)) {
-    throw new RequestError(403, 'Your subscription is inactive. Manage it through the Billing Portal.');
+    if (fields.Status === 'Past Due') {
+      throw billingError(403, 'Your payment is past due. Update your card in the billing portal to resume drafting and sending.', 'subscription_past_due', PORTAL_URL);
+    }
+    throw billingError(403, 'Your subscription is inactive. Manage it through the Billing Portal.', 'subscription_required', fields['Stripe Subscription ID'] ? PORTAL_URL : '/pricing');
   }
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
     throw new RequestError(503, 'Your billing period needs synchronization. Please contact support.');
   }
   if (now < start || now >= end) {
-    throw new RequestError(403, 'Your allowance has expired or renewal payment is pending.');
+    // Expired with a paid subscription on file reads as past due (renewal
+    // payment pending) and goes straight to the portal; an expired free
+    // trial is simply inactive and goes to pricing.
+    if (fields['Stripe Subscription ID']) {
+      throw billingError(403, 'Your allowance has expired or renewal payment is pending. Update your card in the billing portal.', 'subscription_past_due', PORTAL_URL);
+    }
+    throw billingError(403, 'Your allowance has expired or renewal payment is pending.', 'subscription_required', '/pricing');
   }
   // Annual subscriptions reset their monthly allowance each calendar month
   // (Dec 4, 2026): the Stripe billing period spans a year, so using it as
@@ -57,7 +79,17 @@ function entitlement(company, now = Date.now()) {
   if (!calendar && !trial && end - start >= ANNUAL_PERIOD_MS) {
     window = calendarMonthWindow(start, end, now);
   }
-  const quota = trial ? 60 : QUOTAS[fields['Subscription Tier'] || (complimentary ? fields['Calculated Tier'] : '')];
+  // Legacy unlinked trial (Trialing, no Stripe subscription): 60 credits
+  // for 30 days is the historical Enterprise trial and stays for rows
+  // with no recorded tier. But a complimentary account left in Trialing
+  // status with a recorded lower tier (e.g. Grant Starter) must not mint
+  // 60 credits: a recorded Subscription Tier caps the trial quota.
+  // Calculated Tier cannot be the signal here: its Airtable formula maps
+  // every unlinked Trialing row to Enterprise. Perpetual complimentary
+  // access still requires Status Active (product/ops decision, Dec 29
+  // 2026): Trialing always expires, complimentary flag or not.
+  const recordedTierQuota = QUOTAS[fields['Subscription Tier'] || ''];
+  const quota = trial ? (recordedTierQuota || 60) : QUOTAS[fields['Subscription Tier'] || (complimentary ? fields['Calculated Tier'] : '')];
   if (!quota) throw new RequestError(503, 'Your subscription plan needs review.');
   return { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), quota };
 }
@@ -286,7 +318,12 @@ async function computeSummary(config,company,root,headers,now=Date.now()) {
   let period;
   try { period=entitlement(company,now); } catch(e) {
     if(e.status!==403)throw e;
-    return {available:false,state:'inactive',plan:plan||null,message:e.message};
+    // Past due is its own state (direct portal link, no trial offer);
+    // lumping it into 'inactive' made the hub offer a fresh trial to a
+    // customer who only needs to update a card, and made the workspace
+    // banner call cancelled accounts past due.
+    const pastDue=e.code==='subscription_past_due';
+    return {available:false,state:pastDue?'past_due':'inactive',plan:plan||null,message:e.message,billingUrl:e.billingUrl||(pastDue?PORTAL_URL:'/pricing')};
   }
   const records=await history(company,root,headers);
   const missingLinkedRecords=(records.missingIds||[]).length;
@@ -315,11 +352,11 @@ const summaryCache = new Map();
 function clearUsageCache() { summaryCache.clear(); }
 async function summary(config,company,root,headers,now=Date.now()) {
   const fields=company.fields||{};
-  const cacheKey=[company.id,fields.Status,fields['Subscription Tier']||fields['Calculated Tier']||'',fields['Billing Period Start']||'',fields['Billing Period End']||'',company.createdTime||'',new Date(now).getUTCFullYear()+'-'+new Date(now).getUTCMonth()].join('|');
+  const cacheKey=[company.id,fields.Status,fields['Complimentary Access']===true?'comp':'',fields['Stripe Subscription ID']?'sub':'',fields['Subscription Tier']||fields['Calculated Tier']||'',fields['Billing Period Start']||'',fields['Billing Period End']||'',company.createdTime||'',new Date(now).getUTCFullYear()+'-'+new Date(now).getUTCMonth()].join('|');
   const cached=summaryCache.get(cacheKey);
   if (cached && now-cached.at<SUMMARY_CACHE_TTL_MS) return cached.value;
   const value=await computeSummary(config,company,root,headers,now);
   summaryCache.set(cacheKey,{at:now,value});
   return value;
 }
-module.exports = { entitlement, monthlyPeriod, calendarMonthWindow, reserve, finish, rpc, summary, reconcileUncertain, clearUsageCache, ledger, mergeLedgerEntries, LEDGER_PAGE_SIZE };
+module.exports = { PORTAL_URL, entitlement, monthlyPeriod, calendarMonthWindow, reserve, finish, rpc, summary, reconcileUncertain, clearUsageCache, ledger, mergeLedgerEntries, LEDGER_PAGE_SIZE };

@@ -18,8 +18,15 @@ export function createAccountUsage(container,getSession){
    const r=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+data.session.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    const usage=await r.json();if(!r.ok)throw Error(usage.error||'Your allowance is temporarily unavailable.');if(run!==epoch)return;
    container.replaceChildren();
-   if(usage.plan){const planLine=node('p','Plan: '+usage.plan);planLine.className='allowance-plan';container.append(planLine);}
-   if(!usage.available){container.append(node('p',usage.message));if(usage.state==='no_plan'){const a=node('a','View plans and trial terms');a.href='/#pricing';container.append(a);}}
+   if(usage.plan){const planLine=node('p','Plan: '+usage.plan.replace(/^Team(?=\s|\(|$)/,'Enterprise'));planLine.className='allowance-plan';container.append(planLine);}
+   if(usage.viaOrgOwner)container.append(node('p','Team plan: this allowance comes from your organization owner.'));
+   if(!usage.available){container.append(node('p',usage.message));
+    // Direct portal link for past due (allowlisted target only); pricing
+    // for no plan; support for billing review. Never a client-supplied URL.
+    const target=typeof usage.billingUrl==='string'&&(usage.billingUrl.startsWith('https://billing.stripe.com/')||usage.billingUrl.startsWith('/#')||usage.billingUrl==='/pricing'||usage.billingUrl==='/contact.html')?usage.billingUrl:null;
+    if(usage.state==='past_due'&&target){const a=node('a',usage.viaOrgOwner?'Contact support':'Open billing portal to update your card');a.href=target;if(target.startsWith('https://')){a.target='_blank';a.rel='noopener noreferrer';}container.append(a);}
+    else if(usage.state==='no_plan'){const a=node('a','View plans and trial terms');a.href='/#pricing';container.append(a);}
+    else if(target){const a=node('a','Get billing help');a.href=target;container.append(a);}}
    else{
     const period=usage.state==='trial'?'trial':'billing period';
     const resetShort=usage.periodEnd?new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'}).format(new Date(usage.periodEnd)):null;

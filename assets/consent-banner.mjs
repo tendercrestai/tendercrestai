@@ -97,6 +97,11 @@ function syncBodyPadding() {
   const height = banner.offsetHeight;
   const visible = (!banner.hidden && height) ? height + 'px' : '';
   d.body.style.paddingBottom = visible;
+  // While the panel is open, other fixed bottom bars (the homepage
+  // sticky demo bar) hide via this class instead of stacking under it.
+  if (d.body.classList && typeof d.body.classList.toggle === 'function') {
+    d.body.classList.toggle('tc-consent-open', !!visible);
+  }
   const root = d.documentElement;
   if (root && root.style) root.style.scrollPaddingBottom = visible;
 }
@@ -107,7 +112,7 @@ function ensureBanner() {
   banner.id = 'consent-banner';
   banner.setAttribute('aria-label', 'Privacy choices');
   banner.hidden = true;
-  banner.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:200;max-height:40vh;display:flex;flex-direction:column;background:#fff;color:#17243b;border-top:1px solid #94a3b8;box-shadow:0 -4px 16px rgb(0 0 0/.12);padding:8px 16px;font:inherit';
+  banner.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:200;max-height:40vh;max-height:40dvh;display:flex;flex-direction:column;box-sizing:border-box;background:#fff;color:#17243b;border-top:1px solid #94a3b8;box-shadow:0 -4px 16px rgb(0 0 0/.12);padding:8px 16px calc(8px + env(safe-area-inset-bottom));font:inherit';
   d.body.append(banner);
   if (typeof window !== 'undefined' && !resizeListenerAdded) {
     resizeListenerAdded = true;
@@ -165,7 +170,7 @@ function rowFor(option) {
   row.setAttribute('data-consent-id', option.id);
   row.style.cssText = 'display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;border-top:1px solid #e2e8f0;padding:6px 0';
   const text = element('div');
-  text.style.cssText = 'flex:1;min-width:220px';
+  text.style.cssText = 'flex:1;min-width:min(220px,100%)';
   const title = element('strong', option.title + ' — ' + stateLabel(option));
   text.append(title);
   const summary = element('p', option.summary);
@@ -174,6 +179,7 @@ function rowFor(option) {
   if (option.detailsHref) {
     const link = element('a', option.detailsText || 'Privacy details');
     link.href = option.detailsHref;
+    link.style.cssText = 'display:inline-flex;align-items:center;min-height:44px;padding:4px 2px';
     text.append(link);
   }
   const status = statusText(option);
@@ -194,7 +200,7 @@ function rowFor(option) {
   for (const [label, allowed] of [['Allow', true], ['Decline', false]]) {
     const b = element('button', label);
     b.type = 'button';
-    b.style.cssText = 'font:inherit;padding:10px 12px;border:1px solid #64748b;border-radius:6px;background:#eef2ff;color:#17243b;cursor:pointer';
+    b.style.cssText = 'font:inherit;min-height:44px;padding:10px 14px;border:1px solid #64748b;border-radius:6px;background:#eef2ff;color:#17243b;cursor:pointer';
     if (allowed && !canAllow(option)) b.disabled = true;
     let saved = null;
     try {
@@ -220,7 +226,7 @@ function render() {
   intro.style.cssText = 'margin:0;flex:none';
   b.append(intro);
   const rows = element('div');
-  rows.style.cssText = 'flex:1;min-height:0;overflow-y:auto';
+  rows.style.cssText = 'flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch';
   for (const option of options.values()) rows.append(rowFor(option));
   b.append(rows);
   const actions = element('div');
@@ -228,7 +234,7 @@ function render() {
   for (const [label, allowed] of [['Allow all', true], ['Decline all', false]]) {
     const button = element('button', label);
     button.type = 'button';
-    button.style.cssText = 'font:inherit;padding:10px 14px;border:1px solid #64748b;border-radius:6px;background:#1d4ed8;color:#fff;cursor:pointer';
+    button.style.cssText = 'font:inherit;min-height:44px;padding:10px 16px;border:1px solid #64748b;border-radius:6px;background:#1d4ed8;color:#fff;cursor:pointer';
     button.onclick = () => decideAll(allowed);
     actions.append(button);
   }
@@ -244,6 +250,7 @@ function evaluate() {
   // not hide the banner. Set display explicitly alongside it.
   b.style.display = b.hidden ? 'none' : 'flex';
   syncBodyPadding();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncBodyPadding);
 }
 function schedule() {
   if (renderScheduled) return;
@@ -274,5 +281,6 @@ export function showConsentBanner(focusId) {
   b.hidden = false;
   b.style.display = 'flex';
   syncBodyPadding();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncBodyPadding);
   refocus();
 }

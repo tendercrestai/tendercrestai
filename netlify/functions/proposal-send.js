@@ -150,7 +150,7 @@ function createHandler(adapters={}){const send=adapters.send||fetch;return async
    }catch(e){failed.push({recipientEmail:r.email,error:e&&e.message?e.message:'Send failed.'});}
   }
   return kb.reply(200,{sent,failed});
- }catch(e){const s=e.status||e.statusCode||500;return kb.reply(s,{error:s<500?(e.message||'Send failed.'):'Send failed. Please retry.',...(e.code==='subscription_required'||e.code==='subscription_past_due'?{code:e.code,billingUrl:'/pricing'}:{})});}
+ }catch(e){const s=e.status||e.statusCode||500;return kb.reply(s,{error:s<500?(e.message||'Send failed.'):'Send failed. Please retry.',...(['subscription_required','subscription_past_due','billing_review'].includes(e.code)?{code:e.code,billingUrl:e.billingUrl||'/pricing'}:{})});}
 };}
 exports.handler=createHandler();
 exports.createHandler=createHandler;

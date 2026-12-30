@@ -4,7 +4,7 @@ import {identifyUsage} from './analytics.mjs';
 import {enhancementUI} from './customer-workspace.mjs';
 import {uploadRfp} from './private-rfp-upload.mjs';
 import {filterReadinessItems,readinessStatusLabels,readinessKindLabels,requiredForms} from './readiness-model.mjs';
-import {createActionQueue,truncate,isNeedsInputOnly,draftNoTextMessage,partitionJobs,dedupeDraftJobs,matchEvidenceOutcome,matchEvidenceMessage,evidenceSupportValue,matchOutcomeSurvivesTabChange,suggestedEvidenceSummary,sendReadinessGate,projectLinkedAnalyses,savedAnalysisLabel,autoSizeTextarea,countText,formatFileSize,formatWarningReview,checklistCountsLine,formatActivityDate,shortId,sourceLineText,searchListItems,paginateList,pageRangeText,readableBlocker,blockerSearchText,blockerBreakdownLine,memberLabel,sourceNeedsReview,sourceReviewNote,requirementSourceNeedsReview,mergeablePairs,pipelineCountdown,nextPipelineTask,PIPELINE_TASK_TYPES,pipelineTaskType,buildGrantsCsv,ANSWER_CATEGORIES,answerCategory,shredRerunMessage,boardProgressLine} from './ui-helpers.mjs';
+import {createActionQueue,truncate,isNeedsInputOnly,draftNoTextMessage,partitionJobs,dedupeDraftJobs,matchEvidenceOutcome,matchEvidenceMessage,evidenceSupportValue,matchOutcomeSurvivesTabChange,suggestedEvidenceSummary,sendReadinessGate,projectLinkedAnalyses,savedAnalysisLabel,autoSizeTextarea,countText,formatFileSize,formatWarningReview,checklistCountsLine,formatActivityDate,shortId,sourceLineText,searchListItems,paginateList,pageRangeText,groupEvidenceGaps,sectionGroupSummary,readableBlocker,blockerSearchText,blockerBreakdownLine,memberLabel,sourceNeedsReview,sourceReviewNote,requirementSourceNeedsReview,mergeablePairs,pipelineCountdown,nextPipelineTask,PIPELINE_TASK_TYPES,pipelineTaskType,buildGrantsCsv,ANSWER_CATEGORIES,answerCategory,shredRerunMessage,boardProgressLine} from './ui-helpers.mjs';
 import {sampleBlockers,sampleBlockerMessage,SAMPLE_NOTE} from './sample-library.mjs';
 import {amendmentKindLabels,amendmentChangeTypeLabels,amendmentChangeStatusLabels,amendmentCounts} from './amendment-model.mjs';
 import {askConfirm} from './in-page-confirm.mjs';
@@ -161,7 +161,7 @@ function renderOrgControls(selectedId){
  const filter=$('org-filter');
  for(const o of myOrgs){if(![...filter.options].some(x=>x.value===o.org_id))filter.append(new Option(o.kb_organizations.name,o.org_id));}
 }
-async function projects(page=0){const data=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});$('projects').replaceChildren();if($('project-empty'))$('project-empty').hidden=data.projects.length>0;for(const p of data.projects){const c=card($('projects'),p.title);if(p.grant)c.append(node('p','Grant: funding opportunity (NOFO)'));const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));const isOpen=lastOpenedId===p.id;if(isOpen)c.append(node('p','Currently open'));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button(isOpen?'Reopen project':'Open project',()=>open(p.id)));}if(page)$('projects').append(button('Previous projects',()=>projects(page-1),true));if(data.hasMore)$('projects').append(button('More projects',()=>projects(page+1),true));return data;}
+async function projects(page=0){const data=await api({action:'list',page,query:projectQuery,...(orgFilter?{orgId:orgFilter}:{})});$('projects').replaceChildren();const proposalProjects=data.projects.filter(p=>!p.grant);if($('project-empty'))$('project-empty').hidden=proposalProjects.length>0||data.hasMore;for(const p of proposalProjects){const c=card($('projects'),p.title);const orgName=myOrgs.find(o=>o.org_id===p.org_id);if(orgName)c.append(node('p','Organization: '+orgName.kb_organizations.name));const isOpen=lastOpenedId===p.id;if(isOpen)c.append(node('p','Currently open'));c.append(node('p','Updated '+new Date(p.updated_at).toLocaleString()),button(isOpen?'Reopen project':'Open project',()=>open(p.id)));}if(page)$('projects').append(button('Previous projects',()=>projects(page-1),true));if(data.hasMore)$('projects').append(button('More projects',()=>projects(page+1),true));return data;}
 // My Grants board: grant projects only, closest close date first, no
 // close date last. The board reads every list page (up to 500 projects,
 // the same cap the duplicate-title check uses) so a grant is never hidden
@@ -365,25 +365,54 @@ async function loadContentLibrary(){
 // proposals; usage totals count only what exists (shared, viewed, words
 // drafted, signed, average days to sign-off). No "time saved" figure is
 // ever shown, because it would be invented.
+// Dashboard panels (Dec 29, 2026 E2E): approvals/usage/gaps used to sit
+// on their static "Loading…" text with no reset on reload, no timeout
+// short of the 90s fetch cap, and one organization's failure hid every
+// other organization's results behind a single error. Each panel now
+// resets to a loading state, times each organization out at 20s, keeps
+// the organizations that loaded, and offers Retry for the rest.
+const DASHBOARD_LOAD_TIMEOUT_MS=20000;
+const dashboardApi=(body,label)=>withTimeout(api(body),DASHBOARD_LOAD_TIMEOUT_MS,label+' timed out after 20 seconds. Use Retry below.');
+function dashboardRetry(host,label,reload){host.append(button('Retry '+label,()=>reload(),true));}
 async function loadProposalGaps(){
  const host=$('proposal-gaps-list'),status=$('proposal-gaps-status');
  if(!host)return;
  host.replaceChildren();
  const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
  if(!orgs.length){if(status)status.textContent='No organizations yet. Create one in Knowledge base first.';return;}
- try{
-  let total=0,trueTotal=0,truncated=false;
-  for(const org of orgs){
-   const data=await api({action:'gaps',orgId:org.org_id});
-   const gaps=data.gaps||[];total+=gaps.length;trueTotal+=data.total??gaps.length;truncated=truncated||!!data.truncated;
-   if(!gaps.length)continue;
-   const orgCard=card(host,'Gaps · '+org.kb_organizations.name);
-   // PR2 M11 (Dec 9, 2026): every gap is a link to its project and
-   // requirement. The old wall of 200 truncated lines had no links.
-   for(const g of gaps){const row=node('p');const a=node('a',g.projectTitle+' · '+(g.stableId||g.requirementId)+' · '+(g.category||'Uncategorized')+' · '+(g.mandatory||'Mandatory not stated')+' · '+g.text);a.href='#';a.onclick=e=>{e.preventDefault();tab='Requirements';reqListQuery=g.stableId||g.requirementId;reqListPage=0;void open(g.projectId);};row.append(a);orgCard.append(row);}
+ if(status)status.textContent='Loading proposal gaps…';
+ const all=[];let trueTotal=0,truncated=false;const failures=[];
+ for(const org of orgs){
+  try{
+   const data=await dashboardApi({action:'gaps',orgId:org.org_id},'Proposal gaps for '+org.kb_organizations.name);
+   const gaps=data.gaps||[];trueTotal+=data.total??gaps.length;truncated=truncated||!!data.truncated;
+   for(const g of gaps)all.push({...g,orgName:org.kb_organizations.name});
+  }catch(e){failures.push(org.kb_organizations.name+': '+e.message);}
+ }
+ // Hundreds of gaps (429 seen live) rendered as one flat wall. Search +
+ // 25-per-page pagination over the loaded gaps, grouped by project with
+ // category counts on the page being shown; each gap stays a link to its
+ // project and requirement (PR2 M11).
+ let query='',page=0;
+ const search=field(host,'Search evidence gaps','search','');
+ search.placeholder='Project, requirement code, category, or text';
+ const list=node('div');host.append(list);
+ const draw=()=>{
+  const filtered=searchListItems(all,query,g=>[g.orgName,g.projectTitle,g.stableId||g.requirementId,g.category,g.mandatory,g.text].join(' '));
+  const paged=paginateList(filtered,page,25);page=paged.page;
+  list.replaceChildren();
+  if(!filtered.length)list.append(node('p',all.length?'No evidence gaps match this search.':'No requirements without accepted evidence across your RFP proposals.'));
+  for(const group of groupEvidenceGaps(paged.items)){
+   const orgCard=card(list,group.projectTitle+' · '+group.gaps.length+' gap'+(group.gaps.length===1?'':'s')+' on this page');
+   orgCard.append(node('small',group.orgName+' · '+Object.entries(group.categories).map(([k,v])=>k+' '+v).join(' · ')));
+   for(const g of group.gaps){const row=node('p');const a=node('a',(g.stableId||g.requirementId)+' · '+(g.category||'Uncategorized')+' · '+(g.mandatory||'Mandatory not stated')+' · '+g.text);a.href='#';a.onclick=e=>{e.preventDefault();tab='Requirements';reqListQuery=g.stableId||g.requirementId;reqListPage=0;void open(g.projectId);};row.append(a);orgCard.append(row);}
   }
-  if(status)status.textContent=trueTotal?trueTotal+' requirement'+(trueTotal===1?'':'s')+' with no accepted evidence across '+orgs.length+' organization'+(orgs.length===1?'':'s')+(truncated?' (showing '+total+' of '+trueTotal+')':'')+'.':'No requirements without accepted evidence across your RFP proposals.';
- }catch(e){if(status)status.textContent='Proposal gaps could not be loaded: '+e.message;}
+  appendPager(list,paged,p=>{page=p;},draw);
+ };
+ search.oninput=()=>{query=search.value;page=0;draw();};
+ draw();
+ if(failures.length){host.append(node('p','Proposal gaps could not be loaded for '+failures.join('; ')));dashboardRetry(host,'proposal gaps',loadProposalGaps);}
+ if(status)status.textContent=(trueTotal?trueTotal+' requirement'+(trueTotal===1?'':'s')+' with no accepted evidence across '+orgs.length+' organization'+(orgs.length===1?'':'s')+(truncated?' (showing '+all.length+' of '+trueTotal+'; search covers the loaded gaps)':'')+'.':'No requirements without accepted evidence across your RFP proposals.')+(failures.length?' Some organizations failed to load; see Retry below.':'');
 }
 async function loadProposalUsage(){
  const host=$('proposal-usage-list'),status=$('proposal-usage-status');
@@ -391,15 +420,19 @@ async function loadProposalUsage(){
  host.replaceChildren();
  const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
  if(!orgs.length){if(status)status.textContent='No organizations yet. Create one in Knowledge base first.';return;}
- try{
-  for(const org of orgs){
-   const u=await api({action:'usage',orgId:org.org_id});
+ if(status)status.textContent='Loading proposal usage…';
+ const failures=[];let loaded=0;
+ for(const org of orgs){
+  try{
+   const u=await dashboardApi({action:'usage',orgId:org.org_id},'Proposal usage for '+org.kb_organizations.name);
+   loaded++;
    const c=card(host,'Usage · '+org.kb_organizations.name);
    c.append(node('p',u.projects+' RFP proposal'+(u.projects===1?'':'s')+' · '+u.shared+' shared link'+(u.shared===1?'':'s')+' · '+u.viewed+' opened · '+u.wordsDrafted.toLocaleString('en-US')+' words drafted (saved sections and completed previews) · '+u.signed+' signed'));
    c.append(node('p',u.avgTimeToSignature===null?'Average time to signature: not computable yet (no signed proposals with a creation date).':'Average time to signature: '+u.avgTimeToSignature+' days ('+u.avgTimeToSignatureBasis+')'));
-  }
-  if(status)status.textContent='Totals across '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.';
- }catch(e){if(status)status.textContent='Proposal usage could not be loaded: '+e.message;}
+  }catch(e){failures.push(org.kb_organizations.name+': '+e.message);}
+ }
+ if(failures.length){host.append(node('p','Proposal usage could not be loaded for '+failures.join('; ')));dashboardRetry(host,'proposal usage',loadProposalUsage);}
+ if(status)status.textContent=failures.length&&!loaded?'Proposal usage could not be loaded. Use Retry below.':'Totals across '+loaded+' of '+orgs.length+' organization'+(orgs.length===1?'':'s')+'.'+(failures.length?' Some organizations failed to load; see Retry below.':'');
 }
 // Funder dossier on a pipeline grant (Feature 2): the same dossier shape
 // as the feed card panel, rendered compactly on the My Grants board card.
@@ -529,7 +562,7 @@ async function loadClientUsage(){
  if(!host||!status||!list)return;
  host.hidden=false;list.replaceChildren();status.textContent='Loading client usage…';
  try{
-  const data=await api({action:'clientUsage'});
+  const data=await dashboardApi({action:'clientUsage'},'Client usage');
   if(!data.clients.length){status.textContent='No client organizations yet. Organizations you join appear here with their proposal activity.';return;}
   status.textContent=data.totals.projects+' projects · '+data.totals.jobs+' jobs across '+data.clients.length+' client '+(data.clients.length===1?'organization':'organizations')+'. Jobs are background drafting and processing runs; they are not emailed proposal credits.'+(data.truncated?' Showing at most the first 1,000 projects and jobs; totals may be incomplete for larger accounts.':'');
   for(const c of data.clients){
@@ -542,28 +575,31 @@ async function loadClientUsage(){
    // link to open the project for the full job list.
    if(c.jobs.failed>0){const det=node('details');det.append(node('summary','Failed jobs ('+c.jobs.failed+') — what failed and why'));if(!(c.failedJobs||[]).length)det.append(node('p','Failed jobs could not be listed from this response. Open the project for the full job list.'));for(const f of c.failedJobs||[]){det.append(node('p',(f.projectTitle||'Untitled project')+' · '+(f.kind||'job')+' · '+(f.createdAt?new Date(f.createdAt).toLocaleString():'date unknown')+' · '+(jobErrorText({error_code:f.errorCode})||'Failed with no reason recorded.')));if(f.projectId)det.append(button('Open project',()=>{void open(f.projectId);},true));}if(c.failedTruncated)det.append(node('p','Showing the first '+(c.failedJobs||[]).length+' failed jobs. Open the project for the full job list.'));row.append(det);}
   }
- }catch(e){status.textContent='Client usage could not be loaded: '+e.message;}
+ }catch(e){status.textContent='Client usage could not be loaded: '+e.message;dashboardRetry(list,'client usage',loadClientUsage);}
 }
-async function open(id){view=await api({action:'get',projectId:id});lastOpenedId=id;history.replaceState(null,'','#'+id);analysis=null;const fromList=!$('dashboard').hidden;$('dashboard').hidden=true;render();if(fromList)$('project').scrollIntoView();message('Saved project loaded.');}
+async function open(id){view=await api({action:'get',projectId:id});if(view.project.state&&view.project.state.grant&&tab==='Send & Track')tab='Overview';lastOpenedId=id;history.replaceState(null,'','#'+id);analysis=null;const fromList=!$('dashboard').hidden;$('dashboard').hidden=true;render();if(fromList)$('project').scrollIntoView();message('Saved project loaded.');}
 async function loadApprovalInbox(){
  const host=$('approval-inbox-list'),status=$('approval-inbox-status');
  if(!host)return;
  host.replaceChildren();
  const orgs=myOrgs.filter(o=>!orgFilter||o.org_id===orgFilter);
  if(!orgs.length){if(status)status.textContent='No organizations yet.';return;}
- try{
-  let total=0;
-  for(const org of orgs){
-   const data=await api({action:'approvalInbox',orgId:org.org_id});
+ if(status)status.textContent='Loading approvals…';
+ let total=0,loaded=0;const failures=[];
+ for(const org of orgs){
+  try{
+   const data=await dashboardApi({action:'approvalInbox',orgId:org.org_id},'Approvals for '+org.kb_organizations.name);
+   loaded++;
    const approvals=data.approvals||[];total+=approvals.length;
    for(const a of approvals){
     const c=card(host,(a.projectTitle||'Proposal')+' · submitted revision '+a.submittedRevision);
     c.append(node('p','Submitted '+new Date(a.createdAt).toLocaleString()+(a.note?' · Note: '+a.note:'')));
     c.append(button('Open project',()=>open(a.projectId),true));
    }
-  }
-  if(status)status.textContent=total?total+' proposal'+(total===1?'':'s')+' awaiting your approval.':'Nothing awaiting your approval.';
- }catch(e){if(status)status.textContent='Approvals could not be loaded: '+e.message;}
+  }catch(e){failures.push(org.kb_organizations.name+': '+e.message);}
+ }
+ if(failures.length){host.append(node('p','Approvals could not be loaded for '+failures.join('; ')));dashboardRetry(host,'approvals',loadApprovalInbox);}
+ if(status)status.textContent=(total?total+' proposal'+(total===1?'':'s')+' awaiting your approval.':loaded?'Nothing awaiting your approval.':'Approvals could not be loaded. Use Retry below.')+(failures.length&&loaded?' Some organizations failed to load; see Retry below.':'');
 }
 // Dashboard homes (Dec 9, 2026, UX #9): Proposals and My Grants are
 // separate homes. Proposal customers never see the grant sections
@@ -811,7 +847,7 @@ function overview(parent,s){
     void drawOvLib();
    }
   }
-  if(canWrite()){const bf=form(parent,'Grant budget: table and narrative',async()=>{const rows=[];for(const row of budgetRows.querySelectorAll('[data-budget-row]')){const item=row.querySelector('[data-item]').value.trim(),amountText=row.querySelector('[data-amount]').value.trim(),note=row.querySelector('[data-note]').value.trim();if(!item&&!amountText&&!note)continue;const amount=amountText===''?0:Number(amountText);if(!Number.isFinite(amount)||amount<0)throw Error('Budget amount for '+(item||'this line')+' must be a number from 0 up.');rows.push({item,amount,note});}await mutate('budget',{rows,narrative:budgetNarrative.value});render();message('Budget saved.');});bf.append(node('p','Simple table and narrative only. No indirect-cost rates, modular budgets, multi-year schedules or sub-awards.'));const budgetRows=node('div');bf.append(budgetRows);const addRow=(r)=>{const row=node('div');row.setAttribute('data-budget-row','');const item=node('input');item.setAttribute('data-item','');item.placeholder='Budget item';item.maxLength=200;item.value=r?.item||'';const amount=node('input');amount.setAttribute('data-amount','');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount (USD)';amount.inputMode='decimal';amount.value=r?.amount??'';const note=node('input');note.setAttribute('data-note','');note.placeholder='Note';note.maxLength=500;note.value=r?.note||'';row.append(item,amount,note);budgetRows.append(row);};for(const r of (s.budget?.rows||[]))addRow(r);if(!(s.budget?.rows||[]).length)addRow();bf.append(button('Add budget line',()=>addRow(),true));const budgetNarrative=field(bf,'Budget narrative','textarea',s.budget?.narrative||'');submit(bf,'Save budget');}}
+  if(canWrite()){const bf=form(parent,'Grant budget: table and narrative',async()=>{const rows=[];for(const row of budgetRows.querySelectorAll('[data-budget-row]')){const item=row.querySelector('[data-item]').value.trim(),amountText=row.querySelector('[data-amount]').value.trim(),note=row.querySelector('[data-note]').value.trim();if(!item&&!amountText&&!note)continue;const amount=amountText===''?0:Number(amountText);if(!Number.isFinite(amount)||amount<0)throw Error('Budget amount for '+(item||'this line')+' must be a number from 0 up.');rows.push({item,amount,note});}await mutate('budget',{rows,narrative:budgetNarrative.value});render();message('Budget saved.');});bf.append(node('p','Simple table and narrative only. No indirect-cost rates, modular budgets, multi-year schedules or sub-awards.'));const budgetRows=node('div');bf.append(budgetRows);const addRow=(r)=>{const row=node('div');row.setAttribute('data-budget-row','');const item=node('input');item.setAttribute('data-item','');item.placeholder='Budget item';item.setAttribute('aria-label','Budget item');item.maxLength=200;item.value=r?.item||'';const amount=node('input');amount.setAttribute('data-amount','');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount (USD)';amount.setAttribute('aria-label','Budget amount in USD');amount.inputMode='decimal';amount.value=r?.amount??'';const note=node('input');note.setAttribute('data-note','');note.placeholder='Note';note.setAttribute('aria-label','Budget note');note.maxLength=500;note.value=r?.note||'';row.append(item,amount,note);budgetRows.append(row);};for(const r of (s.budget?.rows||[]))addRow(r);if(!(s.budget?.rows||[]).length)addRow();bf.append(button('Add budget line',()=>addRow(),true));const budgetNarrative=field(bf,'Budget narrative','textarea',s.budget?.narrative||'');submit(bf,'Save budget');}}
  checklist(parent);if(view.readinessView){const rc=card(parent,'Submission readiness');rc.append(node('p',view.readinessView.scopeNote));for(const l of view.readinessView.summary.lines)rc.append(node('p',l));if(view.readinessView.factorCoverage){const fc=view.readinessView.factorCoverage;rc.append(node('p',fc.coveragePercent===null?'Evaluation-factor coverage: no evaluation factors in '+(s.grant?'this NOFO.':'this RFP.'):'Evaluation-factor coverage: '+fc.covered+' of '+fc.total+' factors have drafted responses ('+fc.coveragePercent+'%).'));if(fc.note)rc.append(node('p',fc.note));}rc.append(node('p',view.readinessView.summary.done+' done · '+view.readinessView.summary.notApplicable+' not applicable · '+view.readinessView.summary.unresolved+' outstanding of '+view.readinessView.summary.total+' items.'),button('Open Review',()=>{tab='Review';render();},true));}if(view.amendments&&view.amendments.length){const ac=card(parent,'Solicitation amendments ('+view.amendments.length+')');for(const a of view.amendments){const counts=amendmentCounts(a);ac.append(node('p','Version '+a.versionNumber+' · '+amendmentKindLabels[a.kind]+' · '+a.status+' · '+counts.unresolved+' of '+counts.total+' proposed changes unresolved.'));}ac.append(button('Open Amendments',()=>{tab='RFP';render();},true));}unresolvedCard(parent);const approved=s.sections.filter(x=>x.status==='approved').length,sc=card(parent,'Proposal sections');sc.append(node('p',s.sections.length+' sections · '+approved+' approved · '+(s.sections.length-approved)+' need review.'),button('Open in Draft',()=>{tab='Draft';render();},true));
  // PR2 UX #5 (Dec 9, 2026): the full approval card lives in Review.
  // Overview keeps a one-line status with a link to it; pricing moved
@@ -881,7 +917,7 @@ function rfp(parent,s){parent.append(node('p','Upload privately, review extracte
  // PR2 M20 (Dec 9, 2026): the bare "Resume an existing owned
  // analysis" heading gets a plain-language explanation.
  parent.append(node('p','Use an RFP you already uploaded and analyzed. Pick a saved analysis below, or paste its analysis ID.'));
- const f2=form(parent,'Resume an existing owned analysis',async()=>{const chosen=list.value||id.value.trim();if(!chosen)throw Error('Choose a saved analysis first.');analysis=await compliance({action:'get',analysisId:chosen});prefillAnalysisId=null;render();});const list=select(f2,'Saved analysis',[['','Choose a saved analysis']],prefillAnalysisId||'');const id=field(f2,'Or paste an analysis ID','text',prefillAnalysisId||'');compliance({action:'list'}).then(r=>{for(const a of r.analyses)list.append(new Option(savedAnalysisLabel(a,s.analysis?.id||null),a.id));if(prefillAnalysisId)list.value=prefillAnalysisId;}).catch(()=>{list.replaceChildren(new Option('Saved analyses could not be loaded — paste an ID below',''));});if(prefillAnalysisId)parent.append(node('p','Analysis from the compliance page is ready here. Click Load analysis, then share the snapshot to add its requirements to this project.'));submit(f2,'Load analysis');}
+ const f2=form(parent,'Resume an existing owned analysis',async()=>{const chosen=list.value||id.value.trim();if(!chosen)throw Error('Choose a saved analysis first.');analysis=await compliance({action:'get',analysisId:chosen});prefillAnalysisId=null;render();});const list=select(f2,'Saved analysis',[['','Loading saved analyses…']],prefillAnalysisId||'');const id=field(f2,'Or paste an analysis ID','text',prefillAnalysisId||'');compliance({action:'list'}).then(r=>{if(!r.analyses.length){list.replaceChildren(new Option('No saved analyses yet — upload an RFP above',''));return;}list.replaceChildren(new Option('Choose a saved analysis',''));for(const a of r.analyses)list.append(new Option(savedAnalysisLabel(a,s.analysis?.id||null),a.id));if(prefillAnalysisId)list.value=prefillAnalysisId;}).catch(()=>{list.replaceChildren(new Option('Saved analyses could not be loaded — paste an ID below',''));});if(prefillAnalysisId)parent.append(node('p','Analysis from the compliance page is ready here. Click Load analysis, then share the snapshot to add its requirements to this project.'));submit(f2,'Load analysis');}
  if(analysis){const c=card(parent,'Extracted RFP · '+analysis.analysis.status);for(const doc of analysis.analysis.documents){c.append(node('h4',doc.name));for(const part of doc.segments){const line=sourceLineText(part);if(line)c.append(node('small',line));c.append(node('blockquote',part.text));}}for(const w of analysis.analysis.warnings)c.append(node('p',w));const label=node('label'),checked=node('input');checked.type='checkbox';label.append(checked,node('span',' I reviewed the extracted text and consent to analysis with the configured AI service.'));const shareConfirm=node('div');
  // Dec 10, 2026 (E2E follow-up item 3): "Analysis saved" used to imply
  // the requirements were in the project, but nothing was shared until
@@ -1248,10 +1284,43 @@ function draftTab(parent,s){if(featureFlags.intelligence)enhancement.studio(pare
  }
  // PR2 UX #5 (Dec 9, 2026): the Draft tab is the studio, the library, and
  // pricing. Review, the checker and sending moved to Review / Send & Track.
- pricingCard(parent,s);
+ if(!s.grant)pricingCard(parent,s);
  libraryPanel(parent,s);
  for(const archive of s.archivedResponses||[]){const d=node('details');d.append(node('summary','Previous amendment response · '+archive.archivedAt));d.append(node('p','Read-only historical text. Evidence may be stale. Verify it against current requirements before reuse.'));for(const sec of archive.sections){d.append(node('h4',sec.title),node('pre',sec.text));}parent.append(d);}
- const filter=field(parent,'Filter sections by title','search','');const picker=select(parent,'Section',s.sections.map(x=>[x.id,sectionOptionLabel(x,s)]),s.sections[0]?.id||'');filter.oninput=()=>{const q=filter.value.toLowerCase(),current=picker.value;picker.replaceChildren();for(const x of s.sections.filter(x=>!q||sectionSearchText(x,s).toLowerCase().includes(q)))picker.append(new Option(sectionOptionLabel(x,s),x.id));picker.value=[...picker.options].some(o=>o.value===current)?current:picker.options[0]?.value||'';if(picker.value!==current)show();};const area=node('div');parent.append(area);const show=()=>{area.replaceChildren();const section=s.sections.find(x=>x.id===picker.value);if(!section)return;const c=card(area,section.title);c.dataset.section=section.id;const reqLabels=section.requirementIds.map(id=>{const r=s.requirements.find(x=>x.id===id);return r?.stableId||id;});c.append(node('small',`Revision ${section.revision} · ${section.status} · requirements ${reqLabels.join(', ')}`));if(section.sampleDerived)c.append(node('p',SAMPLE_NOTE));const input=field(c,'Proposal text','textarea',section.text);input.className='editor';input.disabled=!canWrite();const save=node('p','Saved');save.className='save-state';save.setAttribute('role','status');c.append(save);let saving=false;
+ const filter=field(parent,'Filter sections by title','search','');filter.placeholder='Title, status, requirement code, or requirement text';
+ const picker=select(parent,'Section',s.sections.map(x=>[x.id,sectionOptionLabel(x,s)]),s.sections[0]?.id||'');
+ // Large projects (a grant with 177 sections seen live): the picker alone
+ // is one long list. Above 25 sections, add a status-grouped summary, a
+ // status filter, and a 25-per-page section browser driven by the same
+ // search; opening a row selects it in the picker and scrolls to the
+ // editor. Pricing (above) already sits before this editor, so empty
+ // pricing sections can be filled without hunting below the editor.
+ let sectionStatus='',sectionPage=0;const browserHost=node('div'),browserList=node('div');
+ const drawSectionBrowser=()=>{
+  browserList.replaceChildren();
+  if(s.sections.length<=25)return;
+  const summary=sectionGroupSummary(s.sections);
+  browserList.append(node('p',s.sections.length+' sections · '+summary.map(g=>g.status+' '+g.count+(g.unverified?' ('+g.unverified+' unverified)':'')).join(' · ')+'. Showing 25 at a time; search or filter by status to narrow.'));
+  const q=filter.value.toLowerCase();
+  const matching=s.sections.filter(x=>(!sectionStatus||x.status===sectionStatus)&&(!q||sectionSearchText(x,s).toLowerCase().includes(q)));
+  const paged=paginateList(matching,sectionPage,25);sectionPage=paged.page;
+  if(!matching.length)browserList.append(node('p','No sections match this search and status.'));
+  for(const x of paged.items){
+   const row=node('p');
+   row.append(button(sectionOptionLabel(x,s)+' · '+x.status+(x.unverified?' · unverified':''),()=>{
+    if(dirty){message('Save or copy your changes first.',true);return;}
+    if(![...picker.options].some(o=>o.value===x.id))picker.append(new Option(sectionOptionLabel(x,s),x.id));
+    picker.value=x.id;show();area.scrollIntoView();
+   },true));
+   browserList.append(row);
+  }
+  appendPager(browserList,paged,p=>{sectionPage=p;},drawSectionBrowser);
+ };
+ if(s.sections.length>25){const statusFilter=select(browserHost,'Section status',[['','All statuses'],...sectionGroupSummary(s.sections).map(g=>[g.status,g.status+' ('+g.count+')'])],'');statusFilter.onchange=()=>{sectionStatus=statusFilter.value;sectionPage=0;drawSectionBrowser();};}
+ browserHost.append(browserList);parent.append(browserHost);
+ filter.oninput=()=>{const q=filter.value.toLowerCase(),current=picker.value;picker.replaceChildren();for(const x of s.sections.filter(x=>!q||sectionSearchText(x,s).toLowerCase().includes(q)))picker.append(new Option(sectionOptionLabel(x,s),x.id));picker.value=[...picker.options].some(o=>o.value===current)?current:picker.options[0]?.value||'';sectionPage=0;drawSectionBrowser();if(picker.value!==current)show();};
+ drawSectionBrowser();
+ const area=node('div');parent.append(area);const show=()=>{area.replaceChildren();const section=s.sections.find(x=>x.id===picker.value);if(!section)return;const c=card(area,section.title);c.dataset.section=section.id;const reqLabels=section.requirementIds.map(id=>{const r=s.requirements.find(x=>x.id===id);return r?.stableId||id;});c.append(node('small',`Revision ${section.revision} · ${section.status} · requirements ${reqLabels.join(', ')}`));if(section.sampleDerived)c.append(node('p',SAMPLE_NOTE));const input=field(c,'Proposal text','textarea',section.text);input.className='editor';input.disabled=!canWrite();const save=node('p','Saved');save.className='save-state';save.setAttribute('role','status');c.append(save);let saving=false;
  async function autosave(){
   // Dec 10, 2026 (E2E follow-up item 18): the autosave used to hold
   // the busy flag directly and call mutate() outside the action queue,
@@ -1295,7 +1364,7 @@ function draftTab(parent,s){if(featureFlags.intelligence)enhancement.studio(pare
 // readiness, the go/no-go card, and team discussion — instead of four
 // separate tabs. Send & Track gathers sending, sharing, and exports.
 function reviewTab(parent,s){approvalCard(parent,s);reviewPanel(parent,s);checkerPanel(parent,s);readinessPanel(parent,s);if(featureFlags.intelligence){enhancement.intelligence(parent,s);enhancement.quality(parent,s);}else bid(parent,s);reviews(parent,s);savedRecords(parent);}
-function sendTrackTab(parent,s){if(!s.grant){sendWizard(parent,s);tracking(parent,s);}else parent.append(node('p','Sharing and tracking are for RFP proposals. Grant projects export from here.'));exportsPanel(parent,s);}
+function sendTrackTab(parent,s){if(!s.grant){sendWizard(parent,s);tracking(parent,s);}else parent.append(node('p','Grant applications go to the funder through its own portal, so there are no share links or open tracking here. Export your grant package below.'));exportsPanel(parent,s);}
 function referenceGuidance(parent,s){
  const intro=card(parent,'Cited response-structure guidance');intro.append(node('p','Use optional public references to organise a response. The current RFP defines the requirements; your approved company evidence must support every capability claim.'),node('p','This collection contains government delivery guidance and historical technical documentation. It is not a library of verified full winning proposals, and using a reference does not establish compliance or predict a win.'));
  // PR2 M6 (Dec 9, 2026): the feature is env-gated. When it is off the
@@ -1568,17 +1637,17 @@ function pricingCard(parent,s){const pricing=s.pricing&&Array.isArray(s.pricing.
  const groupsEl=node('div');pc.append(groupsEl);
  function drawGroups(){groupsEl.replaceChildren();const names=[...new Set([...rowsEl.querySelectorAll('[data-group]')].map(i=>i.value.trim()).filter(Boolean))];if(!names.length)return;groupsEl.append(node('p','Choice groups: tick "Force a choice" when the recipient must pick at least one option in the group.'));for(const name of names){const l=node('label'),box=node('input');box.type='checkbox';box.checked=forceChoices.get(name)||false;box.onchange=()=>forceChoices.set(name,box.checked);l.append(box,node('span',' Force a choice in "'+name+'"'));groupsEl.append(l);}}
  function addRow(r){const row=node('div');row.setAttribute('data-pricing-row','');
-  const desc=node('input');desc.placeholder='Description';desc.maxLength=200;desc.value=r?.description||'';desc.setAttribute('data-desc','');
-  const amount=node('input');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount';amount.inputMode='decimal';amount.value=r?.amount??'';amount.setAttribute('data-amount','');
-  const typeSel=node('select');typeSel.setAttribute('data-type','');for(const t of ['amount','percent'])typeSel.append(new Option(t==='amount'?'Amount':'Percent of same-billing subtotal',t));typeSel.value=r?.amountType||'amount';
-  const billSel=node('select');billSel.setAttribute('data-billing','');for(const b of ['one-off','monthly','quarterly','annually'])billSel.append(new Option(b,b));billSel.value=r?.billing||'one-off';
-  const qty=node('input');qty.type='number';qty.min='0';qty.step='any';qty.placeholder='Qty';qty.value=r?.quantity??1;qty.setAttribute('data-qty','');
-  const qtyMode=node('select');qtyMode.setAttribute('data-qty-mode','');qtyMode.append(new Option('Fixed quantity','fixed'),new Option('Client sets quantity','client'));qtyMode.value=r?.quantityMode||'fixed';
-  const qmin=node('input');qmin.type='number';qmin.min='0';qmin.step='any';qmin.placeholder='Min qty';qmin.value=r?.quantityMin??'';qmin.setAttribute('data-qmin','');
-  const qmax=node('input');qmax.type='number';qmax.min='0';qmax.step='any';qmax.placeholder='Max qty';qmax.value=r?.quantityMax??'';qmax.setAttribute('data-qmax','');
+  const desc=node('input');desc.placeholder='Description';desc.setAttribute('aria-label','Pricing line description');desc.maxLength=200;desc.value=r?.description||'';desc.setAttribute('data-desc','');
+  const amount=node('input');amount.type='number';amount.min='0';amount.step='any';amount.placeholder='Amount';amount.setAttribute('aria-label','Pricing line amount');amount.inputMode='decimal';amount.value=r?.amount??'';amount.setAttribute('data-amount','');
+  const typeSel=node('select');typeSel.setAttribute('data-type','');typeSel.setAttribute('aria-label','Pricing line amount type');for(const t of ['amount','percent'])typeSel.append(new Option(t==='amount'?'Amount':'Percent of same-billing subtotal',t));typeSel.value=r?.amountType||'amount';
+  const billSel=node('select');billSel.setAttribute('data-billing','');billSel.setAttribute('aria-label','Pricing line billing period');for(const b of ['one-off','monthly','quarterly','annually'])billSel.append(new Option(b,b));billSel.value=r?.billing||'one-off';
+  const qty=node('input');qty.type='number';qty.min='0';qty.step='any';qty.placeholder='Qty';qty.setAttribute('aria-label','Pricing line quantity');qty.value=r?.quantity??1;qty.setAttribute('data-qty','');
+  const qtyMode=node('select');qtyMode.setAttribute('data-qty-mode','');qtyMode.setAttribute('aria-label','Pricing line quantity mode');qtyMode.append(new Option('Fixed quantity','fixed'),new Option('Client sets quantity','client'));qtyMode.value=r?.quantityMode||'fixed';
+  const qmin=node('input');qmin.type='number';qmin.min='0';qmin.step='any';qmin.placeholder='Min qty';qmin.setAttribute('aria-label','Pricing line minimum quantity');qmin.value=r?.quantityMin??'';qmin.setAttribute('data-qmin','');
+  const qmax=node('input');qmax.type='number';qmax.min='0';qmax.step='any';qmax.placeholder='Max qty';qmax.setAttribute('aria-label','Pricing line maximum quantity');qmax.value=r?.quantityMax??'';qmax.setAttribute('data-qmax','');
   const optL=node('label'),opt=node('input');opt.type='checkbox';opt.checked=!!r?.optional;opt.setAttribute('data-optional','');optL.append(opt,node('span',' Optional'));
-  const disc=node('input');disc.type='number';disc.min='0';disc.max='100';disc.step='any';disc.placeholder='Discount %';disc.value=r?.discount??'';disc.setAttribute('data-discount','');
-  const group=node('input');group.placeholder='Choice group (optional)';group.maxLength=100;group.value=r?.choiceGroup||'';group.setAttribute('data-group','');group.onchange=drawGroups;
+  const disc=node('input');disc.type='number';disc.min='0';disc.max='100';disc.step='any';disc.placeholder='Discount %';disc.setAttribute('aria-label','Pricing line discount percent');disc.value=r?.discount??'';disc.setAttribute('data-discount','');
+  const group=node('input');group.placeholder='Choice group (optional)';group.setAttribute('aria-label','Pricing choice group (optional)');group.maxLength=100;group.value=r?.choiceGroup||'';group.setAttribute('data-group','');group.onchange=drawGroups;
   const del=button('Delete',()=>{row.remove();drawGroups();},true);
   row.append(desc,amount,typeSel,billSel,qty,qtyMode,qmin,qmax,optL,disc,group,del);rowsEl.append(row);}
  for(const r of pricing.rows)addRow(r);if(!pricing.rows.length)addRow();
@@ -1678,7 +1747,7 @@ window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.return
 
 // Entitlement banner (Dec 27, 2026): server gates workspace writes on
 // plan state; this only explains it. Past due keeps read/export.
-async function entitlementBanner(){try{const s=await session(),r=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+s.access_token}});if(!r.ok)return;const u=await r.json();if(u.available)return;const bar=node('div');bar.className='error';bar.setAttribute('role','alert');const pastDue=/past due|inactive|expired|renewal/i.test(u.message||'');bar.append(node('p',pastDue?'Your payment is past due. You can read and export existing work. Update your card in the billing portal to resume drafting and sending.':'Choose a plan to use the workspace. Drafting, knowledge base, share and send need an active or trialing plan.'));const a=node('a',pastDue?'Open billing':'See plans and start trial');a.href=pastDue?'/auth.html?next=hub':'/pricing.html';bar.append(a);$('app').prepend(bar);}catch{/* Banner is explanatory only; server gating still applies. */}}
+async function entitlementBanner(){try{const s=await session(),r=await fetch('/.netlify/functions/account-usage',{headers:{Authorization:'Bearer '+s.access_token}});if(!r.ok)return;const u=await r.json();if(u.available)return;const bar=node('div');bar.className='error';bar.setAttribute('role','alert');const pastDue=u.state==='past_due';bar.append(node('p',pastDue?'Your payment is past due. You can read and export existing work. Update your card in the billing portal to resume drafting and sending.':'Choose a plan to use the workspace. Drafting, knowledge base, share and send need an active or trialing plan.'));const a=node('a',pastDue?'Open billing':'See plans and start trial');a.href=pastDue&&typeof u.billingUrl==='string'&&/^https:\/\/billing\.stripe\.com\//.test(u.billingUrl)?u.billingUrl:'/pricing.html';bar.append(a);$('app').prepend(bar);}catch{/* Banner is explanatory only; server gating still applies. */}}
 async function init(){const response=await fetch('/.netlify/functions/proposal-config',{signal:AbortSignal.timeout(15000)});let config;try{config=await response.json();}catch{throw Error('The service did not return usable data. Reload the page to retry.');}if(!response.ok||!config.enabled)throw Error(config.error||'Proposal workspace is not enabled for this deployment.');featureFlags=config.features||{};const {createClient}=await withTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/+esm'),20000,'The sign-in service could not load. Check your connection and reload.');client=createClient(config.url,config.key);const sessionResult=await withTimeout(client.auth.getSession(),15000,'Sign-in check timed out. Reload to retry.');user=sessionResult.data.session?.user;if(!user){const id=location.hash.slice(1);$('login').querySelector('a').href='/auth.html?next=workspace'+(/^[a-f0-9-]{36}$/i.test(id)?'&project='+encodeURIComponent(id):'');$('login').hidden=false;message('Sign in to access your private projects.');return;}client.auth.onAuthStateChange(async(event,s)=>{const current=user;if(!current)return;const outcome=await resolveAuthChange(event,s,current,()=>client.auth.getSession());if(outcome.kind==='ignore'||user!==current)return;void identifyUsage(null);accountEpoch++;sessionEndReason=outcome.kind;user=null;view=null;dirty=false;clearTimeout(saveTimer);$('app').hidden=true;$('login').hidden=false;$('panel').replaceChildren();message(outcome.kind==='account-changed'?('You are now signed in as '+(outcome.user&&outcome.user.email?outcome.user.email:'a different account')+'. Sign in again to continue with that account.'):'Your session ended. Sign in again to continue.');});await session();$('app').hidden=false;void entitlementBanner();const orgs=await knowledge({action:'organizations'});myOrgs=orgs.organizations||[];renderOrgControls();$('project-settings').onclick=()=>{settingsOpen=true;render();};$('org-filter').onchange=()=>{orgFilter=$('org-filter').value;run(async()=>{await showProjects();await loadClientUsage();await loadProposalGaps();await loadProposalUsage();});};$('grants-stage-filter').onchange=()=>{boardStage=$('grants-stage-filter').value;renderGrantsBoard();};$('home-proposals').onclick=()=>setDashboardHome('proposals');$('home-grants').onclick=()=>setDashboardHome('grants');setDashboardHome(dashboardHome());
 // CSV export (Feature 3): exactly the currently filtered board rows, as
 // a plain client-side download, never an emailed file.

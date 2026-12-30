@@ -7,7 +7,7 @@ disabled inputs inside. Same class of defeat as the consent banner
 (AGENTS.md); knowledge.css already carries this rule, workspace.css
 lacked it. This hides every hidden element on the dashboard, not just
 the org fields. */
-[hidden]{display:none!important}input,textarea,select,button{font:inherit}input,textarea,select{display:block;max-width:100%;width:100%;padding:10px;border:1px solid #8d9db3;border-radius:6px}textarea{min-height:110px;resize:vertical}.editor{min-height:300px}button{padding:10px 16px;background:var(--blue);color:white;border:0;border-radius:7px;cursor:pointer;margin:4px 6px 4px 0}button:disabled{opacity:.55;cursor:wait}button.secondary{background:#e7eefb;color:#173d80}button[aria-current=page]{outline:3px solid #e4a72a;background:#1d4ed8;color:#fff;font-weight:700}
+[hidden]{display:none!important}input,textarea,select,button{font:inherit}input,textarea,select{display:block;max-width:100%;width:100%;padding:10px;border:1px solid #5b6b82;border-radius:6px}textarea{min-height:110px;resize:vertical}.editor{min-height:300px}button{padding:10px 16px;background:var(--blue);color:white;border:0;border-radius:7px;cursor:pointer;margin:4px 6px 4px 0}button:disabled{opacity:.55;cursor:wait}button.secondary{background:#e7eefb;color:#173d80}button[aria-current=page]{outline:3px solid #e4a72a;background:#1d4ed8;color:#fff;font-weight:700}
 #tabs{position:sticky;top:0;z-index:20;background:#f5f8fc;padding:8px 0;border-bottom:1px solid var(--line);box-shadow:0 2px 6px #17243b11}
 /* PR2 B3 (Dec 9, 2026): the 15-tab sticky nav wrapped to 7 rows and
 covered ~55% of a 540px viewport. The 7-tab restructure fixed most of

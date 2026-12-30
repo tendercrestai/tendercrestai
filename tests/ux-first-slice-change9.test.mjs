@@ -33,7 +33,7 @@ test("dashboard sections each carry a plain-language subtitle", async () => {
     ["My answers", "Approved answers you can reuse in any grant proposal."],
     ["Proposal gaps", "Requirements with no accepted evidence yet."],
     ["Proposal usage", "How your proposals are progressing, per organization."],
-    ["Your projects", "Your RFP and grant proposals."],
+    ["Your projects", "Your RFP proposals. Grant projects are under the Grants tab above."],
     ["Client usage", "Proposal activity in organizations you joined."],
     ["Start a proposal", "Create a private project from your RFP or funding opportunity."],
   ]) {
