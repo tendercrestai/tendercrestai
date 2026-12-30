@@ -40,7 +40,7 @@
       width: 100%;
       margin-top: 6px;
       padding: 13px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid #64748b;
       border-radius: 8px;
       font-size: 16px;
     }
@@ -63,6 +63,7 @@
       background: none;
       color: #2563eb;
       padding: 8px;
+      min-height: 44px;
       margin: 4px 0;
       font-size: 14px;
       font-weight: 600;
@@ -134,6 +135,7 @@
   <main class="card">
     <h1>TenderCrest AI</h1>
     <p>Secure customer account access</p>
+    <p id="auth-loading" role="status">Loading sign-in…</p>
 
     <section id="login" class="hidden">
       <h2>Welcome back</h2>
@@ -260,7 +262,8 @@ if(authConfig&&supabaseModule){
     const redirectBase = location.origin + "/auth.html";
     let recoveryMode = false;
 
-    function show(view) {
+    function show(view, moveFocus = false) {
+      const loading = $("auth-loading"); if (loading) loading.remove();
       views.forEach(id => $(id).classList.toggle("hidden", id !== view));
       $("message").textContent = "";
       $("message").className = "";
@@ -269,6 +272,10 @@ if(authConfig&&supabaseModule){
       // account view was squeezed into the 440px login card.
       document.title = view === "account" ? "My account | TenderCrest AI" : view === "signup" ? "Create account | TenderCrest AI" : "Customer Login | TenderCrest AI";
       document.querySelector("main.card").classList.toggle("wide", view === "account");
+      // Focus management (Dec 29, 2026 E2E): switching views via a link
+      // used to leave focus on the now-hidden link (lost to <body>).
+      // Move focus to the new view heading; initial load does not steal it.
+      if (moveFocus) { const h = $(view).querySelector("h2"); if (h) { h.tabIndex = -1; h.focus(); } }
     }
 
     function notify(text, error = false) {
@@ -289,7 +296,7 @@ if(authConfig&&supabaseModule){
     }
 
     document.querySelectorAll("[data-view]").forEach(button => {
-      button.addEventListener("click", () => show(button.dataset.view));
+      button.addEventListener("click", () => show(button.dataset.view, true));
     });
 
     // Resend-confirmation (Dec 27, 2026 audit): there was no way to ask for

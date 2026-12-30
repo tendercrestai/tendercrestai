@@ -90,6 +90,17 @@ export function opportunityCountLine(shown, total, page, pageSize = 25) {
   const totalText = Number.isSafeInteger(total) ? " · " + total.toLocaleString("en-US") + " matching notices in total" : "";
   return "Page " + (page + 1) + ": " + shown + " open opportunities" + totalText + " (" + pageSize + " per page)";
 }
+// Grants lane count (Dec 29, 2026 E2E): the feed total (e.g. 1,357) is
+// the Grants.gov hit count before closed/past/duplicate rows are dropped
+// from the page, so a page can show far fewer (e.g. 11) than 25. Label
+// page items vs total plainly so the two numbers never read as a bug.
+export function grantsCountLine(shown, total, page, pageSize = 25) {
+  const totalText = Number.isSafeInteger(total) ? " of " + total.toLocaleString("en-US") + " matching grant" + (total === 1 ? "" : "s") + " in total" : "";
+  const sparse = shown < pageSize && Number.isSafeInteger(total) && (page + 1) * pageSize < total
+    ? " This page is short because closed, past-due and duplicate grants are removed after each page is fetched; use Next page for more."
+    : "";
+  return "Page " + (page + 1) + ": showing " + shown + " grant" + (shown === 1 ? "" : "s") + " on this page" + totalText + " (up to " + pageSize + " per page)." + sparse;
+}
 
 // --- Draft preview with no draftable evidence (sweep finding #4) ---------
 // A preview whose text is only [NEEDS INPUT:...] / [NEEDS REVIEW:...]
@@ -445,9 +456,15 @@ export function bidFactorLabel(key) {
 // Enterprise customer. The checkout section is only for accounts with no
 // active allowance; an unavailable usage lookup fails open so a no-plan
 // account is never locked out of starting a trial by a usage outage.
+// State-aware (Dec 29, 2026): past_due needs the billing portal, not a
+// second subscription, and billing_review (duplicate Companies rows)
+// needs support, not a trial that would mint a third row. Only no_plan
+// and inactive (cancelled/expired, resubscribe) get the offer. A team
+// member on the owner's plan arrives as available, so no offer either.
 export function shouldShowTrialCheckout(usage) {
   if (!usage || typeof usage.available !== "boolean") return true;
-  return usage.available === false;
+  if (usage.available) return false;
+  return usage.state !== "past_due" && usage.state !== "billing_review";
 }
 // Nov 25 full-site review, logged-in #11: the pricing page must mark the
 // plan the signed-in account already holds, so the account is never
@@ -462,7 +479,7 @@ export function planCardId(plan) {
   if (value.startsWith("Grant Starter")) return "grant-starter";
   if (value.startsWith("Grant Plus")) return "grant-plus";
   if (value.startsWith("Grant Pro")) return "grant-pro";
-  if (value.startsWith("Enterprise")) return "enterprise";
+  if (value.startsWith("Enterprise") || value.startsWith("Team")) return "enterprise"; // legacy stored label for the $1,299 plan
   if (value.startsWith("Growth")) return "growth";
   if (value.startsWith("Pro")) return "pro";
   return null;
@@ -545,6 +562,70 @@ export function pageRangeText(page) {
   const from = page.page * page.pageSize + 1;
   const to = Math.min(page.total, (page.page + 1) * page.pageSize);
   return "Showing " + from + " to " + to + " of " + page.total + ".";
+}
+
+// Evidence gaps (Dec 29, 2026 E2E): a dashboard can hold hundreds of gaps
+// (429 seen live). Group the page being shown by organization + project,
+// with per-category counts, instead of one flat wall of links. Order is
+// first-seen so grouping never re-sorts the server's list.
+export function groupEvidenceGaps(gaps) {
+  const groups = [];
+  const byKey = new Map();
+  for (const g of gaps || []) {
+    const key = (g.orgName || "") + "\u0000" + (g.projectId || g.projectTitle || "");
+    let group = byKey.get(key);
+    if (!group) {
+      group = {orgName: g.orgName || "", projectId: g.projectId || "", projectTitle: g.projectTitle || "Proposal", gaps: [], categories: {}};
+      byKey.set(key, group); groups.push(group);
+    }
+    group.gaps.push(g);
+    const category = g.category || "Uncategorized";
+    group.categories[category] = (group.categories[category] || 0) + 1;
+  }
+  return groups;
+}
+
+// Draft sections (Dec 29, 2026 E2E): a grant project can hold 177
+// sections. Summarize them by status (plus unverified) so the section
+// browser can group/filter instead of presenting one long picker only.
+export function sectionGroupSummary(sections) {
+  const groups = [];
+  const byStatus = new Map();
+  for (const x of sections || []) {
+    const status = x.status || "draft";
+    let group = byStatus.get(status);
+    if (!group) { group = {status, count: 0, unverified: 0}; byStatus.set(status, group); groups.push(group); }
+    group.count++;
+    if (x.unverified) group.unverified++;
+  }
+  return groups;
+}
+
+// Whole-proposal preview display (Dec 29, 2026 E2E): cover/pricing (and
+// any other) sections with no text rendered as a blank block, which read
+// as a broken preview. Display only: the accept flow still sends the
+// server preview unchanged, so this guidance is never saved as draft text.
+// A pricing section shows the saved pricing-table lines when they exist,
+// and a cover shows the known title/company, before falling back to
+// guidance on where to fill the section in.
+export function previewSectionDisplay(section, context = {}) {
+  const text = String(section?.text || "");
+  if (text.trim()) return text;
+  const title = String(section?.title || "This section");
+  if (/pricing|cost|price/i.test(title)) {
+    const rows = (context.pricingRows || []).filter((r) => r && (r.description || r.amount !== undefined));
+    if (rows.length) return rows.map((r) => (r.description || "Pricing line") + " · " +
+      (r.amountType === "percent" ? r.amount + "%" : "$" + r.amount) +
+      (r.billing ? " · " + r.billing : "") + (r.optional ? " · optional" : "")).join("\n") +
+      "\n(From the saved pricing table above the section editor. This preview section itself has no draft text yet.)";
+    return "No pricing yet. Add lines in the Pricing table above the section editor in the Draft tab, or write this section in the editor below.";
+  }
+  if (/cover/i.test(title)) {
+    const lines = [context.projectTitle, context.companyName].filter(Boolean);
+    if (lines.length) return lines.join("\n") + "\n(Cover text is not drafted yet. Write it in the section editor below.)";
+    return "No cover text yet. Write it in the section editor below.";
+  }
+  return "No text yet for \u201c" + title + "\u201d. Write it in the section editor below, or generate a section preview once its evidence is approved.";
 }
 // Next-page button for a server-paged list (opportunities, grants): when
 // the server total is unknown (null), the only signal that there are no

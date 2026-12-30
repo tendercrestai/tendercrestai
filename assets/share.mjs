@@ -40,7 +40,7 @@ function renderSignature(view){
  else if(sig.signed){const p=document.createElement('p');p.textContent='Signed by '+sig.signedBy+' on '+new Date(sig.signedAt).toLocaleString()+'.';wrap.append(p);}
  else{
   const p=document.createElement('p');p.textContent='The sender asked you to sign this proposal. Type your name and sign below.';wrap.append(p);
-  const input=document.createElement('input');input.type='text';input.placeholder='Your full name';input.maxLength=200;wrap.append(input);
+  const input=document.createElement('input');input.type='text';input.placeholder='Your full name';input.setAttribute('aria-label','Your full name');input.autocomplete='name';input.maxLength=200;wrap.append(input);
   const btn=document.createElement('button');btn.textContent='Sign proposal';
   btn.onclick=async()=>{const name=input.value.trim();if(!name){showError('Type your name before signing.');return;}btn.disabled=true;try{await post({action:'event',token,type:'sign',signerName:name});wrap.innerHTML='';const ok=document.createElement('p');ok.textContent='Signed by '+name+' on '+new Date().toLocaleString()+'.';wrap.append(ok);}catch(e){showError(e.message);btn.disabled=false;}};
   wrap.append(btn);

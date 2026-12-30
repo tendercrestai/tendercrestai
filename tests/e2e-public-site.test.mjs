@@ -90,9 +90,9 @@ test("#5 grant pricing matches the code: same capabilities, volume only", async 
   assert.match(pricing, /<td>Knowledge base<\/td><td>Included<\/td><td>Included<\/td><td>Included<\/td>/);
   assert.match(pricing, /The knowledge base is the same on every RFP plan/);
   const plans = await read("netlify/functions/lib/customer-care.js");
-  assert.match(plans, /'grant-starter':\{[^}]*allowance:1\}/);
-  assert.match(plans, /'grant-plus':\{[^}]*allowance:5\}/);
-  assert.match(plans, /'grant-pro':\{[^}]*allowance:15\}/);
+  assert.match(plans, /'grant-starter':\{[^}]*allowance:1,/);
+  assert.match(plans, /'grant-plus':\{[^}]*allowance:5,/);
+  assert.match(plans, /'grant-pro':\{[^}]*allowance:15,/);
 });
 
 test("#11 trial CTAs route new visitors to signup, not login", async () => {
@@ -170,7 +170,8 @@ test("#14 demo: no raw codes, rounding shown, video duration, grant demo", async
   const demoHtml = await read("demo.html");
   // Root cause of the 0:00 total: preload="none" fetched no metadata, so
   // the browser had no duration until play. Metadata preload fixes it.
-  assert.match(demoHtml, /<video[^>]*preload="metadata"/);
+  assert.doesNotMatch(demoHtml, /<video[\s>]/);
+  assert.match(demoHtml, /product-overview/);
   assert.ok(!demoHtml.includes('preload="none"'), "no preload=none video left");
 });
 

@@ -97,8 +97,8 @@ function renderTable() {
   const body=$("rows");body.replaceChildren();
   for(const row of rows) {
     const tr=el("tr"), id=el("td");
-    const label="R"+String(state.requirements.findIndex(r=>r.id===row.id)+1).padStart(4,"0");
-    const edit=el("button","Edit "+label);edit.type="button";edit.disabled=busy;edit.onclick=()=>openEdit(row);id.append(edit,el("small",stableRequirementId(row)));tr.append(id);
+    const label=stableRequirementId(row);
+    const edit=el("button","Edit "+label);edit.type="button";edit.disabled=busy;edit.onclick=()=>openEdit(row);id.append(edit);tr.append(id);
     for(const text of [row.requirement,row.category,row.mandatory]) tr.append(el("td",text));
     const source=el("td");
     for(const s of row.sources){source.append(el("p",sourceLabel(s)));const reason=sourceNeedsReview(s,row.requirement);if(reason)source.append(el("p",sourceReviewNote(reason)));}
@@ -142,12 +142,20 @@ function render(result, sources=true) {
   // Similar pairs used to render as two raw UUIDs. Label each side the way
   // the table does (R-number plus the requirement text) so the alert is
   // actionable without copying an ID anywhere.
-  const pairLabel=(id)=>{const i=state.requirements.findIndex(r=>r.id===id);if(i<0)return shortId(id);const r=state.requirements[i];return "R"+String(i+1).padStart(4,"0")+" · "+truncate(r.requirement,80);};
+  const pairLabel=(id)=>{const r=state.requirements.find(x=>x.id===id);if(!r)return shortId(id);return stableRequirementId(r)+" · "+truncate(r.requirement,80);};
   for(const pair of state.similar_pairs || [])list.append(el("li","Review possible duplicate/amendment conflict: "+pair.map(pairLabel).join(" / ")));
   $("alerts").replaceChildren(list);renderTable();
 }
 async function refreshHistory() {
-  const result=await api({action:"list"}), select=$("history");select.replaceChildren(new Option("Choose an analysis",""));
+  const select=$("history");
+  // Loading / empty / error are distinct: an empty list used to look
+  // exactly like a list that had not loaded yet.
+  select.replaceChildren(new Option("Loading saved analyses…",""));
+  let result;
+  try {result=await api({action:"list"});}
+  catch(error){select.replaceChildren(new Option("Saved analyses could not be loaded — reload the page to retry",""));throw error;}
+  if(!result.analyses.length){select.replaceChildren(new Option("No saved analyses yet — upload an RFP above",""));return;}
+  select.replaceChildren(new Option("Choose an analysis",""));
   for(const a of result.analyses)select.append(new Option(new Date(a.created_at).toLocaleString()+" · "+a.status+" · "+((a.documents&&a.documents[0]&&a.documents[0].name)||"Untitled RFP"),a.id));
   if(state) select.value=state.analysis.id;
 }

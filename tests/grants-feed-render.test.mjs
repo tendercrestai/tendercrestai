@@ -68,8 +68,8 @@ test('grants feed renders live results instead of "shred is not defined"', async
   await import('../assets/grants-opportunities.mjs');
   // The module fires search() at import; wait for the fetch + render.
   for (let i = 0; i < 100 && el('grants-status').textContent === ''; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(el('grants-status').textContent, '1 federal grant opportunities on page 1');
-  assert.match(el('grants-source-status').textContent, /1 active opportunities on this page/);
+  assert.equal(el('grants-status').textContent, 'Page 1: showing 1 grant on this page of 1 matching grant in total (up to 25 per page).');
+  assert.match(el('grants-source-status').textContent, /1 active opportunities shown on this page of 1 matching in total/);
   const cards = el('grants-notices').children;
   assert.equal(cards.length, 1);
   const texts = [];
