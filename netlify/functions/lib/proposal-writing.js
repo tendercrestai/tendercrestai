@@ -1,6 +1,6 @@
 const C=require('./proposal-core'),kb=require('./knowledge-base'),{estimateCostUSD}=require('./compliance-ai');
 const MODES=['regenerate','clarify','shorten','expand'];
-const PROMPT_VERSION='proposal-writing-v1';
+const PROMPT_VERSION='proposal-writing-v2';
 // The model call runs inside a background job with a 10-minute lease, and a
 // long draft near the 2,000-token cap can take well over 35 seconds to stream
 // back. A 35-second abort turned slow-but-valid drafts into a generic
@@ -11,7 +11,7 @@ const SYSTEM=`You assist an authorized proposal author. Return only the specifie
 // afterwards. Only the generated prose follows the language; requirement text,
 // evidence quotes, evidence IDs and [NEEDS INPUT: ...] placeholders stay in
 // their source language so traceability is never translated away.
-const SPANISH_INSTRUCTION=' Write the draft text in Spanish. Requirement text, evidence quotes, evidence IDs and [NEEDS INPUT: ...] placeholders stay in their source language; only the generated prose is Spanish.';
+const SPANISH_INSTRUCTION=' Write the draft text in formal Spanish (usted register). Requirement text, evidence quotes, evidence IDs, proper names, numbers, dates, amounts and [NEEDS INPUT: ...] placeholders stay exactly as supplied, untranslated; only the generated prose is Spanish. Do not add English headings or explanations, do not translate quoted evidence, and preserve every obligation, negation and deadline exactly.';
 async function write(s,sectionId,mode,languageOrFetcher='en',maybeFetcher){
  // Backward compatible: existing callers pass the fetcher as the 4th argument.
  let language='en',fetcher=maybeFetcher||fetch;

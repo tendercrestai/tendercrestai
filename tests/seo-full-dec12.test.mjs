@@ -88,9 +88,9 @@ test("seo-full: internal links reach new pages from chrome, hub, shredder, lanes
 test("seo-full: lane pages have query titles and visible FAQs matching schema", async () => {
   for (const [file, phrase] of [
     ["opportunities.html", "SAM.gov"],
-    ["nyc-opportunities.html", "NYC Contract Opportunities"],
+    ["nyc-opportunities.html", "NYC RFPs"],
     ["grants-opportunities.html", "Grants.gov"],
-    ["webs-opportunities.html", "Washington WEBS Bids"],
+    ["webs-opportunities.html", "Washington State Bids (WEBS)"],
     ["la-opportunities.html", "Los Angeles RAMP"],
     ["delaware-opportunities.html", "Delaware Open Bids"],
     ["montgomery-opportunities.html", "Montgomery County MD"],
@@ -99,7 +99,7 @@ test("seo-full: lane pages have query titles and visible FAQs matching schema", 
     const html = await read(file);
     assert.match(html, new RegExp(`<title>[^<]*${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^<]*</title>`), file);
     assert.ok(!html.includes('id="lane-faq-title"'), file + ' duplicate FAQ removed Dec 24');
-    assert.ok(html.includes("<details>"), file);
+    assert.ok(html.includes("Questions about this feed"), file);
   }
 });
 

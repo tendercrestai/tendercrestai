@@ -2,7 +2,7 @@ import {api,node}from './free-tools.mjs';
 import {askConfirm}from './in-page-confirm.mjs';
 import {truncateWord, nextPageDisabled, daysLeft, formatLocalDate, grantsCountLine} from './ui-helpers.mjs';
 const $=id=>document.getElementById(id);
-let page=0,data=null,run=0;
+let page=0,data=null,run=0,cursors=[0];
 // Funder dossier (Feature 2): agency, award ceiling/floor and eligibility
 // from the feed, plus past federal awards from USAspending. Figures are
 // labelled with their source and fiscal years; an empty or failed
@@ -158,15 +158,15 @@ function render(){
   // failed detail too shows the error.
   try{const det=await api({action:'detail',notice:item.id},'grants-opportunities',DOSSIER_TIMEOUT_MS);renderDossier(card,{agency:det.item.agency,awardCeiling:det.item.awardCeiling,awardFloor:det.item.awardFloor,eligibility:det.item.eligibility,history:{available:false,reason:'Funder history unavailable right now. Try again later.'}});funder.remove();}catch(detailError){ funder.disabled=false;funder.textContent='Funder';card.querySelector('.dossier-error')?.remove();const err=node('p','Funder history could not be loaded'+(detailError&&detailError.message?' ('+detailError.message+')':'')+'. Open the original grant on Grants.gov.');err.className='dossier-error';card.append(err);}}};
   const actions=node('div');actions.className='actions';actions.append(original,breakdown,start,amounts,funder);card.append(actions);box.append(card);}
- $('grants-previous').disabled=page===0;$('grants-next').disabled=nextPageDisabled(page,data?.total,data?.items?.length);
+ $('grants-previous').disabled=page===0;$('grants-next').disabled=page>=9||data?.hasMore!==true;
  $('grants-source-status').textContent=(data?.items?data.items.length+' active opportunities shown on this page'+(Number.isSafeInteger(data.total)?' of '+data.total.toLocaleString('en-US')+' matching in total':'')+' · ':'')+'Updated: '+(data?.checkedAt?new Date(data.checkedAt).toLocaleString():'not available')+(data?.cached?' · Cached response.':'')+' · '+(data?.notice||'')+' Closed grants, grants past their close date, and grants with no close date posted over a year ago are excluded from this list.';
 }
-async function search(){const current=++run;$('grants-status').textContent='Loading federal grant opportunities…';try{const d=await api({action:'search',keyword:$('grants-keyword').value.trim(),page},'grants-opportunities');if(current!==run)return;data=d;$('grants-status').textContent=grantsCountLine(d.items.length,d.total,page);render();}catch(error){if(current!==run)return;data=null;$('grants-notices').replaceChildren();$('grants-status').textContent=error.message;$('grants-source-status').textContent='No live grants data is shown. Use the official source, search federal contract opportunities, or paste a funding opportunity into the free shredder.';$('grants-previous').disabled=true;$('grants-next').disabled=true;}}
-$('grants-form').onsubmit=e=>{e.preventDefault();page=0;void search();};
+async function search(){const current=++run;$('grants-status').textContent='Loading federal grant opportunities…';try{const d=await api({action:'search',keyword:$('grants-keyword').value.trim(),page,cursor:cursors[page]??page*25},'grants-opportunities');if(Number.isInteger(d.nextCursor))cursors[page+1]=d.nextCursor;if(current!==run)return;data=d;$('grants-status').textContent=grantsCountLine(d.items.length,d.total,page);render();}catch(error){if(current!==run)return;data=null;$('grants-notices').replaceChildren();$('grants-status').textContent=error.message;$('grants-source-status').textContent='No live grants data is shown. Use the official source, search federal contract opportunities, or paste a funding opportunity into the free shredder.';$('grants-previous').disabled=true;$('grants-next').disabled=true;}}
+$('grants-form').onsubmit=e=>{e.preventDefault();page=0;cursors=[0];void search();};
 // Enter in the keyword field submits the search directly, so keyboard
 // submission works even if the form's native submit is ever intercepted.
 // Guarded: a stubbed DOM without addEventListener still loads the feed.
-const keywordEl=$('grants-keyword');if(keywordEl&&typeof keywordEl.addEventListener==='function')keywordEl.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();page=0;void search();}});
+const keywordEl=$('grants-keyword');if(keywordEl&&typeof keywordEl.addEventListener==='function')keywordEl.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();page=0;cursors=[0];void search();}});
 $('grants-sort').onchange=render;$('grants-previous').onclick=()=>{page--;void search();};$('grants-next').onclick=()=>{page++;void search();};
 // A keyword in the URL (?keyword=...) starts the search: the homepage hero
 // search box links here with a GET form.
@@ -368,7 +368,7 @@ function renderSavedSearches(searches){
   weekSel.onchange=()=>{void applySettings();};
   row.append(statusLine);
   const runBtn=node('button','Run');runBtn.type='button';runBtn.className='secondary';
-  runBtn.onclick=()=>{$('grants-keyword').value=s.keyword||'';$('grants-sort').value=s.filters?.sort==='deadline'?'deadline':'posted';page=0;void search();$('grants-notices').scrollIntoView();};
+  runBtn.onclick=()=>{$('grants-keyword').value=s.keyword||'';$('grants-sort').value=s.filters?.sort==='deadline'?'deadline':'posted';page=0;cursors=[0];void search();$('grants-notices').scrollIntoView();};
   const nameInput=node('input');nameInput.value=s.name;nameInput.maxLength=200;nameInput.setAttribute('aria-label','Name for '+s.name);
   const renameBtn=node('button','Save name');renameBtn.type='button';renameBtn.className='secondary';
   renameBtn.onclick=async()=>{const name=nameInput.value.trim();if(!name){$('saved-search-status').textContent='Enter a name first.';return;}try{await authedCall('proposals',{action:'savedSearchRename',orgId:$('saved-search-org').value,searchId:s.id,name});$('saved-search-status').textContent='Saved search renamed.';await loadSavedSearches();}catch(error){$('saved-search-status').textContent=error.message;}};

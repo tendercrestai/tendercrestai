@@ -35,3 +35,13 @@ read-only <input> truncates to one line. Share links render in a
 read-only textarea now, which wraps the full URL; this keeps it
 compact instead of the 110px default textarea height. */
 textarea.share-url{min-height:0;resize:none;overflow:hidden}
+
+/* Dashboard simplification (Dec 29, 2026): two-column cards on desktop,
+   single column below. Headings, search and project list stay full width
+   so order and reading flow do not change. */
+@media(min-width:1024px){
+ #proposals-home{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;align-items:start}
+ #proposals-home>h2,#proposals-home>p,#proposals-home>#project-search,#proposals-home>#projects{grid-column:1/-1}
+ #projects{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+ #grants-home #saved-searches,#grants-home #answers-library{max-width:none}
+}

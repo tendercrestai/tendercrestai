@@ -183,33 +183,45 @@ async function admitGrants(c, caller, admission) {
  if (admission) admission.done = true;
 }
 async function search(c, event, p, admission) {
- const keyword = p.keyword ?? '', page = p.page ?? 0;
- if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
- const key = F.mac('grants:' + JSON.stringify([keyword, page]));
+ const keyword = p.keyword ?? '', page = p.page ?? 0, cursor = p.cursor ?? null;
+ if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9 || (cursor !== null && (!Number.isInteger(cursor) || cursor < 0 || cursor > 100000))) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
+ const start = cursor === null ? page * 25 : cursor;
+ const key = F.mac('grants:v2:' + JSON.stringify([keyword, start]));
  const data = await cached(c, key, async () => {
-  // grantAlertsScheduled is set only by the daily alert runner, never
-  // from HTTP input: the scheduled caller admits under its own stable
-  // identity (the NYC scheduled refresh does the same), so the alert
-  // run counts against the grants ft_admit budget instead of bypassing
-  // it, and a cache hit admits nothing at all.
   const caller = event && event.grantAlertsScheduled === true ? F.mac(new Date().toISOString().slice(0, 10) + ':grant-alerts-scheduled') : F.ip(event);
   await admitGrants(c, caller, admission);
-  const body = {oppStatuses: STATUSES, rows: 25, startRecordNum: page * 25};
-  if (keyword.trim()) body.keyword = keyword.trim();
-  const d = await post(c, event, SEARCH_URL, body, 12000);
-  if (!Array.isArray(d.oppHits)) kb.fail(503, 'Grants.gov returned an unsupported response. No grants are implied.');
-  return {items: d.oppHits.map(normalize).filter(Boolean), total: Number.isSafeInteger(d.hitCount) ? d.hitCount : null, checkedAt: new Date().toISOString()};
+  const today = new Date().toISOString().slice(0, 10);
+  const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+  const isOpen = x => x.deadline ? x.deadline >= today : x.posted >= yearAgo;
+  // Cursor overfetch (Dec 29, 2026): filtering closed/stale hits out of a
+  // single 25-row upstream page left short pages and a next-page offset
+  // that skipped nothing but showed holes. Fetch further upstream pages
+  // (bounded) until 25 open grants are collected, and return nextCursor
+  // pointing at the first unreturned raw hit, so nothing is skipped or
+  // repeated between pages.
+  const items = [], seen = new Set();
+  let total = null, nextCursor = null, record = start;
+  for (let batch = 0; batch < 4 && items.length < 25; batch++) {
+   const body = {oppStatuses: STATUSES, rows: 25, startRecordNum: record};
+   if (keyword.trim()) body.keyword = keyword.trim();
+   const d = await post(c, event, SEARCH_URL, body, 12000);
+   if (!Array.isArray(d.oppHits)) kb.fail(503, 'Grants.gov returned an unsupported response. No grants are implied.');
+   if (Number.isSafeInteger(d.hitCount)) total = d.hitCount;
+   let consumed = d.oppHits.length;
+   for (let i = 0; i < d.oppHits.length; i++) {
+    const item = normalize(d.oppHits[i]);
+    if (!item || !isOpen(item) || seen.has(item.id)) continue;
+    if (items.length >= 25) { consumed = i; break; }
+    seen.add(item.id); items.push(item);
+   }
+   record += consumed;
+   if (d.oppHits.length < 25) { nextCursor = null; break; }
+   nextCursor = record;
+   if (total !== null && record >= total) { nextCursor = null; break; }
+  }
+  return {items, total, nextCursor, hasMore: nextCursor !== null, checkedAt: new Date().toISOString()};
  });
- const today = new Date().toISOString().slice(0, 10);
- const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
- // Grants.gov sometimes returns records with no close date that were
- // posted years ago; the feed showed 2011–2017 items as "open now". A
- // no-deadline item is only current if it was posted within the last year.
- // Items with a real close date are filtered by the deadline.
- const open = data.items.filter(x => x.deadline ? x.deadline >= today : x.posted >= yearAgo);
- const seen = new Set();
- const deduped = open.filter(x => { if (seen.has(x.id)) return false; seen.add(x.id); return true; });
- return {...data, items: deduped, notice: SEARCH_NOTICE, guide: GUIDE};
+ return {...data, notice: SEARCH_NOTICE, guide: GUIDE};
 }
 async function detail(c, event, value, admission) {
  const id = grantId(value);

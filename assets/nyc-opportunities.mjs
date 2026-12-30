@@ -1,7 +1,7 @@
 import {api,node}from './free-tools.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
-function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleString();}
+function sourceDate(value){const s=String(value||'');const m=s.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.000)?)?$/);if(m){const d=new Date(m[1]+'T12:00:00Z');return Number.isNaN(d.getTime())?s:d.toLocaleDateString(undefined,{timeZone:'UTC'});}const d=new Date(s);return Number.isNaN(d.getTime())?(s||'Not supplied'):d.toLocaleString();}
 function render(){
  const box=$('nyc-notices');box.replaceChildren();const rows=[...(data?.items||[])];
  rows.sort((a,b)=>$('nyc-sort').value==='deadline'?a.deadline.localeCompare(b.deadline):b.posted.localeCompare(a.posted));

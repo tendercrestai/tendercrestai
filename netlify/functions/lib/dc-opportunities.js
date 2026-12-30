@@ -50,8 +50,8 @@ function normalize(feature) {
   if (!title) return null;
   const agency = text(a.AGENCY_NAME) || 'Agency not supplied';
   const posted = epochToIso(a.ISSUANCEDATE);
-  const deadline = epochToIso(a.CLOSEDATE) || epochToIso(a.DUE_DATE);
-  return {id: id.slice(0, 200), reference: id.slice(0, 200), title: title.slice(0, 500), agency: agency.slice(0, 500), posted, deadline, url: PORTAL, provider: 'dc-pass'};
+  const deadline = epochToIso(a.CLOSEDATE) || epochToIso(a.DUE_DATE) || epochToIso(a.DEADLINE_DATE) || epochToIso(a.deadlineDate) || (typeof a.deadlineDate==='string'&&Number.isFinite(Date.parse(a.deadlineDate))?new Date(a.deadlineDate).toISOString():null);
+  return {id: id.slice(0, 200), reference: id.slice(0, 200), title: title.slice(0, 500), agency: agency.slice(0, 500), posted, deadline, deadlineDate: deadline ? deadline.slice(0, 10) : null, url: PORTAL, provider: 'dc-pass'};
 }
 async function cached(c, key, fetcher) {
   // Best-effort cache (Dec 27, 2026): a cache read/write blip must not
