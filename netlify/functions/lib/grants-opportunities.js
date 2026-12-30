@@ -184,9 +184,9 @@ async function admitGrants(c, caller, admission) {
 }
 async function search(c, event, p, admission) {
  const keyword = p.keyword ?? '', page = p.page ?? 0, cursor = p.cursor ?? null;
- if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9 || (cursor !== null && (!Number.isInteger(cursor) || cursor < 0 || cursor > 100000))) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
+ if (typeof keyword !== 'string' || keyword.length > 100 || /[\x00-\x1f]/.test(keyword) || !Number.isInteger(page) || page < 0 || page > 9 || (cursor !== null && (!Number.isInteger(cursor) || cursor < 0 || cursor > 1000))) kb.fail(400, 'Use a keyword up to 100 characters and a supported results page.');
  const start = cursor === null ? page * 25 : cursor;
- const key = F.mac('grants:v2:' + JSON.stringify([keyword, start]));
+ const key = F.mac('grants:v2:' + JSON.stringify([keyword, start, new Date().toISOString().slice(0, 10)]));
  const data = await cached(c, key, async () => {
   const caller = event && event.grantAlertsScheduled === true ? F.mac(new Date().toISOString().slice(0, 10) + ':grant-alerts-scheduled') : F.ip(event);
   await admitGrants(c, caller, admission);

@@ -9,7 +9,7 @@ const MAX_ITEMS = 1000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{1,100}$/;
 function queryUrl() {
   const today = new Date().toISOString().slice(0, 10);
-  const where = "(DUE_DATE > TIMESTAMP '" + today + " 00:00:00' OR CLOSEDATE > TIMESTAMP '" + today + " 00:00:00')";
+  const where = "(DUE_DATE >= TIMESTAMP '" + today + " 00:00:00' OR CLOSEDATE >= TIMESTAMP '" + today + " 00:00:00')";
   return LAYER_URL + '?where=' + encodeURIComponent(where) + '&outFields=SOLICITATIONNUMBER,SOLICITATIONTITLE,AGENCY_NAME,DUE_DATE,CLOSEDATE,ISSUANCEDATE&f=json&resultRecordCount=1000&orderByFields=CLOSEDATE';
 }
 function cleanText(value) {
@@ -81,7 +81,7 @@ async function fetchRows(c, event) {
   return parsed.features;
 }
 async function snapshot(c, event) {
-  return cached(c, F.mac('dc-pass:snapshot:v1'), async () => {
+  return cached(c, F.mac('dc-pass:snapshot:v2'), async () => {
     const seen = new Set();
     const records = (await fetchRows(c, event)).map(normalize).filter(Boolean).filter(x => {
       if (seen.has(x.id)) return false;
@@ -124,7 +124,7 @@ function detailId(value) {
 }
 async function detail(c, event, value) {
   const id = detailId(value);
-  const data = await cached(c, F.mac('dc-pass:detail:' + id), async () => {
+  const data = await cached(c, F.mac('dc-pass:detail:v2:' + id), async () => {
     const item = (await snapshot(c, event)).records.find(x => x.id === id);
     if (!item) kb.fail(404, 'This DC solicitation is not in the current PASS feed. It may have closed or changed. Paste or upload the original solicitation instead.');
     return {item, text: '', notice: DETAIL_NOTICE};

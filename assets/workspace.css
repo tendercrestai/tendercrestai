@@ -40,8 +40,8 @@ textarea.share-url{min-height:0;resize:none;overflow:hidden}
    single column below. Headings, search and project list stay full width
    so order and reading flow do not change. */
 @media(min-width:1024px){
- #proposals-home{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;align-items:start}
- #proposals-home>h2,#proposals-home>p,#proposals-home>#project-search,#proposals-home>#projects{grid-column:1/-1}
+ #proposals-home,#grants-home{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+ #proposals-home>*,#grants-home>*{min-width:0;margin-top:0;margin-bottom:0}
+ #projects-home,#proposal-gaps,#grants-home>h2,#grants-home>p,#my-grants{grid-column:1/-1}
  #projects{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
- #grants-home #saved-searches,#grants-home #answers-library{max-width:none}
 }

@@ -34,7 +34,7 @@ test('project search status clears on success',async()=>{
 test('nav disclosure at 1024 and dashboard two-column desktop',async()=>{
   assert.match(await read('assets/site-chrome.css'),/@media \(max-width:1024px\)/);
   const ws=await read('assets/workspace.css');
-  assert.match(ws,/@media\(min-width:1024px\)\{[^}]*#proposals-home\{display:grid;grid-template-columns:1fr 1fr/);
+  assert.match(ws,/@media\(min-width:1024px\)\{[^}]*#proposals-home,#grants-home\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(0,1fr\)/);
 });
 
 test('offline shell allowlist excludes private and query URLs',async()=>{
@@ -52,6 +52,6 @@ test('grants cursor, DC deadlineDate and ES hardening are wired',async()=>{
   const dc=await read('netlify/functions/lib/dc-opportunities.js');
   assert.match(dc,/deadlineDate/);
   const es=await read('netlify/functions/lib/proposal-writing.js');
-  assert.match(es,/formal Spanish \(usted register\)/);
+  assert.match(es,/neutral, professional Spanish \(usted register\)/);
   assert.match(es,/proposal-writing-v2/);
 });

@@ -50,12 +50,16 @@ header .brand{white-space:nowrap;flex-shrink:0}
      or under the tab row (homepage, where the nav lives in .nav-right). */
   .site-header.nav-open .site-nav,header.nav-open .site-nav{display:flex;flex-direction:column;align-items:stretch;flex:1 1 100%;overflow:visible;border-top:1px solid #e2e8f0;padding-top:.25rem}
   .site-header.nav-open .site-nav a,header.nav-open .site-nav a{padding:.75rem .5rem}
+  header .nav-right{flex-wrap:wrap}
+  header.nav-open .nav-right{flex:1 1 100%}
+  .site-nav a{padding:.6rem .5rem}
+}
+@media (max-width:720px){
   header .nav-container{padding:.6rem 1rem;gap:.5rem 1rem}
   header .nav-right{width:100%;flex-wrap:nowrap;gap:.5rem}
   header.nav-open .nav-right{flex-wrap:wrap}
   header .nav-tabs{width:100%;flex:0 0 auto;flex-wrap:nowrap}
   header .nav-tab-btn{flex:1 1 0;min-width:0}
-  .site-nav a{padding:.6rem .5rem}
 }
 /* Public UX slice (Dec 29, 2026): grouped mobile nav, tap targets,
    overflow guards. Group labels exist only in the mobile panel; the

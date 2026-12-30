@@ -13,8 +13,8 @@ const OFFLINE_URL = '/offline.html';
 // Path prefixes that must never be intercepted or served the offline
 // fallback. A signed-in or document-bearing surface failing offline must
 // fail as itself, not as a marketing page.
-const PRIVATE_PAGE = /^\/(auth|workspace|knowledge|compliance|share|rfp-upload|account|signin|sign-in|signup)(\.html)?\/?$/;
-const PRIVATE_PREFIXES = ['/.netlify/', '/api/', '/oauth', '/mcp'];
+const PRIVATE_PAGE = /^\/(auth|workspace|knowledge|compliance|share|rfp-upload|account|signin|sign-in|signup|ocr)(\.html)?(\/|$)/;
+const PRIVATE_PREFIXES = ['/.netlify/', '/api/', '/oauth', '/mcp', '/.well-known/oauth'];
 // Read-only offline shell (Dec 29, 2026): only these exact public pages
 // (no query string, so no token-bearing URL can enter the cache) and
 // their public stylesheets may be cached, network-first. Everything

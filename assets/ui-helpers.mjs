@@ -97,7 +97,7 @@ export function opportunityCountLine(shown, total, page, pageSize = 25) {
 export function grantsCountLine(shown, total, page, pageSize = 25) {
   const totalText = Number.isSafeInteger(total) ? " of " + total.toLocaleString("en-US") + " matching grant" + (total === 1 ? "" : "s") + " in total" : "";
   const sparse = shown < pageSize && Number.isSafeInteger(total) && (page + 1) * pageSize < total
-    ? " This page is short because closed, past-due and duplicate grants are removed after each page is fetched; use Next page for more."
+    ? " This page is short because the scan limit was reached while filtering closed, past-due and duplicate grants; use Next page for more."
     : "";
   return "Page " + (page + 1) + ": showing " + shown + " grant" + (shown === 1 ? "" : "s") + " on this page" + totalText + " (up to " + pageSize + " per page)." + sparse;
 }
