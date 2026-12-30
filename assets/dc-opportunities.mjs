@@ -1,8 +1,8 @@
 import {api,node}from './free-tools.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
-function sourceDate(value){const d=new Date(value||'');return Number.isNaN(d.getTime())?String(value||'Not supplied'):d.toLocaleDateString();}
-function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadline)+' · verify the exact closing time on the source.'):'Close date not stated.';}
+function sourceDate(v){const s=String(v||'');const m=s.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.000)?Z)?$/);if(m){const d=new Date(m[1]+'T12:00:00Z');return Number.isNaN(d.getTime())?s:d.toLocaleDateString(undefined,{timeZone:'UTC'});}const d=new Date(s);return Number.isNaN(d.getTime())?(s||'Not supplied'):d.toLocaleDateString();}
+function closeLine(item){return item.deadline?('Close date: '+sourceDate(item.deadlineDate||item.deadline)+' · verify the exact closing time on the source.'):'Close date not stated.';}
 function render(){
  const box=$('dc-notices');box.replaceChildren();const rows=[...(data?.items||[])];
  rows.sort((a,b)=>$('dc-sort').value==='posted'?(b.posted||'').localeCompare(a.posted||''):(a.deadline||'9999').localeCompare(b.deadline||'9999'));

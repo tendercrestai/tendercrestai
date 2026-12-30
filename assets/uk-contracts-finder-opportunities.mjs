@@ -1,13 +1,13 @@
 import {api,node}from './free-tools.mjs';
 const $=id=>document.getElementById(id);
 let page=0,data=null,run=0;
-function sourceDate(v){const d=new Date(v||'');return Number.isNaN(d.getTime())?String(v||'Not supplied'):d.toLocaleDateString();}
+function sourceDate(v){const s=String(v||'');const m=s.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.000)?Z)?$/);if(m){const d=new Date(m[1]+'T12:00:00Z');return Number.isNaN(d.getTime())?s:d.toLocaleDateString(undefined,{timeZone:'UTC'});}const d=new Date(s);return Number.isNaN(d.getTime())?(s||'Not supplied'):d.toLocaleDateString();}
 function closeLine(item){return item.deadline?('Deadline: '+sourceDate(item.deadline)+' · verify the exact closing time on the source.'):'Deadline not stated.';}
 function render(){
  const box=$('uk-contracts-finder-notices');box.replaceChildren();const rows=[...(data?.items||[])];
  rows.sort((a,b)=>$('uk-contracts-finder-sort').value==='deadline'?(a.deadline||'9999').localeCompare(b.deadline||'9999'):b.posted.localeCompare(a.posted));
  if(!rows.length)box.append(node('p','No UK Contracts Finder opportunities match this page and keyword. Try another keyword or page.'));
- for(const item of rows){const card=node('article');card.className='notice-card';card.append(node('p','Canada · UK Contracts Finder'),node('h2',item.title),node('p','Agency: '+item.agency),node('p','Reference: '+(item.reference||'Not supplied')),node('p','Updated: '+sourceDate(item.posted)),node('p',closeLine(item)));
+ for(const item of rows){const card=node('article');card.className='notice-card';card.append(node('p','United Kingdom · UK Contracts Finder'),node('h2',item.title),node('p','Agency: '+item.agency),node('p','Reference: '+(item.reference||'Not supplied')),node('p','Updated: '+sourceDate(item.posted)),node('p',closeLine(item)));
   for(const line of [item.category?('Category: '+item.category):null,item.region?('Region: '+item.region):null]) if(line) card.append(node('p',line));
   const original=node('a','View original notice');original.href=item.url;original.target='_blank';original.rel='noopener noreferrer';
   const breakdown=node('a','Break into requirements');breakdown.className='button secondary';breakdown.href='/tools/shredder?provider=uk-contracts-finder&notice='+encodeURIComponent(item.id);

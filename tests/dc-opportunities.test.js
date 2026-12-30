@@ -20,8 +20,8 @@ function fixtureHarness(feed){
 }
 test('dc query url targets the PASS layer with the close-date or due-date filter and close-date ordering',()=>{
  assert.match(D.queryUrl(),/maps2\.dcgis\.dc\.gov\/dcgis\/rest\/services\/DCGIS_DATA\/Government_Operations\/MapServer\/19\/query/);
- assert.match(D.queryUrl(),/DUE_DATE%20%3E%20TIMESTAMP/);
- assert.match(D.queryUrl(),/CLOSEDATE%20%3E%20TIMESTAMP/);
+ assert.match(D.queryUrl(),/DUE_DATE%20%3E%3D%20TIMESTAMP/);
+ assert.match(D.queryUrl(),/CLOSEDATE%20%3E%3D%20TIMESTAMP/);
  assert.match(D.queryUrl(),/orderByFields=CLOSEDATE/);
  assert.match(D.queryUrl(),/resultRecordCount=1000/);
  assert.equal(D.PORTAL,'https://ocp.dc.gov/');

@@ -26,7 +26,7 @@ await mkdir(resolve(destination, "assets"), { recursive: true });
 // compliance, share and upload pages get neither, and the worker itself
 // only caches the static offline page (see sw.js) — no account or
 // document surface is ever cached or served the offline fallback.
-const NON_PUBLIC_PAGES = ['auth.html','workspace.html','knowledge.html','compliance.html','share.html','rfp-upload.html','googleb40d2fbef272897b.html'];
+const NON_PUBLIC_PAGES = ['auth.html','workspace.html','knowledge.html','compliance.html','share.html','rfp-upload.html','ocr.html','googleb40d2fbef272897b.html'];
 function decorateHTML(html, page) {
   // The offline page is served from the service-worker cache with no
   // network: it must stay fully self-contained, so no header/footer,

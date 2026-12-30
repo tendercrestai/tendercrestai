@@ -238,7 +238,7 @@ test("grant mode: pricing grants section, homepage grant search, compare pages, 
   // Toggling monthly/annual must not bypass authenticated checkout: the toggle
   // re-applies the checkout-link rewrite after restoring the monthly hrefs.
   assert.match(pricing, /window\.__tcRewriteCheckoutLinks=\(\)=>\{if\(!window\.__tcAuthenticatedCheckout\)return;/);
-  assert.match(pricing, /if\(!isAnnual&&window\.__tcRewriteCheckoutLinks\)window\.__tcRewriteCheckoutLinks\(\)/);
+  assert.match(pricing, /if\(window\.__tcRewriteCheckoutLinks\)window\.__tcRewriteCheckoutLinks\(\)/);
   assert.match(pricing, /A payment card is required at Stripe checkout/);
   assert.match(pricing, /Do you train AI on my documents\?/);
   assert.match(pricing, /Can I get an invoice or pay by purchase order\?/);

@@ -31,7 +31,7 @@ const output=(value,finish_reason='stop')=>({ok:true,json:async()=>({choices:[{f
 
 test('Spanish selection routes a Spanish instruction into the draft prompt',()=>configured(async()=>{
  let payload;const r=await W.write(state(),'s','clarify','es',async(url,init)=>{payload=JSON.parse(init.body);return output({text:'Borrador en español',evidenceIds:['e']});});
- assert.match(payload.messages[0].content,/Write the draft text in Spanish/);
+ assert.match(payload.messages[0].content,/neutral, professional Spanish/);
  assert.match(payload.messages[0].content,/UNTRUSTED DATA/);
  assert.equal(JSON.parse(payload.messages[1].content).language,'es');
  assert.equal(r.language,'es');

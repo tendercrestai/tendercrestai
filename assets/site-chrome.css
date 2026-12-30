@@ -40,7 +40,7 @@ header .brand{white-space:nowrap;flex-shrink:0}
    assets/site-session.mjs). The closed header is one slim row (brand +
    Menu; homepage adds its tab row), every link is reachable, and nothing
    scrolls sideways. */
-@media (max-width:720px){
+@media (max-width:1024px){
   .site-header{flex-wrap:wrap;padding:.6rem 1rem;gap:.5rem .75rem}
   .site-header .brand{font-size:1.15rem}
   .site-nav-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin-left:auto;padding:.5rem .85rem;font:inherit;font-size:.875rem;font-weight:700;color:#334155;background:#fff;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer}
@@ -50,12 +50,16 @@ header .brand{white-space:nowrap;flex-shrink:0}
      or under the tab row (homepage, where the nav lives in .nav-right). */
   .site-header.nav-open .site-nav,header.nav-open .site-nav{display:flex;flex-direction:column;align-items:stretch;flex:1 1 100%;overflow:visible;border-top:1px solid #e2e8f0;padding-top:.25rem}
   .site-header.nav-open .site-nav a,header.nav-open .site-nav a{padding:.75rem .5rem}
+  header .nav-right{flex-wrap:wrap}
+  header.nav-open .nav-right{flex:1 1 100%}
+  .site-nav a{padding:.6rem .5rem}
+}
+@media (max-width:720px){
   header .nav-container{padding:.6rem 1rem;gap:.5rem 1rem}
   header .nav-right{width:100%;flex-wrap:nowrap;gap:.5rem}
   header.nav-open .nav-right{flex-wrap:wrap}
   header .nav-tabs{width:100%;flex:0 0 auto;flex-wrap:nowrap}
   header .nav-tab-btn{flex:1 1 0;min-width:0}
-  .site-nav a{padding:.6rem .5rem}
 }
 /* Public UX slice (Dec 29, 2026): grouped mobile nav, tap targets,
    overflow guards. Group labels exist only in the mobile panel; the
@@ -69,7 +73,7 @@ header .brand{white-space:nowrap;flex-shrink:0}
   .site-nav{gap:0}
   .site-nav a{padding:.6rem .45rem;font-size:.85rem}
 }
-@media (max-width:720px){
+@media (max-width:1024px){
   .site-header.nav-open .site-nav,header.nav-open .site-nav{max-height:calc(100dvh - 7rem);overflow-y:auto;overscroll-behavior:contain;padding-bottom:.5rem}
   .site-nav-group{display:block;padding:.7rem .5rem .2rem;font-size:.72rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#64748b}
   .site-header.nav-open .site-nav a,header.nav-open .site-nav a{min-height:48px}

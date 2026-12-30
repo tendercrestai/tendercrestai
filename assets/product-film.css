@@ -18,15 +18,15 @@
 
 /* Public UX slice (Dec 29, 2026): captions must not sit under the play
    button or native controls, and a slow start must show progress
-   instead of a frozen poster. On the watch page the play button lifts
-   clear of the caption line at the bottom of the frame; captions get a
+   instead of a frozen poster. On the watch page the play button is top-anchored,
+   clear of the caption line and native controls at the bottom; captions get a
    bounded size and a solid backdrop so long cues stay readable on
    phones without covering the whole frame. The loading spinner sits in
    the top corner, away from captions and controls. */
-.film-player--video .film-play{bottom:3.5rem}
+.film-player--video .film-play{top:1rem;bottom:auto}
 .film-player video::cue{font-size:clamp(.85rem,2.8vw,1.05rem);line-height:1.35;background:rgba(0,0,0,.78);color:#fff}
 .film-player[data-loading="true"]::after{content:'';position:absolute;top:.75rem;right:.75rem;width:26px;height:26px;border-radius:50%;border:3px solid rgba(255,255,255,.35);border-top-color:#fff;animation:film-spin .8s linear infinite;pointer-events:none}
 .film-play:disabled{opacity:.65;cursor:wait}
 @keyframes film-spin{to{transform:rotate(360deg)}}
-@media(max-width:760px){.film-player--video .film-play{bottom:3rem}}
+@media(max-width:760px){.film-player--video .film-play{top:.75rem;bottom:auto}}
 @media(prefers-reduced-motion:reduce){.film-player[data-loading="true"]::after{animation:none}}

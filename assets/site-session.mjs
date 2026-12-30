@@ -93,6 +93,7 @@ export function syncSiteHeaderSession(doc = document, storage = globalThis.local
         if (typeof trial.setAttribute === "function") trial.setAttribute("aria-label", "Start a 14-day free trial: choose a plan on the pricing page first, card required at checkout");
       }
     }
+    try { const mq = globalThis.matchMedia?.("(max-width:1024px)"); mq?.addEventListener?.("change", (e) => { if (!e.matches) setOpen(false); }); } catch {}
     return true;
   } catch {}
   return false;
@@ -125,6 +126,7 @@ export function bindSiteNavToggle(doc = document) {
         if (event.key === "Escape" && header && header.classList.contains("nav-open")) { setOpen(false); if (typeof button.focus === "function") button.focus(); }
       });
     }
+    try { const mq = globalThis.matchMedia?.("(max-width:1024px)"); mq?.addEventListener?.("change", (e) => { if (!e.matches) setOpen(false); }); } catch {}
     return true;
   } catch {}
   return false;

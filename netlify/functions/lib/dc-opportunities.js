@@ -9,7 +9,7 @@ const MAX_ITEMS = 1000;
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{1,100}$/;
 function queryUrl() {
   const today = new Date().toISOString().slice(0, 10);
-  const where = "(DUE_DATE > TIMESTAMP '" + today + " 00:00:00' OR CLOSEDATE > TIMESTAMP '" + today + " 00:00:00')";
+  const where = "(DUE_DATE >= TIMESTAMP '" + today + " 00:00:00' OR CLOSEDATE >= TIMESTAMP '" + today + " 00:00:00')";
   return LAYER_URL + '?where=' + encodeURIComponent(where) + '&outFields=SOLICITATIONNUMBER,SOLICITATIONTITLE,AGENCY_NAME,DUE_DATE,CLOSEDATE,ISSUANCEDATE&f=json&resultRecordCount=1000&orderByFields=CLOSEDATE';
 }
 function cleanText(value) {
@@ -50,8 +50,8 @@ function normalize(feature) {
   if (!title) return null;
   const agency = text(a.AGENCY_NAME) || 'Agency not supplied';
   const posted = epochToIso(a.ISSUANCEDATE);
-  const deadline = epochToIso(a.CLOSEDATE) || epochToIso(a.DUE_DATE);
-  return {id: id.slice(0, 200), reference: id.slice(0, 200), title: title.slice(0, 500), agency: agency.slice(0, 500), posted, deadline, url: PORTAL, provider: 'dc-pass'};
+  const deadline = epochToIso(a.CLOSEDATE) || epochToIso(a.DUE_DATE) || epochToIso(a.DEADLINE_DATE) || epochToIso(a.deadlineDate) || (typeof a.deadlineDate==='string'&&Number.isFinite(Date.parse(a.deadlineDate))?new Date(a.deadlineDate).toISOString():null);
+  return {id: id.slice(0, 200), reference: id.slice(0, 200), title: title.slice(0, 500), agency: agency.slice(0, 500), posted, deadline, deadlineDate: deadline ? deadline.slice(0, 10) : null, url: PORTAL, provider: 'dc-pass'};
 }
 async function cached(c, key, fetcher) {
   // Best-effort cache (Dec 27, 2026): a cache read/write blip must not
@@ -81,7 +81,7 @@ async function fetchRows(c, event) {
   return parsed.features;
 }
 async function snapshot(c, event) {
-  return cached(c, F.mac('dc-pass:snapshot:v1'), async () => {
+  return cached(c, F.mac('dc-pass:snapshot:v2'), async () => {
     const seen = new Set();
     const records = (await fetchRows(c, event)).map(normalize).filter(Boolean).filter(x => {
       if (seen.has(x.id)) return false;
@@ -124,7 +124,7 @@ function detailId(value) {
 }
 async function detail(c, event, value) {
   const id = detailId(value);
-  const data = await cached(c, F.mac('dc-pass:detail:' + id), async () => {
+  const data = await cached(c, F.mac('dc-pass:detail:v2:' + id), async () => {
     const item = (await snapshot(c, event)).records.find(x => x.id === id);
     if (!item) kb.fail(404, 'This DC solicitation is not in the current PASS feed. It may have closed or changed. Paste or upload the original solicitation instead.');
     return {item, text: '', notice: DETAIL_NOTICE};

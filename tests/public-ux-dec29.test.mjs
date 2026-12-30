@@ -25,7 +25,7 @@ test('nav: same ten destinations, grouped for the mobile panel', async () => {
   }
   const css = await read('assets/site-chrome.css');
   assert.match(css, /\.site-nav-group\{display:none\}/, 'group labels hidden on desktop');
-  assert.match(css, /@media \(max-width:720px\)\{[\s\S]*\.site-nav-group\{display:block/, 'group labels shown in mobile panel');
+  assert.match(css, /@media \(max-width:1024px\)\{[\s\S]*\.site-nav-group\{display:block/, 'group labels shown in mobile panel');
   assert.match(css, /nav-open \.site-nav\{max-height:calc\(100dvh/, 'open panel cannot exceed the viewport');
   assert.match(css, /overscroll-behavior:contain/, 'panel scroll does not chain to the page');
 });
@@ -67,7 +67,7 @@ test('hero: two buttons, secondary destinations kept as 44px links', async () =>
 
 test('product overview: captions clear of controls, loading spinner, short cues', async () => {
   const css = await read('assets/product-film.css');
-  assert.match(css, /\.film-player--video \.film-play\{bottom:3\.5rem\}/, 'play button lifts clear of the caption line');
+  assert.match(css, /\.film-player--video \.film-play\{top:1rem;bottom:auto\}/, 'play button top-anchored clear of captions and controls');
   assert.match(css, /video::cue\{font-size:clamp\(/, 'caption size is bounded');
   assert.match(css, /\[data-loading="true"\]::after\{[^}]*animation:film-spin/, 'corner spinner while loading');
   assert.match(css, /prefers-reduced-motion:reduce\)\{\.film-player\[data-loading="true"\]::after\{animation:none\}/);
@@ -80,7 +80,7 @@ test('product overview: captions clear of controls, loading spinner, short cues'
   assert.match(page, /class="film-player film-player--video"/);
   assert.match(page, /rel="preload" as="image" href="\/assets\/product-film\/poster\.webp"/, 'poster preloads, no blank frame');
   const vtt = await read('assets/product-film/overview.vtt');
-  const cues = [...vtt.matchAll(/(\d\d:\d\d\.\d\d\d) --> (\d\d:\d\d\.\d\d\d)\n([^\n]+)/g)];
+  const cues = [...vtt.matchAll(/(\d\d:\d\d\.\d\d\d) --> (\d\d:\d\d\.\d\d\d) line:82%\n([^\n]+)/g)];
   assert.equal(cues.length, 11, 'eleven short cues instead of five long ones');
   assert.equal(cues[0][1], '00:00.000');
   assert.equal(cues.at(-1)[2], '00:30.000');
@@ -152,6 +152,8 @@ async function loadWorker(fetchImpl) {
   const cached = new Map();
   const cache = {
     add: async (req) => { cached.set(new URL(req.url, 'https://www.tendercrestai.com').pathname, 'offline-html'); },
+    addAll: async (reqs) => { for (const req of reqs) await cache.add(req); },
+    put: async (url, response) => { cached.set(url, await response.text()); },
   };
   const sandbox = {
     URL, Response, Promise, Error,
@@ -160,7 +162,7 @@ async function loadWorker(fetchImpl) {
     fetch: fetchImpl,
     caches: {
       open: async () => cache,
-      keys: async () => ['tendercrest-offline-v1', 'old-cache'],
+      keys: async () => ['tendercrest-offline-v2', 'old-cache'],
       delete: async (k) => { sandbox.deleted.push(k); return true; },
       match: async (url) => cached.get(url) ? new Response(cached.get(url)) : undefined,
     },
@@ -193,7 +195,9 @@ test('service worker: private, non-navigation and cross-origin traffic untouched
     assert.equal(fetchEvent(handlers, nav(path)), null, `${path} not intercepted`);
   }
   assert.equal(fetchEvent(handlers, nav('/pricing', { method: 'POST' })), null, 'POST untouched');
-  assert.equal(fetchEvent(handlers, nav('/assets/site-chrome.css', { mode: 'no-cors' })), null, 'assets untouched');
+  assert.equal(fetchEvent(handlers, nav('/assets/workspace.mjs', { mode: 'no-cors' })), null, 'non-shell assets untouched');
+  assert.ok(fetchEvent(handlers, nav('/assets/site-chrome.css', { mode: 'no-cors' })), 'public shell CSS may be cached');
+  assert.ok(fetchEvent(handlers, nav('/pricing?token=secret')), 'query navigation still gets offline fallback, never shell cache');
   assert.equal(fetchEvent(handlers, { method: 'GET', mode: 'navigate', url: 'https://example.com/' }), null, 'cross-origin untouched');
 });
 
@@ -208,7 +212,7 @@ test('service worker: public navigation is network-first with offline fallback',
   let installDone;
   offline.handlers.install({ waitUntil: (p) => { installDone = p; } });
   await installDone;
-  assert.deepEqual([...offline.cached.keys()], ['/offline.html'], 'only the offline page is ever cached');
+  assert.deepEqual([...offline.cached.keys()].sort(), ['/assets/product-film.css','/assets/public-pages.css','/assets/site-chrome.css','/offline.html'], 'only offline page and public shell CSS precached');
   const fallback = await fetchEvent(offline.handlers, nav('/demo.html'));
   assert.equal(await fallback.text(), 'offline-html');
   let activateDone;
