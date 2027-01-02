@@ -119,6 +119,14 @@
   status = 301
   force = true
 
+# Canonical watch page is product-overview.html; extensionless URL 301s to it
+# so Google sees one watch page, not two (GSC video validation, Jan 2, 2027).
+[[redirects]]
+  from = "/product-overview"
+  to = "/product-overview.html"
+  status = 301
+  force = true
+
 [[redirects]]
   from = "/compare/responsive"
   to = "/compare-responsive.html"

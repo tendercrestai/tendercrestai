@@ -14,17 +14,26 @@ test('watch page hosts the only video embed with complete VideoObject', async ()
   const ld = watch.match(/<script type="application\/ld\+json">(.+?)<\/script>/s);
   const schema = JSON.parse(ld[1]);
   assert.equal(schema['@type'], 'VideoObject');
-  for (const k of ['name','description','thumbnailUrl','uploadDate','duration','contentUrl','embedUrl'])
+  for (const k of ['name','description','thumbnailUrl','uploadDate','duration','contentUrl'])
     assert.ok(schema[k], k);
   assert.equal(schema.duration, 'PT30S');
   assert.equal(schema.contentUrl, 'https://www.tendercrestai.com/assets/product-film/overview.mp4');
-  assert.equal(schema.embedUrl, 'https://www.tendercrestai.com/product-overview.html');
+  // No self-referencing embedUrl: embedUrl is for a player embed URL, and
+  // pointing it at the watch page itself confused validation (Jan 2, 2027).
+  assert.equal(schema.embedUrl, undefined);
   assert.match(watch, /rel="canonical" href="https:\/\/www\.tendercrestai\.com\/product-overview\.html"/);
+  // Player is primary in the first mobile viewport: compact heading block.
+  assert.match(watch, /@media\(max-width:640px\)\{\.watch-main\{padding:\.75rem 1rem 2rem\}/);
+});
+test('extensionless watch URL redirects to canonical .html', async () => {
+  assert.match(await read('netlify.toml'), /from = "\/product-overview"\s+to = "\/product-overview\.html"\s+status = 301/);
 });
 test('homepage and demo link to watch page, no video embed', async () => {
   for (const f of ['index.html','demo.html']) {
     const html = await read(f);
     assert.doesNotMatch(html, /<video\b/, f);
+    assert.doesNotMatch(html, /overview\.mp4/, f);
+    assert.doesNotMatch(html, /VideoObject/, f);
     assert.match(html, /href="\/product-overview\.html"/, f);
     assert.match(html, /\/assets\/product-film\/poster\.webp/, f);
   }
