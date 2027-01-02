@@ -335,6 +335,10 @@ test("homepage tab header and footer extras render; affiliates table scrolls in 
   assert.match(homepage, /id="tab-btn-portal"/);
   assert.match(homepage, /site-footer-extra/);
   assert.match(homepage, /Terms &amp; Disclaimers/);
+  // DodoLaunch badge (Jan 2, 2027): visible in the shared footer, no
+  // rel="nofollow" and no display:none, or the launch link stays nofollow.
+  assert.match(homepage, /<a href="https:\/\/dodolaunch\.com\/p\/tendercrest-ai\?ref=badge" target="_blank"><img src="https:\/\/dodolaunch\.com\/badge\/tendercrest-ai\?style=light" alt="TenderCrest AI on DodoLaunch" width="200" \/><\/a>/);
+  assert.ok(!/dodolaunch\.com[^>]*rel="[^"]*nofollow/.test(homepage), "badge link must not carry nofollow");
   const pricing = await readFile(new URL("dist/pricing.html", root), "utf8");
   assert.ok(!pricing.includes('id="tab-btn-overview"'), "tab header is homepage-only");
   // Defect 2 (Dec 5 E2E): affiliates.html had a bare commission table that

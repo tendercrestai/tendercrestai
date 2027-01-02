@@ -144,5 +144,6 @@ export function siteFooter(page) {
     // they work as links, not just onclick handlers.
     extra = `<div class="site-footer-extra"><a href="/#overview" onclick="switchTab('overview');return false;" class="footer-link">Overview</a><a href="/#pricing" onclick="switchTab('pricing');return false;" class="footer-link">Pricing</a><a href="/auth.html?next=email-draft" class="footer-link">Email a draft</a><button type="button" onclick="openLegalModal()" class="footer-link">Terms &amp; Disclaimers</button><a href="https://billing.stripe.com/p/login/dRm9AT6PcaJT44U622dby00" target="_blank" rel="noopener noreferrer" class="footer-portal-link">Manage / Cancel Subscription</a></div>`;
   }
-  return `<footer class="site-footer"><div class="site-footer-cols">${columns()}</div><div id="privacy-choices"><span>Privacy choices: </span></div>${extra}<div class="site-footer-copy">&copy; 2026 TenderCrest AI. All rights reserved.</div></footer>`;
+  const badge = `<div class="site-footer-badge"><a href="https://dodolaunch.com/p/tendercrest-ai?ref=badge" target="_blank"><img src="https://dodolaunch.com/badge/tendercrest-ai?style=light" alt="TenderCrest AI on DodoLaunch" width="200" /></a></div>`;
+  return `<footer class="site-footer"><div class="site-footer-cols">${columns()}</div><div id="privacy-choices"><span>Privacy choices: </span></div>${extra}${badge}<div class="site-footer-copy">&copy; 2026 TenderCrest AI. All rights reserved.</div></footer>`;
 }

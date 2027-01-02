@@ -26,6 +26,8 @@ header .brand{white-space:nowrap;flex-shrink:0}
 .site-footer-col a{color:inherit;text-decoration:none}
 .site-footer-col a:hover{text-decoration:underline}
 .site-footer-extra{display:flex;gap:1.5rem;align-items:center;flex-wrap:wrap;max-width:1280px;margin:0 auto 1rem}
+.site-footer-badge{max-width:1280px;margin:0 auto 1rem}
+.site-footer-badge img{display:block;max-width:100%;height:auto}
 .site-footer-copy{max-width:1280px;margin:0 auto}
 #privacy-choices{max-width:1280px;margin:0 auto 1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 /* E2E audit Dec 9, logged-out #10: at phone widths the header wrapped
